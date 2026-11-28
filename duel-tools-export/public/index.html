@@ -940,10 +940,11 @@ select{cursor:pointer}
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Decklist+Parsed</button>
           </div>
           <div class="slbl" style="margin:0 0 0 14px">PLAYER</div>
+          <div id="tc-player-chips" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"></div>
           <div style="position:relative">
             <input id="tc-player-search" type="text" placeholder="🔍 All Players…" autocomplete="off"
               oninput="onTopCardsPlayerSearch(this.value)" onfocus="showTopCardsPlayerDropdown()"
-              title="Search and pick a player to narrow this page down to just their matches — works in both Parsed and Decklist+Parsed. Leave blank for All Players."
+              title="Search and add one or more players to combine their matches into one result — works in both Parsed and Decklist+Parsed. Leave empty for All Players."
               style="width:150px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 10px;border-radius:6px;outline:none"/>
             <div id="tc-player-search-dropdown" style="display:none;position:absolute;left:0;top:100%;margin-top:3px;background:var(--card);border:1px solid var(--border2);border-radius:6px;z-index:100;max-height:220px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,.5);min-width:210px"></div>
           </div>
@@ -1320,6 +1321,7 @@ select{cursor:pointer}
         <button onclick="gfwlBulkImportTeams()" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">⬆ Teams</button>
         <button onclick="gfwlSyncRosters()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Auto-fill rosters from player profiles">↺ Rosters</button>
         <button onclick="gfwlOpenDataHealth(_gfwlCurrentSeason)" style="background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Find playoff matches that show on one team's side but not the other">🩺 Data Health</button>
+        <button onclick="gfwlOpenConflicts()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Players whose profile lists two different teams in the same season">⚔ Conflicts</button>
         <button onclick="gfwlAutoImportSchedule(_gfwlCurrentSeason||'S9',_S9_SCHEDULE,true).then(()=>gfwlLoadSeason(_gfwlCurrentSeason||'S9'))" style="background:none;border:1px solid var(--dim);color:var(--dim);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Force re-import schedule from embedded data">↺ Schedule</button>
         <button onclick="gfwlImportSchedule()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">⬆ Schedule</button>
         <button onclick="gfwlNewSeason()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">+ Season</button>
@@ -4896,6 +4898,252 @@ async function gfwlOpenDataHealth(season) {
     missingMirrors.map(x => [x.team, x.player, 'vs', x.opponentTeam+' — '+x.opponent, x.round, x.replayId]),
     ['RECORDED BY (TEAM)', 'PLAYER', '', 'MISSING FROM', 'ROUND', 'REPLAY ID']
   );
+}
+
+// ── Admin: cross-season "player on two teams" conflict finder ───────────────
+// A player's own profile (gfwlTeams: [{season,team}]) is the source of
+// truth for which team(s) they were on each season — it's entered/edited
+// independently of the team roster records built from the GFWL Archive
+// import. When a player's profile lists TWO different teams for the SAME
+// season, that's either a real mid-season trade/poach (legitimate — the
+// league allows it) or a data-entry slip on one side. Either way it can't
+// be silently guessed: gfwlSyncRosters() above only ever ADDS a player to
+// whichever team(s) resolve, so an unresolved conflict just means neither
+// team has that player's roster row yet. This scans for exactly that gap,
+// across every season at once, and gives the admin a one-click way to
+// either split the player's credit across both teams by week range (a
+// trade) or keep just one team and discard the other tag.
+//
+// Known loose/typo'd team-name spellings seen in existing player profiles
+// that don't match the archive's canonical team name for that season
+// (verified by hand against each season's real team list) — without this,
+// those would either falsely show as "new" conflicts or fail to resolve
+// at all. Keyed by season → normalized (lowercase, underscores→spaces)
+// profile spelling → normalized canonical spelling.
+const GFWL_TEAM_NAME_FIXES = {
+  S1: { 'soli':'solitaire' },
+  S2: { 'goat format latina':'goatformatlatina', '"od not so \\"nicey\\""':"od not so 'nicey", 'od not so "nicey"':"od not so 'nicey", '『made in heaven』':'made in heavens', '오드아이 (odd eye)':'ql eo0t0 (odd eye)', 'soli':'solitaire' },
+  S4: { 'soli':'solitaire' },
+  S5: { 'p.r.a':'p.r.a.' },
+  S6: { 'bones generation':'the bones generation', 'fgfigaf':'fgfidgaf', 'master of oz':'masters of oz', 'p.r.a':'p.r.a.', 'unknownㅝ他ふ':'unknown' },
+  S7: { 'elite four':'elite 4', 'fisherman':'fishermen', 'iron goats':'iron goat', 'legio invictus':'legio invicta', 'master of oz':'masters of oz', 'skull servant':'skull servants' },
+  S8: { 'coalition of nations':'the coalition of nations', 'iron goats':'iron goat', 'skull servant':'skull servants' },
+};
+function gfwlNormTeamName(s) { return (s||'').replace(/_/g,' ').replace(/\s+/g,' ').trim().toLowerCase(); }
+// Resolve a profile's raw team string to this season's actual canonical
+// team key (exact/alias/known-typo match only — NOT gfwlResolveTeam's
+// loose substring fallback, which is too permissive for conflict
+// detection: it would quietly merge genuinely different teams).
+function gfwlResolveTeamStrict(season, rawName) {
+  const teams = (_gfwlData[season] && _gfwlData[season].teams) || {};
+  const n = gfwlNormTeamName(rawName);
+  for (const tName of Object.keys(teams)) {
+    if (gfwlNormTeamName(tName) === n) return tName;
+    if ((teams[tName].aliases||[]).some(a => gfwlNormTeamName(a) === n)) return tName;
+  }
+  const fixed = (GFWL_TEAM_NAME_FIXES[season]||{})[n];
+  if (fixed) {
+    for (const tName of Object.keys(teams)) {
+      if (gfwlNormTeamName(tName) === fixed) return tName;
+    }
+  }
+  return null;
+}
+
+function gfwlFindTeamConflicts() {
+  const byPlayerSeason = {}; // "player||season" -> Set of resolved team names
+  const players = Object.values(window._playerRegistry || {});
+  for (const player of players) {
+    const gfwlTeams = player.gfwlTeams || player.teams || [];
+    for (const entry of gfwlTeams) {
+      const season = typeof gfwlNormalizeSeason === 'function' ? gfwlNormalizeSeason(entry.season||'') : (entry.season||'').toUpperCase();
+      if (!season || !_gfwlData[season]) continue; // season not in the archive — nothing to cross-check against
+      const resolved = gfwlResolveTeamStrict(season, entry.team||'');
+      if (!resolved) continue;
+      const key = player.name+'||'+season;
+      if (!byPlayerSeason[key]) byPlayerSeason[key] = { player: player.name, season, teams: new Set() };
+      byPlayerSeason[key].teams.add(resolved);
+    }
+  }
+  const conflicts = [];
+  for (const { player, season, teams } of Object.values(byPlayerSeason)) {
+    if (teams.size < 2) continue;
+    const teamList = [...teams];
+    // Already resolved (admin previously split or kept-one) if the player
+    // is on file in at least 2 of the listed teams' rosters already —
+    // re-running the scan later won't keep re-flagging it.
+    const onRosterCount = teamList.filter(t => {
+      const roster = (_gfwlData[season].teams[t]||{}).roster || [];
+      return roster.some(r => r.player.toLowerCase() === player.toLowerCase());
+    }).length;
+    if (onRosterCount >= 2) continue;
+    conflicts.push({ player, season, teams: teamList });
+  }
+  conflicts.sort((a,b) => (gfwlSeasonNum(b.season)-gfwlSeasonNum(a.season)) || a.player.localeCompare(b.player));
+  return conflicts;
+}
+
+async function gfwlConflictResolveSplit(player, season, teamWeeks) {
+  // teamWeeks: [{team, addedWeek, droppedWeek}, ...] — one entry per team
+  // involved. Adds/updates a roster row for `player` on each listed team
+  // with the given week range, and logs a matching addDrops transaction on
+  // each so the trade shows up in that team's own log too.
+  for (const { team, addedWeek, droppedWeek } of teamWeeks) {
+    const t = _gfwlData[season].teams[team];
+    if (!t) continue;
+    if (!t.roster) t.roster = [];
+    let row = t.roster.find(r => r.player.toLowerCase() === player.toLowerCase());
+    if (!row) { row = { player, status:'Active', mainDeck:null, secondaryDeck:null, addedWeek:null, droppedWeek:null }; t.roster.push(row); }
+    row.addedWeek = addedWeek ? parseInt(addedWeek) : null;
+    row.droppedWeek = droppedWeek ? parseInt(droppedWeek) : null;
+    row.status = droppedWeek ? 'Dropped' : 'Active';
+    if (!t.addDrops) t.addDrops = [];
+    const otherTeams = teamWeeks.filter(x => x.team !== team).map(x => x.team).join(', ');
+    t.addDrops.push({
+      week: addedWeek ? parseInt(addedWeek) : (droppedWeek ? parseInt(droppedWeek) : 0),
+      playerIn: addedWeek ? player : '',
+      playerOut: (!addedWeek && droppedWeek) ? player : '',
+      note: 'Mid-season trade (conflict tool) — also on: '+otherTeams
+    });
+    await fetch(`${API}/gfwl/${season}/team/${encodeURIComponent(team)}`, {
+      method:'PATCH', headers:authHeaders(), body:JSON.stringify({ roster:t.roster, addDrops:t.addDrops })
+    });
+  }
+  st('Saved split for '+player+' ('+season+')', 'var(--green)');
+}
+
+async function gfwlConflictKeepOne(player, season, keepTeam, allTeams) {
+  // Adds `player` to keepTeam's roster (no week data — original roster
+  // member), then strips the OTHER team-season tag(s) off the player's own
+  // profile so this stops showing up as a conflict on every future scan.
+  const t = _gfwlData[season].teams[keepTeam];
+  if (t) {
+    if (!t.roster) t.roster = [];
+    if (!t.roster.some(r => r.player.toLowerCase() === player.toLowerCase())) {
+      t.roster.push({ player, status:'Active', mainDeck:null, secondaryDeck:null, addedWeek:null, droppedWeek:null });
+      await fetch(`${API}/gfwl/${season}/team/${encodeURIComponent(keepTeam)}`, {
+        method:'PATCH', headers:authHeaders(), body:JSON.stringify({ roster:t.roster })
+      });
+    }
+  }
+  const key = player.toLowerCase();
+  const reg = window._playerRegistry && window._playerRegistry[key];
+  if (reg) {
+    const kept = (reg.gfwlTeams||[]).filter(e => {
+      const s = typeof gfwlNormalizeSeason==='function' ? gfwlNormalizeSeason(e.season||'') : (e.season||'').toUpperCase();
+      if (s !== season) return true; // leave other seasons untouched
+      return gfwlResolveTeamStrict(season, e.team||'') === keepTeam; // keep only the chosen team's own tag(s)
+    });
+    try {
+      const r = await fetch(`${API}/players/${encodeURIComponent(player)}/aliases`, {
+        method:'PATCH', headers: authHeaders(), body: JSON.stringify({ gfwlTeams: kept })
+      });
+      const saved = await r.json().catch(()=>null);
+      reg.gfwlTeams = (saved && saved.gfwlTeams) || kept;
+    } catch(e) { console.warn('[gfwlConflictKeepOne] profile update failed:', e.message); }
+  }
+  st(player+' kept on '+keepTeam+' only ('+season+')', 'var(--green)');
+}
+
+async function gfwlOpenConflicts() {
+  const main = document.getElementById('gfwl-main');
+  main.innerHTML = '';
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap';
+  const back = document.createElement('button');
+  back.textContent = '← '+(_gfwlCurrentSeason||'GFWL');
+  back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
+  back.onclick = () => _gfwlCurrentSeason ? gfwlLoadSeason(_gfwlCurrentSeason) : null;
+  hdr.appendChild(back);
+  const title = document.createElement('div');
+  title.style.cssText = 'font-size:18px;font-weight:bold;color:var(--amber);font-family:monospace;flex:1';
+  title.textContent = 'Multi-Team Conflicts';
+  hdr.appendChild(title);
+  main.appendChild(hdr);
+
+  const expl = document.createElement('div');
+  expl.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:16px;max-width:820px';
+  expl.textContent = "Players whose own profile lists TWO different teams for the SAME season, where neither team's roster has been updated to reflect it yet. This is either a real mid-season trade/poach, or a typo/duplicate team tag on one side — pick whichever applies for each one below.";
+  main.appendChild(expl);
+
+  const conflicts = gfwlFindTeamConflicts();
+  if (!conflicts.length) {
+    const okEl = document.createElement('div');
+    okEl.style.cssText = 'color:var(--green);font-size:13px;font-family:monospace;padding:20px 0';
+    okEl.textContent = '✓ No unresolved multi-team conflicts found.';
+    main.appendChild(okEl);
+    return;
+  }
+
+  const list = document.createElement('div');
+  list.style.cssText = 'display:flex;flex-direction:column;gap:10px';
+  main.appendChild(list);
+
+  conflicts.forEach(c => {
+    const card = document.createElement('div');
+    card.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px';
+
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap';
+    top.innerHTML = `<span style="color:var(--amber);font-weight:bold;font-family:monospace;font-size:13px">${c.player}</span>
+      <span style="color:var(--dim);font-size:11px">${c.season}</span>
+      <span style="color:var(--muted);font-size:11px;margin-left:auto">on: ${c.teams.join(' & ')}</span>`;
+    card.appendChild(top);
+
+    // Split-by-week row: one Added/Dropped week pair per team
+    const splitRow = document.createElement('div');
+    splitRow.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px';
+    const inputs = c.teams.map(team => {
+      const grp = document.createElement('div');
+      grp.style.cssText = 'display:flex;flex-direction:column;gap:3px';
+      grp.innerHTML = `<label style="font-size:10px;color:var(--muted)">${team}</label>
+        <div style="display:flex;gap:4px">
+          <input type="number" placeholder="Added wk" style="width:72px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:4px 6px;border-radius:4px;outline:none" data-field="added">
+          <input type="number" placeholder="Dropped wk" style="width:76px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:4px 6px;border-radius:4px;outline:none" data-field="dropped">
+        </div>`;
+      splitRow.appendChild(grp);
+      return { team, addedEl: grp.querySelector('[data-field="added"]'), droppedEl: grp.querySelector('[data-field="dropped"]') };
+    });
+    card.appendChild(splitRow);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.textContent = '✓ Save as trade (both teams)';
+    saveBtn.style.cssText = 'background:var(--green);color:#fff;border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer';
+    saveBtn.onclick = async () => {
+      const teamWeeks = inputs.map(i => ({ team:i.team, addedWeek:i.addedEl.value, droppedWeek:i.droppedEl.value }));
+      saveBtn.disabled = true;
+      await gfwlConflictResolveSplit(c.player, c.season, teamWeeks);
+      card.remove();
+    };
+    actions.appendChild(saveBtn);
+
+    c.teams.forEach(team => {
+      const keepBtn = document.createElement('button');
+      keepBtn.textContent = 'Only keep on '+team;
+      keepBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--dim);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer';
+      keepBtn.onclick = async () => {
+        if (!confirm('Keep '+c.player+' on '+team+' only for '+c.season+', and remove the other team tag(s) from their profile?')) return;
+        keepBtn.disabled = true;
+        await gfwlConflictKeepOne(c.player, c.season, team, c.teams);
+        card.remove();
+      };
+      actions.appendChild(keepBtn);
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.textContent = '✕ Dismiss';
+    dismissBtn.title = 'Hide for now (will reappear next time you open this tool)';
+    dismissBtn.style.cssText = 'background:none;border:none;color:var(--dim);font-family:monospace;font-size:11px;padding:5px 6px;cursor:pointer;margin-left:auto';
+    dismissBtn.onclick = () => card.remove();
+    actions.appendChild(dismissBtn);
+
+    card.appendChild(actions);
+    list.appendChild(card);
+  });
 }
 
 function gfwlImportSchedule() {
@@ -16914,12 +17162,18 @@ function populateTopCardsOpponentDropdown() {
 // matches, per explicit request to bring this to Parsed too.
 let _tcPlayerOptionsCache = []; let _tcPlayerTotalCount = 0;
 let _tcEventOptionsCache = [];  let _tcEventTotalCount = 0;
-// The committed Player filter — '' means All Players. Lowercased, same key
-// shape _tcPlayerOptionsCache uses, so lookups never depend on display-name
-// casing. Deliberately page-level (not per-mode): switching Parsed <->
-// Decklist+Parsed keeps whichever player was selected, same as every other
-// Top Cards filter (Deck Type, Year, etc).
-let _tcSelectedPlayer = '';
+// The committed Player filter — a SET of lowercase keys (same key shape
+// _tcPlayerOptionsCache uses, so lookups never depend on display-name
+// casing). Empty set means All Players. More than one key means "combine":
+// every selected player's matches are pooled into one result, as if they
+// were a single player — added one at a time via the search box below,
+// each shown as a removable chip (see renderTopCardsPlayerChips). Lowercase
+// key → display label, so chips/labels survive even though the Set itself
+// only holds keys. Deliberately page-level (not per-mode): switching
+// Parsed <-> Decklist+Parsed keeps whichever players were selected, same
+// as every other Top Cards filter (Deck Type, Year, etc).
+let _tcSelectedPlayers = new Set();
+let _tcPlayerLabels = {};
 
 function populateTopCardsPlayerDropdown(records) {
   const counts = {};
@@ -16928,20 +17182,44 @@ function populateTopCardsPlayerDropdown(records) {
   _tcPlayerOptionsCache = players.map(p => ({ key: p.toLowerCase(), label: p, count: counts[p] }));
   _tcPlayerTotalCount = records.length;
   const searchEl = document.getElementById('tc-player-search');
-  if (searchEl) searchEl.placeholder = `🔍 All Players (${_tcPlayerTotalCount})…`;
+  if (searchEl) searchEl.placeholder = _tcSelectedPlayers.size ? '🔍 + Add another player…' : `🔍 All Players (${_tcPlayerTotalCount})…`;
+}
+
+// Renders the row of removable "Player ✕" chips above the search box —
+// the actual display of what's currently selected/combined, since the
+// search input itself is purely transient (always clears after a pick so
+// it's ready for the next search).
+function renderTopCardsPlayerChips() {
+  const el = document.getElementById('tc-player-chips');
+  if (!el) return;
+  el.innerHTML = '';
+  [..._tcSelectedPlayers].forEach(key => {
+    const label = _tcPlayerLabels[key] || key;
+    const chip = document.createElement('div');
+    chip.style.cssText = 'display:flex;align-items:center;gap:5px;background:var(--card2);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:11px;padding:4px 6px 4px 10px;border-radius:14px';
+    chip.innerHTML = `<span>${_escapeHtml(label)}</span>`;
+    const x = document.createElement('button');
+    x.textContent = '✕';
+    x.title = 'Remove '+label;
+    x.style.cssText = 'background:none;border:none;color:inherit;cursor:pointer;font-size:11px;padding:0 2px;line-height:1;opacity:.8';
+    x.onclick = () => removeTopCardsPlayer(key);
+    chip.appendChild(x);
+    el.appendChild(chip);
+  });
 }
 
 // Live-autocomplete Player search — same UX pattern as the sidebar's own
 // player-search/player-search-dropdown (onPlayerSearch et al, near the top
-// of this file): typing narrows a dropdown of matches as you go, clicking
-// one commits the filter and re-renders. Typing alone never silently
-// changes what's already applied — only clicking a result (or fully
-// clearing the box, treated as explicitly picking "All Players") does.
+// of this file): typing narrows a dropdown of matches as you go. Clicking
+// a result ADDS that player to the combined set (chip appears, input
+// clears so you can immediately search for the next one to add) rather
+// than replacing a single selection — this filter is cumulative.
 function _tcRenderPlayerDropdown(query) {
   const dropdown = document.getElementById('tc-player-search-dropdown');
   if (!dropdown) return;
   const q = (query||'').trim().toLowerCase();
-  const matches = (q ? _tcPlayerOptionsCache.filter(p => p.label.toLowerCase().includes(q)) : _tcPlayerOptionsCache).slice(0, 12);
+  const pool = _tcPlayerOptionsCache.filter(p => !_tcSelectedPlayers.has(p.key)); // already-added players don't clutter the list
+  const matches = (q ? pool.filter(p => p.label.toLowerCase().includes(q)) : pool).slice(0, 12);
   dropdown.innerHTML = '';
   function item(label, onclick, muted) {
     const el = document.createElement('div');
@@ -16952,7 +17230,8 @@ function _tcRenderPlayerDropdown(query) {
     el.onclick = onclick;
     dropdown.appendChild(el);
   }
-  item(`All Players (${_tcPlayerTotalCount})`, () => selectTopCardsPlayer('', ''), true);
+  if (_tcSelectedPlayers.size) item('✕ Clear all selected players', () => selectTopCardsPlayer('', ''), true);
+  else item(`All Players (${_tcPlayerTotalCount})`, () => selectTopCardsPlayer('', ''), true);
   matches.forEach(p => {
     item(`<span style="color:var(--text)">${_escapeHtml(p.label)}</span> <span style="color:var(--muted);font-size:10px">(${p.count})</span>`,
       () => selectTopCardsPlayer(p.key, p.label));
@@ -16961,24 +17240,24 @@ function _tcRenderPlayerDropdown(query) {
 }
 function onTopCardsPlayerSearch(val) {
   _tcRenderPlayerDropdown(val);
-  // Fully clearing the box (not just narrowing the search) is the explicit
-  // "back to All Players" gesture — anything short of that leaves the
-  // already-applied filter alone until a dropdown item is actually clicked.
-  if (!val.trim() && _tcSelectedPlayer) {
-    _tcSelectedPlayer = '';
-    renderTopCardsTable();
-  }
 }
 function showTopCardsPlayerDropdown() {
   const el = document.getElementById('tc-player-search');
   _tcRenderPlayerDropdown(el ? el.value : '');
 }
 function selectTopCardsPlayer(key, label) {
-  _tcSelectedPlayer = key;
+  if (!key) { _tcSelectedPlayers.clear(); }
+  else { _tcSelectedPlayers.add(key); _tcPlayerLabels[key] = label; }
   const el = document.getElementById('tc-player-search');
-  if (el) el.value = label;
+  if (el) el.value = ''; // always clear — chips (not the input) show what's selected, ready to search for the next add
   const dropdown = document.getElementById('tc-player-search-dropdown');
   if (dropdown) dropdown.style.display = 'none';
+  renderTopCardsPlayerChips();
+  renderTopCardsTable();
+}
+function removeTopCardsPlayer(key) {
+  _tcSelectedPlayers.delete(key);
+  renderTopCardsPlayerChips();
   renderTopCardsTable();
 }
 document.addEventListener('click', e => {
@@ -16986,7 +17265,7 @@ document.addEventListener('click', e => {
     const dd = document.getElementById('tc-player-search-dropdown');
     if (dd) dd.style.display = 'none';
     const el = document.getElementById('tc-player-search');
-    if (el && !_tcSelectedPlayer) el.value = '';
+    if (el) el.value = ''; // the input is always transient now — selection lives in the chips
   }
 });
 
@@ -17784,8 +18063,9 @@ function renderTopCardsTable(deckType) {
   // Decklist+Parsed, which is why this now lives here rather than inside
   // renderDecklistModeTable alone.
   populateTopCardsPlayerDropdown(records);
+  renderTopCardsPlayerChips();
   const recordsForFilters = records; // pre-Player-filter — Decklist+Parsed's Event dropdown needs this same "don't shrink the options" treatment
-  if (_tcSelectedPlayer) records = records.filter(r => (r.player||'').toLowerCase() === _tcSelectedPlayer);
+  if (_tcSelectedPlayers.size) records = records.filter(r => _tcSelectedPlayers.has((r.player||'').toLowerCase()));
 
   if (_tcDataMode === 'decklist') {
     renderDecklistModeTable(records, deck, oppFilter, myGen, recordsForFilters);
