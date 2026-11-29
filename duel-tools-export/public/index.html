@@ -12523,24 +12523,28 @@ function classifyFromCards(cards) {
   if (gumoCoreCount >= 1) {
     const gumoWarriorSupportCount = GUMO_SUMO_WARRIOR_SUPPORT_CARDS.filter(has).length;
     if (gumoCoreCount >= 3) {
-      // Chaos Return is NOT an Aggro-category rival, but a Gumo Sumo shell's
-      // Warrior-flavored support (Blade Knight, D.D. Warrior Lady,
-      // Reinforcement of the Army, Solemn Judgment) also carries real TF-IDF
-      // weight toward Chaos Return, and with no Return from the Different
-      // Dimension in the deck to trigger the Chaos Return guard above, that
-      // weight is otherwise untouched and can out-score a suppressed Aggro
-      // Lockdown/Warrior — so it needs to be suppressed here too.
-      ['Aggro Lockdown','Warrior','Chaos Warrior','Earth Aggro','Chaos Return'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.15));
+      // Chaos Return and Monarch are NOT Aggro-category rivals, but a Gumo
+      // Sumo shell's incidental cards also carry real TF-IDF/co-occurrence
+      // weight toward them — Blade Knight/D.D. Warrior Lady/Reinforcement of
+      // the Army/Solemn Judgment toward Chaos Return (with no Return from
+      // the Different Dimension in the deck to trigger the Chaos Return
+      // guard above), and e.g. Call of the Haunted toward Monarch, or a
+      // single Monarch monster sided in for one game of a match and merged
+      // into the "entire match" card pool (see classifyWithG1Bias, which is
+      // the real fix for that specific case, but this floor should hold
+      // regardless of which path the cards came from) — so both need to be
+      // suppressed here too, same as the Aggro-category rivals.
+      ['Aggro Lockdown','Warrior','Chaos Warrior','Earth Aggro','Chaos Return','Monarch'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.15));
     } else if (gumoCoreCount === 2) {
-      ['Aggro Lockdown','Warrior','Chaos Warrior','Chaos Return'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.50));
+      ['Aggro Lockdown','Warrior','Chaos Warrior','Chaos Return','Monarch'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.50));
     }
     scores['Gumo Sumo'] += gumoCoreCount * 0.55 + Math.min(gumoWarriorSupportCount, 3) * 0.20;
     if (gumoCoreCount >= 3) {
       // Guarantee Gumo Sumo actually wins the final argmax once it's this
-      // decisive, regardless of how much Aggro Lockdown/Warrior/Chaos Return
-      // had already accumulated before this point ran — same reasoning as
-      // the floor comment above.
-      scores['Gumo Sumo'] = Math.max(scores['Gumo Sumo'], scores['Aggro Lockdown'] + scores['Warrior'] + scores['Chaos Return'] + 0.30);
+      // decisive, regardless of how much Aggro Lockdown/Warrior/Chaos
+      // Return/Monarch had already accumulated before this point ran — same
+      // reasoning as the floor comment above.
+      scores['Gumo Sumo'] = Math.max(scores['Gumo Sumo'], scores['Aggro Lockdown'] + scores['Warrior'] + scores['Chaos Return'] + scores['Monarch'] + 0.30);
     }
   }
 
@@ -13363,17 +13367,30 @@ async function renderMatchDisplay(m) {
     resortInPlace(showCards);
     (m.games||[]).forEach(g => { if (g.mine) resortInPlace(g.mine); if (g.opp) resortInPlace(g.opp); });
 
+    // Only computed as a last-resort fallback below — classifyFromCards
+    // here runs on showCards, the ENTIRE match's cards flattened across
+    // every game with no regard for which game each card came from, so a
+    // card sided in just for G2/G3 (a tech choice against one specific
+    // opponent) carries exactly as much weight as a Game 1 maindeck
+    // staple. That's wrong: G1 is the real deck, G2/G3 are adjustments
+    // made *from* it, so they shouldn't get to outvote it. m.myDeck/
+    // m.oppDeck (recordedDeck, below) is already the better answer here —
+    // it's computed by classifyWithG1Bias at parse time (buildMatchRecord),
+    // which classifies Game 1 alone first and only falls back to a
+    // cross-game vote (heavily weighted toward G1) when G1 itself isn't
+    // conclusive — so prefer it, and only fall back to this flat, unbiased
+    // recompute when there's no recorded deck type at all to use instead.
     const deckClass = classifyFromCards(showCards);
-    // Use override if set, fall back to classifier. A manual entry (see
-    // POST /api/matches/manual) has no cards at all to classify — showCards
-    // is always empty, so deckClass is always null for one, even though a
-    // deck WAS chosen when the match was recorded (m.myDeck/m.oppDeck).
-    // Fall back to that recorded value for a manual entry instead of
-    // showing "+ set deck type" for a deck that's already set.
+    // Use override if set, else the recorded (G1-biased) deck type, else
+    // fall back to the flat classifier above. A manual entry (see POST
+    // /api/matches/manual) has no cards at all to classify — showCards is
+    // always empty, so deckClass is always null for one, even though a
+    // deck WAS chosen when the match was recorded (m.myDeck/m.oppDeck) —
+    // recordedDeck covers that case too, same as every other match.
     const overrideKey = _showOpp ? 'oppDeckOverride' : 'myDeckOverride';
     const recordedDeck = _showOpp ? m.oppDeck : m.myDeck;
     const currentDeck = m[overrideKey]
-      || (m.isManual && recordedDeck && recordedDeck !== 'Unknown' ? recordedDeck : null)
+      || (recordedDeck && recordedDeck !== 'Unknown' ? recordedDeck : null)
       || (deckClass ? deckClass.dc : null);
 
     // Entire match section
@@ -29285,9 +29302,8 @@ function loadAdminToolsSection(el) {
         'fetched stays cached there, even after a batch\'s own copy is cleared once parsed) — ' +
         '<b>never re-fetches from DuelingBook, so this never costs a CapSolver charge.</b> A replay ' +
         'whose raw plays genuinely aren\'t in that cache (never fetched through this app, or fetched ' +
-        'before caching existed) is skipped and reported, not re-fetched live. Only replays from ' +
-        'events dated 2025 or later are in scope — see "Unknown Event Dates" below for events this ' +
-        'can\'t yet decide on. Safe to re-run any time — a replay that already has this data is ' +
+        'before caching existed) is skipped and reported, not re-fetched live. Covers every event now, ' +
+        'regardless of date. Safe to re-run any time — a replay that already has this data is ' +
         'skipped instantly, so running it again after new replays come in only computes the new ones.' +
       '</div>' +
     '</div>' +
@@ -29300,8 +29316,8 @@ function loadAdminToolsSection(el) {
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
       '<b>Cache Non-Cached Replays</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
-        'Live-fetches replays that are eligible for Card Timing (2025+ event, already imported) but ' +
-        'aren\'t in the server\'s replay cache yet — the ones the backfill above reports as "not in ' +
+        'Live-fetches already-imported replays (from any event, any date) that aren\'t in the ' +
+        'server\'s replay cache yet — the ones the backfill above reports as "not in ' +
         'cache". <b>Each fetch solves a Cloudflare Turnstile via CapSolver and costs money</b> ' +
         '(~$1.20 per 1,000 solves), and runs one at a time since DuelingBook/Cloudflare flags rapid ' +
         'parallel requests as a bot — a single replay can take 5-90 seconds. Processes a bounded ' +
@@ -29319,17 +29335,16 @@ function loadAdminToolsSection(el) {
     '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
 
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
-      '<b>Purge Pre-2025 Replay Cache</b>' +
+      '<b>Purge Pre-2025 Replay Cache</b> <span style="font-size:11px;color:var(--dim);font-weight:normal">(disabled)</span>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
-        'Deletes the cached raw play-by-play JSON (the data the two tools above read/write) for every ' +
-        'replay whose event is <b>confirmed</b> to be before 2025 — to reclaim storage, since those ' +
-        'replays are permanently out of scope for Card Timing. An event whose date is still unknown is ' +
-        'left alone (it might turn out to be 2025+ once dated — see "Unknown Event Dates" below). This ' +
-        'only removes the re-fetchable raw cache — match history, decklists, stats, and any Card Timing ' +
-        'already computed are untouched. <b>Permanent — re-caching later means paying for a fresh fetch.</b>' +
+        'Used to delete the cached raw play-by-play JSON for events confirmed to be before 2025, back ' +
+        'when Card Timing was scoped to 2025+ and that cache was reclaimable storage with no further use. ' +
+        'Card Timing now covers every event regardless of date, so that cache is live data for the two ' +
+        'tools above, not reclaimable junk — running this now would just force a paid re-fetch the next ' +
+        'time any of those replays needs re-parsing. Disabled rather than removed; say the word if ' +
+        'pre-2025 ever needs to go out of scope again.' +
       '</div>' +
     '</div>' +
-    '<button id="admin-purge-pre2025-btn" class="btn-go" onclick="adminPurgePre2025Cache()" style="font-size:14px;padding:10px 18px;background:var(--red)">🗑 Purge Pre-2025 Replay Cache</button>' +
     '<div id="admin-purge-pre2025-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
 
     '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
@@ -29382,27 +29397,22 @@ async function adminBackfillCardTiming() {
     return;
   }
 
-  let totalReplays = 0, computed = 0, alreadyDone = 0, noCache = 0, noUsableData = 0, errors = 0,
-      beforeCutoff = 0, unknownDate = 0;
+  let totalReplays = 0, computed = 0, alreadyDone = 0, noCache = 0, noUsableData = 0, errors = 0;
 
   for (const batch of batches) {
     const replays = batch.replays || [];
     if (!replays.length) continue;
-    let batchComputed = 0, batchNoCache = 0, batchNoUsable = 0, batchErrors = 0,
-        batchBeforeCutoff = 0, batchUnknown = 0;
+    let batchComputed = 0, batchNoCache = 0, batchNoUsable = 0, batchErrors = 0;
 
     for (const r of replays) {
       totalReplays++;
-      if (r.cardTiming) { alreadyDone++; continue; } // idempotent re-run — leaves anything computed
-      // by an earlier, unscoped run of this backfill alone; the 2025+ cutoff
-      // below only ever prevents *new* computation, it doesn't retroactively
-      // strip existing data (see "Purge Pre-2025 Replay Cache" for reclaiming
-      // the raw cache specifically, which is the thing with real storage cost).
+      if (r.cardTiming) { alreadyDone++; continue; } // idempotent re-run — leaves anything already computed alone
       if (r.isManual || !r.parsed || !r.parsed.games || !r.parsed.games.length) continue; // nothing to correlate raw plays against
-      // 2025+ scoping — checked before ever touching the cache, so an
-      // out-of-scope replay never shows up as "not in cache" either.
-      if (isEventConfirmedPre2025(r.eventLabel)) { batchBeforeCutoff++; beforeCutoff++; continue; }
-      if (isEventDateUnknown(r.eventLabel)) { batchUnknown++; unknownDate++; continue; }
+      // No date scoping — Card Timing now covers every event, not just 2025+
+      // (isEventConfirmedPre2025/isEventDateUnknown are no longer consulted
+      // here; see "Unknown Event Dates" below, which is unrelated — that's
+      // about resolving event dates for display/sorting elsewhere, not
+      // about gating Card Timing eligibility anymore).
 
       try {
         const res = await fetch(API+'/admin/replay-cache/'+encodeURIComponent(r.replayId), { headers: authHeaders() });
@@ -29424,10 +29434,8 @@ async function adminBackfillCardTiming() {
       }
     }
 
-    if (batchComputed || batchNoCache || batchNoUsable || batchErrors || batchBeforeCutoff || batchUnknown) {
+    if (batchComputed || batchNoCache || batchNoUsable || batchErrors) {
       log(`${_escapeHtml(batch.player||'(unknown)')} — ✓ ${batchComputed} computed`
-        + (batchBeforeCutoff ? `, <span style="color:var(--dim)">${batchBeforeCutoff} skipped (event before 2025)</span>` : '')
-        + (batchUnknown ? `, <span style="color:var(--amber)">${batchUnknown} skipped (event date unknown)</span>` : '')
         + (batchNoCache ? `, <span style="color:var(--amber)">${batchNoCache} skipped (not in cache)</span>` : '')
         + (batchNoUsable ? `, ${batchNoUsable} skipped (no usable data)` : '')
         + (batchErrors ? `, <span style="color:var(--red)">${batchErrors} errored</span>` : ''));
@@ -29437,8 +29445,6 @@ async function adminBackfillCardTiming() {
 
   statusEl.style.color = 'var(--green)';
   statusEl.textContent = `✓ Done — ${computed} replay(s) computed, ${alreadyDone} already had it, `
-    + `${beforeCutoff} skipped (event before 2025 — out of scope), `
-    + `${unknownDate} skipped (event date not yet known — see "Unknown Event Dates" below), `
     + `${noCache} skipped (not in the replay cache — would need a live re-fetch), `
     + `${noUsableData} skipped (no usable parsed/raw data), ${errors} errored. ${totalReplays} replays scanned in total.`;
   if (btn) { btn.disabled = false; btn.textContent = '▶ Run Backfill'; }
@@ -29457,7 +29463,7 @@ async function adminCacheNonCachedReplays() {
     `Turnstile via CapSolver for each one — and compute Card Timing for them. Each fetch takes ` +
     `5-90 seconds and runs one at a time, so this could take a while.\n\n` +
     `Estimated CapSolver cost: ~$${estCost} (at $1.20 per 1,000 solves).\n\n` +
-    `Only replays from events dated 2025 or later are eligible. Continue?`
+    `Replays from every event are eligible now, regardless of date. Continue?`
   );
   if (!confirmed) return;
 
@@ -29484,17 +29490,18 @@ async function adminCacheNonCachedReplays() {
     return;
   }
 
-  // Phase 1 — find candidates (eligible 2025+ event, usable parsed data, not
-  // already computed). Capped well above batchSize so the cache-status check
-  // below (cheap, local — no CapSolver cost) has a healthy pool to pick the
-  // actual batch from without having to scan every batch in the database.
+  // Phase 1 — find candidates (usable parsed data, not already computed).
+  // No date scoping anymore — every event is in scope, not just 2025+ (see
+  // isEventEligibleForParsedReplayData, which is no longer consulted here).
+  // Capped well above batchSize so the cache-status check below (cheap,
+  // local — no CapSolver cost) has a healthy pool to pick the actual batch
+  // from without having to scan every batch in the database.
   const candidates = [];
   outer:
   for (const batch of batches) {
     for (const r of (batch.replays||[])) {
       if (r.cardTiming) continue;
       if (r.isManual || !r.parsed || !r.parsed.games || !r.parsed.games.length) continue;
-      if (!isEventEligibleForParsedReplayData(r.eventLabel)) continue;
       candidates.push({ batch, r });
       if (candidates.length >= batchSize * 8) break outer;
     }
@@ -29518,7 +29525,7 @@ async function adminCacheNonCachedReplays() {
 
   if (!toFetch.length) {
     statusEl.style.color = 'var(--green)';
-    statusEl.textContent = '✓ Nothing to do — no eligible (2025+), not-yet-cached, not-already-confirmed-empty replays found among the replays scanned.';
+    statusEl.textContent = '✓ Nothing to do — no not-yet-cached, not-already-confirmed-empty replays found among the replays scanned.';
     if (btn) { btn.disabled = false; btn.textContent = '▶ Cache Non-Cached Replays'; }
     return;
   }
