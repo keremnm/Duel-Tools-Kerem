@@ -2098,7 +2098,6 @@ const DECK_CATEGORY = {
   'Earth Aggro':            'Aggro',
   'Aggro Lockdown':         'Aggro',
   'Gumo Sumo':              'Aggro',
-  'Gumo':                   'Aggro',
   'Ben Kai OTK':            'Aggro',
   'Chaos Recruiter':        'Aggro',
   'Chaos Turbo':            'Midrange',
@@ -2111,7 +2110,6 @@ const DECK_CATEGORY = {
   'Strike Ninja Return':    'Midrange',
   'Stein OTK':              'OTK',
   'SWAG':                   'OTK',
-  'Rescue Cat OTK':        'OTK',
   'Rescue Cat OTK':         'OTK',
   'Library FTK':            'OTK',
   'Empty Jar':              'OTK',
@@ -2198,7 +2196,7 @@ const TFIDF_WEIGHTS = {
   'jar of greed': { 'Chaos Control': 0.44 },
   'jinzo': { 'Reasoning Gate Machine': 0.6, 'Monarch': 0.5, 'Reasoning Gate Turbo': 0.45, 'Thunder Clap': 0.15 },
   'jowgen the spiritualist': { 'Last Turn': 0.9 },
-  'jurai gumo': { 'Aggro Lockdown': 0.95 },
+  'jirai gumo': { 'Aggro Lockdown': 0.95 },
   'just desserts': { 'Speed Burn': 0.62, 'Rescue Cat Burn': 0.6, 'Panda Burn': 0.58, 'Drain Burn': 0.55 },
   'kycoo the ghost destroyer': { 'Warrior': 0.6, 'Chaos Warrior': 0.55, 'Bazoo Return': 0.5 },
   'last turn': { 'Last Turn': 0.99 },
@@ -2364,7 +2362,7 @@ const CARD_ID_MAP = {
   '15401633':'time seal',
   '43500484':'drop off',
   '60082869':'skill drain',
-  '14469060':'jurai gumo',
+  '14469060':'jirai gumo',
   '55144522':'vampire lord',
   '97612389':'regenerating mummy',
   '25280935':'double coston',
@@ -12281,7 +12279,7 @@ function classifyFromCards(cards) {
       if (ws>=3) { scores['Warrior']+=0.25; scores['Chaos Warrior']=Math.max(0,scores['Chaos Warrior']-0.20); }
     }
   }
-  if (has('jurai gumo')||has('gumo')) scores['Aggro Lockdown']+=0.70;
+  if (has('jirai gumo')||has('gumo')) scores['Aggro Lockdown']+=0.70;
   if (has('time seal')) scores['Aggro Lockdown']+=0.45;
 
   // ── Drain Burn — Skill Drain + burn damage cards = Drain Burn, not Aggro Lockdown ──
@@ -12508,7 +12506,7 @@ function classifyFromCards(cards) {
   // partially suppresses the main competing decks; 3+ is decisive and wins
   // outright. Deliberately placed LAST, after every other scoring rule in
   // this function (several of which add their own Aggro Lockdown/Warrior
-  // points further down from the plain has('jurai gumo')/has('time seal')
+  // points further down from the plain has('jirai gumo')/has('time seal')
   // bumps above), so the suppression/floor below reliably wins regardless
   // of what else bumped those decks earlier, instead of being clobbered by
   // a later rule the way an earlier attempt at this check (placed up near
@@ -12519,23 +12517,30 @@ function classifyFromCards(cards) {
   // myDeck is a direct user assertion rather than something classifyFromCards
   // computes, so it's unaffected here — re-tag any such match by hand via
   // the deck type override (✎) if it should become Gumo Sumo too.
-  const GUMO_SUMO_CORE_CARDS = ['jurai gumo', 'swift gaia the fierce knight', 'drop off', 'time seal', 'compulsory evacuation device', 'd.d. assailant'];
+  const GUMO_SUMO_CORE_CARDS = ['jirai gumo', 'swift gaia the fierce knight', 'drop off', 'time seal', 'compulsory evacuation device', 'd.d. assailant'];
   const GUMO_SUMO_WARRIOR_SUPPORT_CARDS = ['blade knight','don zaloog','mystic swordsman lv2','kycoo the ghost destroyer','sasuke samurai','exiled force'];
   const gumoCoreCount = GUMO_SUMO_CORE_CARDS.filter(has).length;
   if (gumoCoreCount >= 1) {
     const gumoWarriorSupportCount = GUMO_SUMO_WARRIOR_SUPPORT_CARDS.filter(has).length;
     if (gumoCoreCount >= 3) {
-      ['Aggro Lockdown','Warrior','Chaos Warrior','Earth Aggro'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.15));
+      // Chaos Return is NOT an Aggro-category rival, but a Gumo Sumo shell's
+      // Warrior-flavored support (Blade Knight, D.D. Warrior Lady,
+      // Reinforcement of the Army, Solemn Judgment) also carries real TF-IDF
+      // weight toward Chaos Return, and with no Return from the Different
+      // Dimension in the deck to trigger the Chaos Return guard above, that
+      // weight is otherwise untouched and can out-score a suppressed Aggro
+      // Lockdown/Warrior — so it needs to be suppressed here too.
+      ['Aggro Lockdown','Warrior','Chaos Warrior','Earth Aggro','Chaos Return'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.15));
     } else if (gumoCoreCount === 2) {
-      ['Aggro Lockdown','Warrior','Chaos Warrior'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.50));
+      ['Aggro Lockdown','Warrior','Chaos Warrior','Chaos Return'].forEach(k => scores[k] = Math.max(0, scores[k] * 0.50));
     }
     scores['Gumo Sumo'] += gumoCoreCount * 0.55 + Math.min(gumoWarriorSupportCount, 3) * 0.20;
     if (gumoCoreCount >= 3) {
       // Guarantee Gumo Sumo actually wins the final argmax once it's this
-      // decisive, regardless of how much Aggro Lockdown/Warrior had already
-      // accumulated before this point ran — same reasoning as the floor
-      // comment above.
-      scores['Gumo Sumo'] = Math.max(scores['Gumo Sumo'], scores['Aggro Lockdown'] + scores['Warrior'] + 0.30);
+      // decisive, regardless of how much Aggro Lockdown/Warrior/Chaos Return
+      // had already accumulated before this point ran — same reasoning as
+      // the floor comment above.
+      scores['Gumo Sumo'] = Math.max(scores['Gumo Sumo'], scores['Aggro Lockdown'] + scores['Warrior'] + scores['Chaos Return'] + 0.30);
     }
   }
 
@@ -12985,7 +12990,7 @@ const DECK_TYPE_LIST = [
   'Aggro Lockdown','Gumo Sumo','Chaos Turbo','Reasoning Gate Turbo','Reasoning Gate Machine',
   'Chaos Return','Chaos Recruiter','Gravekeeper','Burn','Panda Burn','Drain Burn',
   'Last Turn','Final Countdown','Pacman','Ben Kai OTK','Relinquished','Chaos Relinquished',
-  'Library FTK','Gumo','Rescue Cat Earth Aggro','Rescue Cat OTK','Rescue Cat OTK',
+  'Library FTK','Rescue Cat Earth Aggro','Rescue Cat OTK',
   'Rescue Cat Burn','Gearfried Warriors','Thunder Clap','Zombie','Stein OTK','Unknown'
 ].sort();
 
