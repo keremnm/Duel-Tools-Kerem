@@ -19941,12 +19941,18 @@ async function addToBatch() {
   const dupIds = ids.filter(id => existing.has(id));
   const newIds = ids.filter(id => !existing.has(id));
   if (!newIds.length) {
+    // Every return point below updates the status pill — it was left
+    // showing "Loading batch..." forever on this specific path (the other
+    // early-return paths above already call st() themselves), which looked
+    // exactly like a hang even though the duplicate check had already
+    // finished and correctly found nothing new to add.
+    st('All '+ids.length+' replay(s) already saved — nothing new to add.', 'var(--green)');
     alert('All '+ids.length+' replay(s) are already in '+(_activeBatch.player||'this player')+'\'s saved replays.');
     return;
   }
   if (dupIds.length > 0) {
     const proceed = confirm(dupIds.length+' replay(s) are already saved for '+(_activeBatch.player||'this player')+' (possibly in a different batch of theirs). They\'ll be skipped. Add the '+newIds.length+' new replay(s)?');
-    if (!proceed) return;
+    if (!proceed) { st('Cancelled — nothing added.', 'var(--muted)'); return; }
   }
 
   // None of these newIds have Card Timing data yet (they're not saved
