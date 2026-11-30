@@ -7610,14 +7610,15 @@ async function go() {
       }
     }
 
-    _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound });
+    const _timingInline = _tryComputeTimingInline(_plays, _activeBatch.player||'', _aliases, result.player1, result.player2, _parsedStore);
+    _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined });
     // Save to server — server handles duplicate detection + cross-linking
     if (!_activeBatch.isTemp) try {
       const targetBatchId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
       const saveRes = await fetch(`${API}/batches/${targetBatchId}/replay`, {
         method:'POST', headers: authHeaders(),
         body: JSON.stringify({ replayId:result.id, plays:_rpsPlays, allPlays:[],
-          timedOut:result.timedOut, oppName:_oppName, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, eventLabel:_replayEventLabel, round:_replayRound })
+          timedOut:result.timedOut, oppName:_oppName, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined })
       });
       if (!saveRes.ok) {
         const errBody = await saveRes.json().catch(()=>({}));
@@ -7664,11 +7665,12 @@ async function go() {
         const _rp2 = (result.allPlays||result.plays||[]).filter(p=>p.play==='RPS').map(p=>({game:p.game||null,player1:p.player1||null,player2:p.player2||null,player1_choice:p.player1_choice||p.p1pick||null,player2_choice:p.player2_choice||p.p2pick||null,pick:p.pick||null}));
         const _pp2 = parseMatch(result.id, result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2);
         const _ps2 = _pp2 ? { games:_pp2.games, allMine:_pp2.allMine, allOpp:_pp2.allOpp, oppName:_pp2.oppName, myW:_pp2.myW, oppW:_pp2.oppW, draws:_pp2.draws, score:_pp2.score, result:_pp2.result } : null;
-        _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:''});
+        const _timing2 = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _ps2);
+        _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',cardTiming:_timing2||undefined});
         try {
           await fetch(API+'/batches/'+_activeBatch.id+'/replay', {
             method:'POST', headers: authHeaders(),
-            body: JSON.stringify({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:''})
+            body: JSON.stringify({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',cardTiming:_timing2||undefined})
           });
         } catch(e) {}
         if (result.timedOut) stillFailing.push(remaining[i]);
@@ -7820,6 +7822,25 @@ function doStop() {
 // ── Batch input panel ────────────────────────────────────────────────────────
 let _batchPanelMode = 'new'; // 'new', 'add', or 'temp'
 let _tempBatches = []; // all in-memory-only temp batches created this session
+
+// Set (after an explicit yes/no confirm — see flConfirmImport) right before
+// a call to go() whose caller wants Card Timing computed inline for every
+// newly-fetched replay in that one run, then reset back to false right
+// after. Checked by go()'s own Pass 1/Pass 2 save loops below. This piggy-
+// backs on a fetch that's happening anyway (go() already calls loadReplay,
+// which pulls the full raw play-by-play needed to compute Card Timing) —
+// so turning this on costs no extra CapSolver charge, it just runs
+// buildCardTimingForMatch on data already in hand instead of leaving this
+// replay for a later "Backfill Card Timing Data" admin run to pick up.
+let _computeTimingOnImport = false;
+// Tries to compute Card Timing from a replay's raw plays without ever
+// letting a timing-specific failure take down the import itself — this is
+// a bonus computed alongside the real import, not a requirement of it.
+function _tryComputeTimingInline(plays, player, aliases, player1, player2, parsedStore) {
+  if (!_computeTimingOnImport) return null;
+  try { return buildCardTimingForMatch(plays, player, aliases, player1, player2, parsedStore); }
+  catch(e) { console.warn('[import] Inline Card Timing computation failed:', e.message); return null; }
+}
 
 // Auto-numbered Temp Batch names ("Temp Batch #1", "#2", ...). Persisted in
 // localStorage (per-browser) so the counter keeps climbing across reloads
@@ -8355,6 +8376,18 @@ async function flConfirmImport() {
   closeFLImport();
 
   if (newReplays.length) {
+    // None of these have Card Timing data yet (they're brand new to this
+    // player). go() below is about to fetch each one's full raw play log
+    // anyway to parse the W/L/score, so computing Card Timing right now
+    // costs no extra fetch/money — same data, just also run through
+    // buildCardTimingForMatch before being saved. Declining just means
+    // Admin Tools → Backfill Card Timing Data picks these up later, also
+    // for free, from the same cache this import is about to populate.
+    _computeTimingOnImport = confirm(
+      newReplays.length+' new replay(s) will be fetched from Format Library for '+dtPlayer+'. None of them have Card Timing data cached yet.\n\n'+
+      'Compute Card Timing for each one now, using the same data this import is already fetching (no extra cost)?\n\n'+
+      'OK = yes, compute it now. Cancel = skip for now — can be backfilled for free later from Admin Tools.'
+    );
     document.getElementById('player-inp').value = dtPlayer;
     document.getElementById('aliases-inp').value = aliasRaw;
     const _eli = document.getElementById('batch-event-label-inp'); if (_eli) _eli.value = '';
@@ -8366,6 +8399,7 @@ async function flConfirmImport() {
     // the re-copy-and-retry-with-an-added-alias flow for Format Library name
     // mismatches, so no separate popup is needed here.
     await go();
+    _computeTimingOnImport = false; // reset — only meant to cover this one run
   }
 
   // Importing a player's replays also teaches the server the real event date
@@ -19846,18 +19880,58 @@ async function addToBatch() {
   // fine either way, this call is purely best-effort enrichment.)
   learnUnknownEventDates(Object.values(_idEventMapA), _activeBatch.player);
 
-  // Filter out already-loaded replays
+  // Filter out already-loaded replays — checked against EVERY batch this
+  // player is known under (by player name, this batch's own aliases, and
+  // the player registry's own alias list), not just targetBatch.replays.
+  // A player's replays can be split across more than one batch (an older
+  // hidden placeholder from a Format Library event import, a batch saved
+  // under a slightly different alias spelling, etc. — see go()'s own
+  // existing-batch lookup above, which already handles this the right way
+  // for a brand-new import). Checking only the one batch selected from the
+  // dropdown meant a replay already saved under THIS player but in a
+  // DIFFERENT one of their batches showed up here as "new" every time —
+  // never flagged, never asked about, and silently re-saved as a real
+  // duplicate (which, unlike a same-batch duplicate, nothing server-side
+  // catches either — addReplayToBatchData's own dedup is scoped to one
+  // batch too), double-counting that match in win/loss and deck stats.
   const existing = new Set((_activeBatch.replays||[]).map(r => r.replayId));
+  try {
+    const playerNorm = (_activeBatch.player||'').trim().toLowerCase();
+    const aliasNorms = (_activeBatch.aliases||[]).map(a => (a||'').trim().toLowerCase());
+    const regEntry = window._playerRegistry && window._playerRegistry[playerNorm];
+    const regAliasNorms = regEntry ? (regEntry.aliases||[]).map(a => (a||'').trim().toLowerCase()) : [];
+    const wantedNames = new Set([playerNorm, ...aliasNorms, ...regAliasNorms].filter(Boolean));
+    const allFull = await getAllBatchesFull().catch(() => []);
+    for (const b of allFull) {
+      const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
+      if (!bNames.some(n => n && wantedNames.has(n))) continue;
+      for (const r of (b.replays||[])) existing.add(r.replayId);
+    }
+  } catch(e) { console.warn('[addToBatch] Cross-batch duplicate check failed, falling back to this batch only:', e.message); }
   const dupIds = ids.filter(id => existing.has(id));
   const newIds = ids.filter(id => !existing.has(id));
   if (!newIds.length) {
-    alert('All '+ids.length+' replay(s) are already in this batch.');
+    alert('All '+ids.length+' replay(s) are already in '+(_activeBatch.player||'this player')+'\'s saved replays.');
     return;
   }
   if (dupIds.length > 0) {
-    const proceed = confirm(dupIds.length+' replay(s) already in batch will be skipped. Add the '+newIds.length+' new replay(s)?');
+    const proceed = confirm(dupIds.length+' replay(s) are already saved for '+(_activeBatch.player||'this player')+' (possibly in a different batch of theirs). They\'ll be skipped. Add the '+newIds.length+' new replay(s)?');
     if (!proceed) return;
   }
+
+  // None of these newIds have Card Timing data yet (they're not saved
+  // anywhere for this player, so there's nothing to have computed it from
+  // before now) — ask whether to compute it right now as part of this same
+  // import. loadReplay() below is about to fetch each one's full raw play
+  // log anyway to parse the W/L/score, so this costs no extra fetch/money —
+  // it's the exact same data, just also run through buildCardTimingForMatch
+  // before being saved. Declining just means Admin Tools → Backfill Card
+  // Timing Data will pick these up later (for free, same reason).
+  _computeTimingOnImport = confirm(
+    newIds.length+' new replay(s) will be fetched for '+(_activeBatch.player||'this player')+'. None of them have Card Timing data cached yet.\n\n'+
+    'Compute Card Timing for each one now, using the same data this import is already fetching (no extra cost)?\n\n'+
+    'OK = yes, compute it now. Cancel = skip for now — can be backfilled for free later from Admin Tools.'
+  );
 
   const btn = document.getElementById('gobtn');
   btn.disabled = true; btn.textContent = 'Adding...';
@@ -19891,7 +19965,8 @@ async function addToBatch() {
     if (!_psA && !result.timedOut && (result.player1 || result.player2)) _mismatchCountAdd++;
     const _replayEventLabelA = (_idEventMapA && _idEventMapA[result.id]) || _batchEventLabel || '';
     const _replayRoundA = (_idRoundMapA && _idRoundMapA[result.id]) || '';
-    const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA };
+    const _timingAdd = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _psA);
+    const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA, cardTiming:_timingAdd||undefined };
     _activeBatch.replays.push(replayEntry);
     try {
       const _saveId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
@@ -19900,7 +19975,7 @@ async function addToBatch() {
         body: JSON.stringify({ replayId:result.id, plays:_rpsA, allPlays:[],
           timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null,
           oppName:_oppName, noCrossLink:true, eventLabel:_replayEventLabelA, round:_replayRoundA,
-          parsed:_psA })
+          parsed:_psA, cardTiming:_timingAdd||undefined })
       });
       if (!_saveRes.ok) {
         const _errBody = await _saveRes.json().catch(()=>({}));
@@ -19912,6 +19987,7 @@ async function addToBatch() {
     }
     if (i<newIds.length-1) await sleep(1200);
   }
+  _computeTimingOnImport = false; // reset — this flag is only ever meant to cover one run
 
   clearForm();
   closeBatchPanel();

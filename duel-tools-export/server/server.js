@@ -1492,7 +1492,7 @@ async function addReplayToBatchData(b, data, req) {
     // Store parsed result if provided; strip allPlays either way
     const strippedPlays = (minPlays||[]).map(stripPlay);
     const parsedData = data.parsed || null;
-    b.replays.push({ replayId:data.replayId, plays:data.plays||[], allPlays:parsedData?[]:strippedPlays, parsed:parsedData, timedOut:!!data.timedOut, eventLabel:data.eventLabel||'', round:data.round||'', oppName:data.oppName||'', player1:data.player1||null, player2:data.player2||null, savedAt:Date.now() });
+    b.replays.push({ replayId:data.replayId, plays:data.plays||[], allPlays:parsedData?[]:strippedPlays, parsed:parsedData, timedOut:!!data.timedOut, eventLabel:data.eventLabel||'', round:data.round||'', oppName:data.oppName||'', player1:data.player1||null, player2:data.player2||null, savedAt:Date.now(), cardTiming:data.cardTiming||undefined });
     b.status = 'ready';
     markBatchDirty(b.id);
     logChange(req, 'add_replay', { batchId: b.id, batchPlayer: b.player, replayId: data.replayId, eventLabel: data.eventLabel || '', oppName: data.oppName || '' });
@@ -1525,6 +1525,7 @@ async function addReplayToBatchData(b, data, req) {
       if (preservedOverrideNote)    parsedData2.overrideNote = preservedOverrideNote;
     }
     b.replays[dupIdx] = { replayId:data.replayId, plays:data.plays||[], allPlays:parsedData2?[]:(minPlays||[]).map(stripPlay), parsed:parsedData2, timedOut:false, eventLabel:dup.eventLabel||data.eventLabel||'', round:dup.round||data.round||'', oppName:data.oppName||dup.oppName||'', player1:data.player1||dup.player1||null, player2:data.player2||dup.player2||null, savedAt:Date.now(),
+      cardTiming: data.cardTiming||dup.cardTiming||undefined,
       resultOverride: preservedResultOverride, scoreOverride: preservedScoreOverride,
       myDeckOverride: preservedMyDeckOverride, oppDeckOverride: preservedOppDeckOverride,
       overrideNote: preservedOverrideNote, crossLinked: dup.crossLinked||false,
