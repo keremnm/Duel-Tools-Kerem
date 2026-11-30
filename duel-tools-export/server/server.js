@@ -3571,6 +3571,34 @@ const server = http.createServer(async (req, res) => {
       .map(b => ({ id:b.id, name:b.name, player:b.player, replayCount:(b.replays||[]).length, createdAt:b.createdAt, hidden: !!b.hidden, aliases: (b.aliases||[]).filter(a => typeof a === 'string') }));
     return json(res, 200, list.sort((a,b)=>b.createdAt-a.createdAt));
   }
+  // ── GET /api/batches/by-player?names=a,b,c — full batch objects (WITH
+  // their replays) for ONLY the batches belonging to one player, matched
+  // alias-aware against every name given. Built for the three client-side
+  // call sites that look up "this one player's" existing batch(es) before
+  // merging new replays into them (go()'s existing-batch lookup,
+  // addToBatch()'s cross-batch duplicate check, Format Library import's
+  // existingIds check) — every one of them only ever needed 1-3 batches
+  // out of the whole system, but all three were going through
+  // getAllBatchesFull(), which downloads and JSON.parses the complete
+  // play-by-play+card+timing payload for EVERY batch system-wide (500+ MB
+  // and only growing) just to filter it down to the handful that actually
+  // matched. On a big enough dataset that's minutes of a frozen tab with
+  // no error and no indication anything is happening — exactly the "stuck
+  // on Loading batch..., no popups ever show up" symptom this route exists
+  // to fix. Doing the name/alias matching here instead, where db.batches
+  // already sits in memory, means the response is only ever as big as one
+  // player's own data, regardless of how large the system-wide dataset
+  // gets.
+  if (parts[0]==='batches' && parts[1]==='by-player' && !parts[2] && method==='GET') {
+    if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot browse saved batches' });
+    const wanted = new Set(String(url.searchParams.get('names')||'').split(',').map(n => n.trim().toLowerCase()).filter(Boolean));
+    if (!wanted.size) return json(res, 200, []);
+    const list = Object.values(db.batches).filter(b => {
+      const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
+      return bNames.some(n => n && wanted.has(n));
+    });
+    return json(res, 200, list);
+  }
   // ── GET /api/batches/all-full — every saved batch WITH its full replay
   // array, in ONE response. Format Data (and anything else that needs every
   // replay system-wide) used to fetch the lightweight list above and then

@@ -7417,15 +7417,11 @@ async function go() {
       ));
       const regNamesNorm = regEntry ? [regEntry.name, ...(regEntry.aliases||[])].map(a => (a||'').trim().toLowerCase()).filter(Boolean) : [];
       const wantedNames = new Set([playerNorm, ...typedAliasesNorm, ...regNamesNorm].filter(Boolean));
-      // getAllBatchesFull() instead of a raw fetch — same payload, but reuses
-      // the shared cache (invalidated on every actual batch write) instead
-      // of re-downloading and re-parsing the whole system's batch+replay
-      // dataset every time this existing-batch lookup runs.
-      const allFull = await getAllBatchesFull().catch(() => []);
-      const existingBatches = allFull.filter(b => {
-        const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
-        return bNames.some(n => n && wantedNames.has(n));
-      });
+      // getBatchesByPlayer() instead of getAllBatchesFull() — this only
+      // ever needs THIS player's own batch(es), not the full system-wide
+      // play-by-play+card+timing payload (500+ MB and growing) that
+      // getAllBatchesFull() downloads. See that function's own comment.
+      const existingBatches = await getBatchesByPlayer([...wantedNames]);
       if (existingBatches.length > 0) {
         // Prefer a real (non-hidden) batch as the "primary" whose id/
         // metadata this merge keeps — a hidden batch is only a placeholder,
@@ -8231,13 +8227,10 @@ async function flFetchPreview() {
       const regAliasesNorm = regEntry ? (regEntry.aliases||[]).map(a => (a||'').trim().toLowerCase()) : [];
       const typedAliasesNorm = (document.getElementById('fl-aliases-inp')?.value||'').split(',').map(a=>a.trim().toLowerCase()).filter(Boolean);
       const wantedNames = new Set([playerNorm, ...regAliasesNorm, ...typedAliasesNorm].filter(Boolean));
-      // getAllBatchesFull() instead of a raw fetch — see the matching
-      // comment in go()'s existing-batch lookup above; same reasoning here.
-      const allFull = await getAllBatchesFull().catch(() => []);
-      const mine = allFull.filter(b => {
-        const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
-        return bNames.some(n => n && wantedNames.has(n));
-      });
+      // getBatchesByPlayer() instead of getAllBatchesFull() — see the
+      // matching comment in go()'s existing-batch lookup above; same
+      // reasoning here, this only ever needs THIS player's own batches.
+      const mine = await getBatchesByPlayer([...wantedNames]);
       for (const b of mine) for (const r of (b.replays||[])) existingIds.add(r.replayId);
     } catch(e) {}
 
@@ -15917,6 +15910,33 @@ async function getAllBatchesFull(force) {
 // Cheap and safe to call liberally; it doesn't fetch anything itself.
 function invalidateAllBatchesFullCache() { _allBatchesFullCache = null; }
 
+// Full batch objects (WITH replays) for ONLY the batches belonging to one
+// player — never cached, always a fresh server round trip, because unlike
+// getAllBatchesFull() above this is cheap no matter how big the overall
+// dataset gets (the server does the name/alias filtering, not this tab).
+// Use this instead of getAllBatchesFull() for any "does THIS player
+// already have a batch/these replays" check — go()'s existing-batch
+// lookup, addToBatch()'s cross-batch duplicate check, and Format Library
+// import's existingIds check all only ever needed one player's data, but
+// were going through getAllBatchesFull() and downloading/parsing the
+// complete play-by-play+card+timing payload for every batch system-wide
+// (500+ MB and growing) just to filter it down — on a big enough dataset
+// that froze the tab for minutes with no error and no popup, which is
+// exactly the "stuck on Loading batch..., nothing ever shows up" bug this
+// function exists to fix.
+async function getBatchesByPlayer(names) {
+  const list = (names||[]).map(n => (n||'').trim()).filter(Boolean);
+  if (!list.length) return [];
+  try {
+    const res = await fetch(API+'/batches/by-player?names='+encodeURIComponent(list.join(',')));
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  } catch(e) {
+    console.warn('[getBatchesByPlayer] load failed:', e.message);
+    return [];
+  }
+}
+
 // Resolves every batch id belonging to a player, matched alias-aware
 // against ANY of the given names (primary name + aliases) — same
 // name-matching convention as go()'s own existing-batch lookup and
@@ -15928,8 +15948,10 @@ function invalidateAllBatchesFullCache() { _allBatchesFullCache = null; }
 async function findBatchIdsForPlayer(names) {
   const wanted = new Set((names||[]).map(n => (n||'').trim().toLowerCase()).filter(Boolean));
   if (!wanted.size) return [];
-  const allFull = await getAllBatchesFull().catch(() => []);
-  return allFull.filter(b => {
+  // getBatchesByPlayer() instead of getAllBatchesFull() — this only ever
+  // needs this one player's own batches; see that function's comment.
+  const scoped = await getBatchesByPlayer([...wanted]);
+  return scoped.filter(b => {
     const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
     return bNames.some(n => n && wanted.has(n));
   }).map(b => b.id);
@@ -19901,10 +19923,18 @@ async function addToBatch() {
     const regEntry = window._playerRegistry && window._playerRegistry[playerNorm];
     const regAliasNorms = regEntry ? (regEntry.aliases||[]).map(a => (a||'').trim().toLowerCase()) : [];
     const wantedNames = new Set([playerNorm, ...aliasNorms, ...regAliasNorms].filter(Boolean));
-    const allFull = await getAllBatchesFull().catch(() => []);
-    for (const b of allFull) {
-      const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
-      if (!bNames.some(n => n && wantedNames.has(n))) continue;
+    // getBatchesByPlayer() instead of getAllBatchesFull() — this check only
+    // ever needs THIS player's own batch(es). getAllBatchesFull() downloads
+    // and JSON.parses the full play-by-play+card+timing payload for EVERY
+    // batch system-wide (500+ MB and growing) just to filter it down to
+    // these, which on this dataset's current size means the fetch alone
+    // can take minutes with no error and no sign anything is happening —
+    // looking exactly like a hang, with neither this dup prompt nor the
+    // Card Timing prompt below ever appearing because the code never got
+    // past this line. getBatchesByPlayer() does the filtering server-side,
+    // so the response is only ever as big as this one player's own data.
+    const matchingBatches = await getBatchesByPlayer([...wantedNames]);
+    for (const b of matchingBatches) {
       for (const r of (b.replays||[])) existing.add(r.replayId);
     }
   } catch(e) { console.warn('[addToBatch] Cross-batch duplicate check failed, falling back to this batch only:', e.message); }
