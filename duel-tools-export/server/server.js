@@ -20,12 +20,28 @@ const BOOTSTRAP_PASSWORD = process.env.ADMIN_PASSWORD || 'ilovesui';
 
 // ── DB ────────────────────────────────────────────────────────────────────────
 let pgClient = null;
-// True once the full players/users/gfwl/eventDates/overrides/_changeLog/
-// events blob AND every row of duel_tools_batches have been pulled into
-// memory at least once this process's lifetime. See the reconnect-reload
-// comment in connectPostgres() below — this is what lets a RECONNECT (vs.
-// the true first boot) skip re-pulling all of it.
+// True once the small players/users/gfwl/eventDates/overrides/_changeLog/
+// events blob has been pulled into memory at least once this process's
+// lifetime. See the reconnect-reload comment in connectPostgres() below —
+// this is what lets a RECONNECT (vs. the true first boot) skip re-pulling
+// all of it. Deliberately does NOT cover duel_tools_batches any more —
+// see _pgBatchesLoaded just below for why that one needs its own flag.
 let _pgEverLoaded = false;
+// True once every row of duel_tools_batches has been successfully pulled
+// into memory. This used to be folded into _pgEverLoaded, which meant a
+// single failed attempt (timeout, connection reset — this is by far the
+// biggest table in the app, "potentially tens of thousands of replays")
+// left db.batches EMPTY for the rest of this process's life: _pgEverLoaded
+// still got set true right after, so the reconnect-skip logic never gave
+// the batches load a second try. That is the exact mechanism behind the
+// 2026-11 "every Player Profile is empty, but Postgres is connected and
+// players/users load fine" incident — the small stuff in the block above
+// loaded fine, the one big query failed once, and nothing ever retried it.
+// Keeping this as its own flag means a failed batches load is retried on
+// EVERY reconnect (this app already auto-reconnects within a few seconds
+// of any disconnect — see the client 'error'/'end' handlers below) until
+// it actually succeeds once, instead of only ever getting one shot.
+let _pgBatchesLoaded = false;
 // db.overrides: a SEPARATE, independent registry of result/score/deck
 // corrections, keyed ONLY by replayId — not by batch, not by player. Every
 // propagation bug chased in this file so far (cross-linked twins, unmerged
@@ -180,6 +196,57 @@ function applyKnownEventDatesAtStartup() {
   return changed;
 }
 
+// Loads every row of duel_tools_batches into db.batches. Pulled out into its
+// own function (instead of being inlined in connectPostgres() below) for one
+// reason: it needs to be retried from TWO different places. connectPostgres()
+// calls it on every true boot/reconnect, but a failure here doesn't always
+// show up as a reconnect-worthy event — if this query specifically times out
+// (SET statement_timeout below), the underlying connection stays perfectly
+// healthy, `pgClient` stays non-null, and the keep-alive interval's own
+// `SELECT 1` check (near the bottom of this file) keeps passing, so
+// connectPostgres() would otherwise never get called again and this would
+// never get a second try. The keep-alive interval calls this function
+// directly too, specifically so a lingering `!_pgBatchesLoaded` keeps
+// getting retried every 30s even when nothing ever actually disconnects.
+// See the _pgBatchesLoaded declaration up top for the incident this fixes.
+async function loadBatchesFromPostgres(client) {
+  if (_pgBatchesLoaded || !client) return;
+  try {
+    // This is a one-time bulk read of the biggest table in the app, not a
+    // per-request query — give it much more room than the normal 20s
+    // request timeout before putting that back for everything else.
+    try { await client.query('SET statement_timeout = 120000'); } catch(e) { console.warn('[PG] Could not raise statement_timeout for batches load:', e.message); }
+    const batchRes = await client.query('SELECT id, value FROM duel_tools_batches');
+    db.batches = {};
+    for (const row of batchRes.rows) { db.batches[row.id] = row.value; }
+    _pgBatchesLoaded = true;
+    console.log('[PG] Loaded', batchRes.rows.length, 'batches.');
+  } catch(e) {
+    console.error('[PG] Failed to load batches — app is running with an EMPTY in-memory batch list (Postgres itself is untouched) and will retry within 30s:', e.message);
+  } finally {
+    try { await client.query('SET statement_timeout = 20000'); } catch(e) {}
+  }
+
+  // Migrate any legacy batches still stored under the old single-blob key.
+  // Gated on _pgBatchesLoaded actually having succeeded THIS attempt (or a
+  // prior one) — running this against an empty/partial in-memory copy
+  // after a failed load above would be working from incomplete data.
+  if (_pgBatchesLoaded) {
+    try {
+      const legacyRes = await client.query("SELECT value FROM duel_tools_data WHERE key='batches'");
+      if (legacyRes.rows.length && legacyRes.rows[0].value && Object.keys(legacyRes.rows[0].value).length) {
+        console.log('[PG] Migrating', Object.keys(legacyRes.rows[0].value).length, 'legacy batches to per-row storage...');
+        for (const [id, batch] of Object.entries(legacyRes.rows[0].value)) {
+          if (!db.batches[id]) db.batches[id] = batch; // don't overwrite if already split
+        }
+        await saveAllBatchesToPostgres();
+        await client.query("DELETE FROM duel_tools_data WHERE key='batches'");
+        console.log('[PG] Legacy batch migration complete — old blob removed.');
+      }
+    } catch(e) { console.error('[PG] Legacy batch migration check failed (non-fatal):', e.message); }
+  }
+}
+
 async function connectPostgres() {
   const { Client } = require('pg');
   const client = new Client({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, connectionTimeoutMillis: 10000 });
@@ -252,12 +319,6 @@ async function connectPostgres() {
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
     } catch(e) { console.error('[PG] Failed to load players/users/gfwl/etc — starting with whatever was already in memory:', e.message); }
 
-    try {
-      const batchRes = await client.query('SELECT id, value FROM duel_tools_batches');
-      db.batches = {};
-      for (const row of batchRes.rows) { db.batches[row.id] = row.value; }
-    } catch(e) { console.error('[PG] Failed to load batches — app may start with incomplete batch data until the next successful reconnect:', e.message); }
-
     // ── duel_tools_replay_cache: NOT bulk-loaded anymore ──────────────────
     // This table is a best-effort cache of full DuelingBook replay
     // play-by-play JSON (see cacheReplay() below), written for every replay
@@ -283,24 +344,12 @@ async function connectPostgres() {
     // CapSolver fetch path on a miss, exactly like it always has.
     db.replayCache = {};
 
-    // Migrate any legacy batches still stored under the old single-blob key
-    try {
-      const legacyRes = await client.query("SELECT value FROM duel_tools_data WHERE key='batches'");
-      if (legacyRes.rows.length && legacyRes.rows[0].value && Object.keys(legacyRes.rows[0].value).length) {
-        console.log('[PG] Migrating', Object.keys(legacyRes.rows[0].value).length, 'legacy batches to per-row storage...');
-        for (const [id, batch] of Object.entries(legacyRes.rows[0].value)) {
-          if (!db.batches[id]) db.batches[id] = batch; // don't overwrite if already split
-        }
-        await saveAllBatchesToPostgres();
-        await client.query("DELETE FROM duel_tools_data WHERE key='batches'");
-        console.log('[PG] Legacy batch migration complete — old blob removed.');
-      }
-    } catch(e) { console.error('[PG] Legacy batch migration check failed (non-fatal):', e.message); }
-
     _pgEverLoaded = true;
   } else {
     console.log('[PG] Reconnected — reusing existing in-memory data (not re-pulling the full dataset; see _pgEverLoaded).');
   }
+
+  await loadBatchesFromPostgres(client);
 
   if (!db.batches) db.batches = {};
   if (!db.players) db.players = {};
@@ -6778,6 +6827,17 @@ setInterval(async () => {
   if (pgClient) {
     try {
       await pgClient.query('SELECT 1');
+      // Connection is fine, but a PREVIOUS attempt to bulk-load batches may
+      // still have failed on its own (e.g. that one query timed out) without
+      // ever dropping the connection itself — which means this 'SELECT 1'
+      // keeps succeeding and connectPostgres() never gets called again. Retry
+      // the batches load directly here too so it isn't only ever retried on
+      // an actual disconnect. loadBatchesFromPostgres() is a no-op once
+      // _pgBatchesLoaded is true, so this is free after the first success.
+      if (!_pgBatchesLoaded) {
+        try { await loadBatchesFromPostgres(pgClient); }
+        catch(e) { console.error('[PG] Keep-alive batches retry failed:', e.message); }
+      }
     } catch(e) {
       console.warn('[PG] Keep-alive failed:', e.message);
       pgClient = null;
