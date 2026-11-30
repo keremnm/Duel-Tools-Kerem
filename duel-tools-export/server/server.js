@@ -5353,6 +5353,16 @@ const server = http.createServer(async (req, res) => {
     // of silently looking like "that's everything").
     let pagesFetched = 0;
     const pageRowCounts = [];
+    // Format Library's own Replay Database page offers up to 100 rows per
+    // page (its "Replays / Page" dropdown) — the API this route calls was
+    // hardcoded to the smallest option (10), meaning a player with, say,
+    // 300 real replays cost 30 page requests, each serialized behind the
+    // 250ms pacing below, purely because of this page-size choice and not
+    // because of how much data there actually was to fetch. Raising it to
+    // FL's own max cuts the page COUNT (and therefore the cumulative
+    // pacing delay) by up to 10x for the same results — this is the fix
+    // for "Import from Format Library takes forever."
+    const PAGE_SIZE = 100;
     // Hard cap on total pages fetched across EVERY searched name combined
     // (own name + every alias) for this one request. FL's 'player:or:'
     // filter is an un-word-bounded substring match (see the comment above —
@@ -5365,9 +5375,10 @@ const server = http.createServer(async (req, res) => {
     // the "still syncing the very first player for several minutes" symptom
     // reported live, which left a caller like eventsSyncAllPlayersFromFL's
     // bulk "Sync All Players" loop stuck on item 1/38 with no way forward.
-    // 150 pages (1500 raw rows) is already far beyond what any real GOAT
-    // player's match history should produce; hitting it is a sign FL's
-    // search went broad, not that there's genuinely more to page through.
+    // 150 pages at PAGE_SIZE=100 (15,000 raw rows) is already far beyond
+    // what any real GOAT player's match history should produce; hitting it
+    // is a sign FL's search went broad, not that there's genuinely more to
+    // page through.
     const MAX_TOTAL_PAGES = 150;
     let truncated = false;
     try {
@@ -5384,7 +5395,7 @@ const server = http.createServer(async (req, res) => {
         let page = 1;
         while (true) {
           if (pagesFetched >= MAX_TOTAL_PAGES) { truncated = true; break outer; }
-          const qs = new URLSearchParams({ page: String(page), limit: '10', sort: 'publishDate:desc,display:desc,roundAbs:desc', filter: 'player:or:' + searchName });
+          const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), sort: 'publishDate:desc,display:desc,roundAbs:desc', filter: 'player:or:' + searchName });
           const { status, body } = await flApiRequest('/api/replays/subscriber?' + qs.toString());
           if (status === 401) return json(res, 401, { error: FL_EXPIRED_MSG });
           if (status !== 200) return json(res, 502, { error: 'Format Library returned status ' + status });
@@ -5433,7 +5444,7 @@ const server = http.createServer(async (req, res) => {
               date: replayDate,
             });
           }
-          if (rows.length < 10) break;
+          if (rows.length < PAGE_SIZE) break;
           page++;
           await new Promise(r => setTimeout(r, 250));
         }
