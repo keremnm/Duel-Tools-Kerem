@@ -5538,18 +5538,51 @@ async function gfwlOpenTeam(season, teamName, team) {
   // /batches/all-full response instead of one fetch per batch, see
   // getAllBatchesFull.
   async function loadAllBatches() {
+    // getAllBatchesFull() swallows a failed /batches/all-full fetch and
+    // quietly resolves to [] (see its own comment) — which, with no
+    // visible signal here, looks EXACTLY like "this past season genuinely
+    // has no replay data for this roster": every W/L, Main Deck, Week
+    // Score, and the Team Deck Usage/Matchups pies all render as blank
+    // zeros, with nothing on screen to say that's because the load
+    // failed rather than because there's really nothing to show. A truly
+    // empty system-wide batch list is not a real possibility once any
+    // data has ever been imported, so an empty bList here is treated as a
+    // load failure and surfaced with a retry, instead of being
+    // indistinguishable from genuine "no data yet".
+    let loadFailed = false;
     try {
       const bList = await getAllBatchesFull();
+      if (!bList.length) loadFailed = true;
       for (const pName of rosterNames) {
         const playerBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
         for (const pb of playerBatches) {
           if (!gfwlBatchCache[pb.id] && pb.replays) gfwlBatchCache[pb.id] = pb;
         }
       }
-    } catch(e) { console.warn('GFWL batch load error:', e); }
+    } catch(e) { console.warn('GFWL batch load error:', e); loadFailed = true; }
     // Remove loading banner
     const banner = document.getElementById('gfwl-loading-banner');
     if (banner) banner.remove();
+    const oldWarnBanner = document.getElementById('gfwl-load-failed-banner');
+    if (oldWarnBanner) oldWarnBanner.remove();
+    if (loadFailed) {
+      const warnBanner = document.createElement('div');
+      warnBanner.id = 'gfwl-load-failed-banner';
+      warnBanner.style.cssText = 'background:rgba(255,80,80,.1);border:1px solid var(--red);border-radius:6px;padding:8px 14px;font-size:11px;font-family:monospace;color:var(--red);margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+      const warnText = document.createElement('span');
+      warnText.textContent = '⚠ Could not load replay data from the server — roster records, Main Deck, Week Score, and the Team Deck Usage/Matchups charts below may be showing blank instead of real data.';
+      warnBanner.appendChild(warnText);
+      const retryBtn = document.createElement('button');
+      retryBtn.textContent = '↻ Retry';
+      retryBtn.style.cssText = 'background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer;flex-shrink:0';
+      retryBtn.onclick = async () => {
+        retryBtn.disabled = true; retryBtn.textContent = 'Retrying…';
+        invalidateAllBatchesFullCache();
+        await loadAllBatches();
+      };
+      warnBanner.appendChild(retryBtn);
+      main.appendChild(warnBanner);
+    }
     // Re-collect season replays now that batch data is loaded
     collectSeasonReplays();
     // Re-render the roster table so W/L/Main Deck columns populate
