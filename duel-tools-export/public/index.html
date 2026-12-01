@@ -7257,26 +7257,22 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
   confBadge.style.cssText = 'font-size:11px;color:'+colors.text+';border:1px solid '+colors.border+';padding:2px 10px;border-radius:4px;font-family:monospace';
   confBadge.textContent = (team.conference||'?')+' Conference';
   hdrBar.appendChild(confBadge);
-  main.appendChild(hdrBar);
 
-  // ── Controls: forecast target (whole team / one player) + history tier ────
-  const controlsBar = document.createElement('div');
-  controlsBar.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;margin-bottom:16px;align-items:flex-end';
-
-  const scopeWrap = document.createElement('div');
-  scopeWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">FORECAST TARGET</div>';
+  // ── Controls: forecast target (whole team / one player) + history tier —
+  // compact inline selects in the header row itself rather than their own
+  // full label+dropdown row below, to save vertical space (this page used
+  // to push all its actual content below the fold). ─────────────────────
   const scopeSel = document.createElement('select');
-  scopeSel.style.cssText = 'font-size:12px;min-width:220px';
+  scopeSel.title = 'Forecast Target';
+  scopeSel.style.cssText = 'font-size:11px;padding:3px 6px;max-width:180px';
   scopeSel.innerHTML = '<option value="__team__">Combined (Whole Team)</option>' +
     roster.map(p => `<option value="${_escapeHtml((p.player||'').toLowerCase())}">${_escapeHtml(p.player||'')}${p.status==='Dropped'?' (dropped)':''}</option>`).join('');
   scopeSel.onchange = () => { _gfwlTP.scope = scopeSel.value; gfwlTPRender(); };
-  scopeWrap.appendChild(scopeSel);
-  controlsBar.appendChild(scopeWrap);
+  hdrBar.appendChild(scopeSel);
 
-  const tierWrap = document.createElement('div');
-  tierWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">HISTORY PREFERENCE</div>';
   const tierSel = document.createElement('select');
-  tierSel.style.cssText = 'font-size:12px;min-width:260px';
+  tierSel.title = 'History Preference';
+  tierSel.style.cssText = 'font-size:11px;padding:3px 6px;max-width:200px';
   const midLabel = seasonKey + (prevSeasonKey ? ' + '+prevSeasonKey : '') + ' + ' + new Date().getFullYear() + ' Data';
   tierSel.innerHTML =
     '<option value="s10">'+_escapeHtml(seasonKey)+' Only</option>' +
@@ -7284,10 +7280,9 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
     '<option value="historical">Historical (All-Time)</option>';
   tierSel.value = 's10';
   tierSel.onchange = () => { _gfwlTP.tier = tierSel.value; gfwlTPRender(); };
-  tierWrap.appendChild(tierSel);
-  controlsBar.appendChild(tierWrap);
+  hdrBar.appendChild(tierSel);
 
-  main.appendChild(controlsBar);
+  main.appendChild(hdrBar);
 
   // ── Tabs ─────────────────────────────────────────────────────────────────
   const tabsBar = document.createElement('div');
@@ -7371,6 +7366,61 @@ function gfwlTPFilterRecords() {
   return { records, byPlayer };
 }
 
+// Weekly team "W-L" record for THIS season's regular-season weeks — GFWL
+// weeks are 5v5: the team goes 1-0 for a week it wins 3+ of the 5
+// individual matches (3-2, 4-1, 5-0) and 0-1 for a week it loses 3+ (2-3,
+// 1-4, 0-5). Mirrors getWeekScore() on the team page's own Schedule
+// section exactly (same scheduled-opponent-roster cross-check when one's
+// on file), just reading from _gfwlTP.recordsByPlayer's already-built
+// match records instead of raw replay tuples. Always scoped to THIS
+// season specifically (never the Forecast Target or History Preference
+// selectors) — a week win/loss is a team-wide fact tied to one season's
+// schedule, not a per-player or multi-season stat.
+function gfwlTPComputeWeekRecord() {
+  const seasonKey = _gfwlTP.seasonKey;
+  const schedule = (_gfwlTP.team && _gfwlTP.team.schedule) || [];
+  const numWeeks = (_gfwlData[_gfwlTP.season] || {}).numWeeks || 13;
+  const allRecs = [];
+  _gfwlTP.roster.forEach(p => {
+    const canon = (p.player||'').toLowerCase().trim();
+    (_gfwlTP.recordsByPlayer[canon]||[]).forEach(r => {
+      if (r.incomplete || r.omitted) return;
+      const lbl = (r.eventLabel||'').toUpperCase().trim();
+      if (gfwlPlayoffRoundFromLabelInSeason(lbl, seasonKey) !== null) return; // weeks only, not playoff rounds
+      const matches = lbl.startsWith(seasonKey+':') || lbl.startsWith(seasonKey+' ') || lbl === seasonKey;
+      if (!matches) return;
+      allRecs.push({ player: p.player, label: lbl, rec: r });
+    });
+  });
+  function weekScore(wk) {
+    const schEntry = schedule.find(s => s.week === wk);
+    const oppNameWk = schEntry?.opponent;
+    const oppTeamWk = oppNameWk ? _gfwlData[_gfwlTP.season]?.teams[gfwlResolveTeam(_gfwlTP.season, oppNameWk)||oppNameWk] : null;
+    const oppRosterMapWk = oppTeamWk ? gfwlRosterAliasMap(oppTeamWk.roster||[]) : null;
+    const wkRecs = allRecs.filter(x => {
+      if (!x.label.includes(':') || parseInt((x.label.split(':')[1]||'').replace(/\D/g,'')) !== wk) return false;
+      if (!oppRosterMapWk) return true;
+      const oppName = (x.rec.oppName||'').toLowerCase().trim();
+      return !!oppRosterMapWk[oppName];
+    });
+    const playerResults = {};
+    wkRecs.forEach(x => {
+      const p = x.player.toLowerCase();
+      if (!playerResults[p]) playerResults[p] = { w:0, l:0 };
+      if (x.rec.matchWon) playerResults[p].w++; else if (x.rec.matchLost) playerResults[p].l++;
+    });
+    let teamW=0, teamL=0;
+    Object.values(playerResults).forEach(r => { if (r.w>r.l) teamW++; else if (r.l>r.w) teamL++; });
+    return { teamW, teamL, hasData: wkRecs.length>0 };
+  }
+  let weeksWon=0, weeksLost=0;
+  for (let wk=1; wk<=numWeeks; wk++) {
+    const sc = weekScore(wk);
+    if (sc.hasData) { if (sc.teamW>sc.teamL) weeksWon++; else if (sc.teamL>sc.teamW) weeksLost++; }
+  }
+  return { weeksWon, weeksLost, numWeeks };
+}
+
 function gfwlTPRender() {
   if (!_gfwlTP) return;
   // Sync tab button highlighting
@@ -7398,16 +7448,18 @@ function gfwlTPRender() {
 // lives on its own Matchups tab (see gfwlTPRenderMatchups). ────────────────
 function gfwlTPRenderOverview(container, records, byPlayer) {
   const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px';
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px';
   const w = records.filter(r => r.matchWon).length;
   const l = records.filter(r => r.matchLost).length;
   const total = w+l;
   const winPct = total ? Math.round(w/total*100) : null;
+  const wkRec = gfwlTPComputeWeekRecord();
   [
     ['MATCHES', total],
     ['RECORD', w+'W – '+l+'L'],
     ['WIN%', winPct!=null ? winPct+'%' : '—'],
     ['PLAYERS INCLUDED', Object.keys(byPlayer).filter(p => (byPlayer[p]||[]).length).length],
+    [_gfwlTP.seasonKey+' RECORD', (wkRec.weeksWon+wkRec.weeksLost)>0 ? wkRec.weeksWon+'W – '+wkRec.weeksLost+'L' : '—'],
   ].forEach(([label, val]) => {
     const tile = document.createElement('div');
     tile.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:center';
@@ -7415,6 +7467,19 @@ function gfwlTPRenderOverview(container, records, byPlayer) {
     grid.appendChild(tile);
   });
   container.appendChild(grid);
+  const wkNote = document.createElement('div');
+  wkNote.style.cssText = 'color:var(--dim);font-size:10px;margin-bottom:20px';
+  wkNote.textContent = _gfwlTP.seasonKey+' Record = weeks won/lost (5v5: 3-2/4-1/5-0 wins the week, 2-3/1-4/0-5 loses it), out of '+wkRec.numWeeks+' week'+(wkRec.numWeeks===1?'':'s')+' this season — independent of the Forecast Target/History Preference selectors above.';
+  container.appendChild(wkNote);
+
+  // Deck usage + per-player breakdown side by side — this is a study tool,
+  // so the deck a team leans on and who's actually piloting what sit next
+  // to each other instead of stacked full-width (which was just forcing a
+  // scroll for no reason). Chart column is a fixed, compact width; the
+  // player table takes the rest.
+  const twoCol = document.createElement('div');
+  twoCol.style.cssText = 'display:grid;grid-template-columns:260px 1fr;gap:16px;align-items:start';
+  container.appendChild(twoCol);
 
   // Deck usage — combined across whatever's currently in scope (whole team
   // or one player). Moved here from Decks per explicit request; the old
@@ -7422,8 +7487,8 @@ function gfwlTPRenderOverview(container, records, byPlayer) {
   // lives on the Matchups tab instead, where it can actually be filtered
   // and drilled into.
   const pieSec = gfwlMakeSection('DECK USAGE');
-  container.appendChild(pieSec);
-  pieSec.innerHTML += '<canvas id="gfwl-tp-pie-deck" style="width:100%;max-height:220px"></canvas><div id="gfwl-tp-pie-deck-legend" style="margin-top:8px;display:flex;flex-direction:column;gap:3px"></div>';
+  twoCol.appendChild(pieSec);
+  pieSec.innerHTML += '<canvas id="gfwl-tp-pie-deck" style="width:100%;max-height:170px"></canvas><div id="gfwl-tp-pie-deck-legend" style="margin-top:8px;display:flex;flex-direction:column;gap:3px"></div>';
   const myDeckUsage = {};
   records.forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') myDeckUsage[r.myDeck] = (myDeckUsage[r.myDeck]||0)+1; });
   const myEntries = Object.entries(myDeckUsage).sort((a,b)=>b[1]-a[1]).slice(0,8);
@@ -7437,8 +7502,8 @@ function gfwlTPRenderOverview(container, records, byPlayer) {
   // actually represents a real secondary choice (≥5% of that player's own
   // classified matches) — a deck seen once or twice isn't a real "second
   // deck", it's noise.
-  const perPlayerSec = gfwlMakeSection('PER-PLAYER BREAKDOWN');
-  container.appendChild(perPlayerSec);
+  const perPlayerSec = gfwlMakeSection('PER-PLAYER BREAKDOWN — WHO PLAYS WHAT');
+  twoCol.appendChild(perPlayerSec);
   const pTable = document.createElement('table');
   pTable.style.cssText = 'width:100%;border-collapse:collapse;font-size:12px';
   pTable.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border)">'+
@@ -7476,8 +7541,17 @@ function gfwlTPRenderOverview(container, records, byPlayer) {
 // button that opens the SAME card-grid popup used everywhere else in this
 // app (showDeckViewPopup), not just a bare link out. ───────────────────────
 function gfwlTPRenderDecks(container, records) {
-  const sec = gfwlMakeSection('DECKLISTS');
-  container.appendChild(sec);
+  const lbl = document.createElement('div');
+  lbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.12em;margin-bottom:10px;font-weight:bold';
+  lbl.textContent = 'DECKLISTS';
+  container.appendChild(lbl);
+  // Responsive grid instead of one stacked full-width column — with 5+
+  // players each holding a handful of decklists, stacking everything
+  // vertically was just forcing a long scroll; side-by-side cards fit far
+  // more of the roster on screen at once.
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;align-items:start';
+  container.appendChild(grid);
   const scopePlayers = _gfwlTP.scope === '__team__' ? _gfwlTP.roster.map(p=>p.player) : [_gfwlTP.roster.find(p=>(p.player||'').toLowerCase()===_gfwlTP.scope)?.player].filter(Boolean);
   let anyDecks = false;
   scopePlayers.forEach(playerName => {
@@ -7491,16 +7565,16 @@ function gfwlTPRenderDecks(container, records) {
     if (!decks.length) return;
     anyDecks = true;
     const block = document.createElement('div');
-    block.style.cssText = 'margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border)';
+    block.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px';
     const nameEl = document.createElement('div');
     nameEl.style.cssText = 'font-size:13px;font-weight:bold;color:var(--text);margin-bottom:6px';
     nameEl.textContent = playerName;
     block.appendChild(nameEl);
     decks.forEach(d => {
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:10px;font-size:12px;padding:4px 0';
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;font-size:12px;padding:4px 0;border-top:1px solid var(--border2)';
       const label = document.createElement('div');
-      label.style.cssText = 'flex:1;color:var(--muted)';
+      label.style.cssText = 'flex:1;color:var(--muted);min-width:0';
       label.innerHTML = '<span style="color:var(--text)">'+_escapeHtml(d.code||'deck')+'</span> — '+_escapeHtml(d.deckTypeOverride||'Unknown');
       const viewBtn = document.createElement('button');
       viewBtn.textContent = '🔍 View';
@@ -7509,9 +7583,9 @@ function gfwlTPRenderDecks(container, records) {
       row.appendChild(label); row.appendChild(viewBtn);
       block.appendChild(row);
     });
-    sec.appendChild(block);
+    grid.appendChild(block);
   });
-  if (!anyDecks) sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No decklists on record for this history preference.' }));
+  if (!anyDecks) grid.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No decklists on record for this history preference.' }));
 }
 
 // ── Matchups tab: filter by My Deck and/or Opponent Deck Faced, see the
