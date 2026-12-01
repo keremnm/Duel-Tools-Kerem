@@ -7239,6 +7239,8 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
     scope: '__team__', // '__team__' or a canonical lowercased player name
     tier: 's10',
     tab: 'overview',
+    renderGen: 0, // bumped on every gfwlTPRender() call — see its own comment
+    cardsDeckType: null, cardsOppFilter: '', cardsMode: 'parsed', cardsMinMatches: 1, // Cards tab's own filter state
   };
 
   // ── Header ───────────────────────────────────────────────────────────────
@@ -7432,6 +7434,11 @@ function gfwlTPRender() {
   const content = document.getElementById('gfwl-tp-content');
   if (!content) return;
   if (!_gfwlTP.loaded) { content.innerHTML = '<div style="color:var(--amber);font-size:12px;font-family:monospace">⟳ Loading…</div>'; return; }
+  // Bumped on every render — any async tab render (Cards' Decklist+Parsed
+  // mode awaits a server round-trip) captures this value up front and
+  // checks it again after awaiting, so a stale response from a since-
+  // abandoned render can never paint over whatever's now on screen.
+  _gfwlTP.renderGen = (_gfwlTP.renderGen||0) + 1;
   const { records, byPlayer } = gfwlTPFilterRecords();
   content.innerHTML = '';
   if (_gfwlTP.tab === 'overview') gfwlTPRenderOverview(content, records, byPlayer);
@@ -7712,56 +7719,255 @@ function gfwlTPShowMatchupMatches(myDeck, oppDeck, matches) {
     row.innerHTML = '<span style="color:'+resultColor+';font-weight:bold">'+resultText+'</span>'+
       '<span style="color:var(--text)">'+_escapeHtml(m.player||'')+' vs '+_escapeHtml(m.oppName||'Unknown')+'</span>'+
       '<span style="color:var(--dim)">'+_escapeHtml(m.eventLabel||'—')+'</span>';
-    const viewBtn = document.createElement('button');
-    viewBtn.textContent = '🔍 View';
-    viewBtn.style.cssText = 'margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:3px 8px;border-radius:4px;cursor:pointer';
-    viewBtn.onclick = () => { overlay.remove(); gotoDeckViewerForReplay(m.player, m.replayId, viewBtn); };
-    row.appendChild(viewBtn);
+    const watchA = document.createElement('a');
+    watchA.textContent = '▶ Watch';
+    watchA.href = m.replayId ? ('https://www.duelingbook.com/replay?id='+encodeURIComponent(m.replayId)) : '#';
+    watchA.target = '_blank';
+    watchA.rel = 'noopener';
+    watchA.style.cssText = 'margin-left:auto;background:none;border:1px solid var(--border);color:'+(m.replayId?'var(--blue)':'var(--dim)')+';font-family:monospace;font-size:10px;padding:3px 8px;border-radius:4px;text-decoration:none'+(m.replayId?';cursor:pointer':';pointer-events:none');
+    row.appendChild(watchA);
     box.appendChild(row);
   });
   document.body.appendChild(overlay);
 }
 
-// ── Cards tab: reuses eventsBuildCardStats (the same card-win-rate
-// computation the Events tab's own scoped Top Cards view uses), just fed
-// this page's own tier/scope-filtered records instead of one event's. ────
-function gfwlTPRenderCards(container, records) {
-  const sec = gfwlMakeSection('CARD CHOICE — WIN RATE');
-  container.appendChild(sec);
-  const stats = eventsBuildCardStats(records, 'full');
-  const rows = Object.values(stats).sort((a,b) => (b.w+b.l)-(a.w+a.l) || (b.w/(b.w+b.l||1))-(a.w/(a.w+a.l||1)));
-  if (!rows.length) {
-    sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No card data for this selection.' }));
+// ── Cards tab: the same analytical depth as the main Top Cards page — a
+// DECK TYPE filter, a VS (opponent deck faced) filter, and a Parsed vs
+// Decklist+Parsed data-source toggle — scoped down to just this team (or
+// one player) instead of the whole system. Reuses Top Cards' own
+// computation engine directly (_computeObservedCardStats,
+// computeDecklistModeStats, _tcBuildPhaseTally/_tcPhaseCell, wilsonCI,
+// _fmtBucketCell) so the numbers are computed identically to the real Top
+// Cards page — it does NOT touch that page's own UI state
+// (_tcViewMode/_tcDataMode/_tcSelectedPlayers/_tcLastRows/etc), so
+// visiting one page never resets the other's filters; _tcMetric is
+// borrowed and restored synchronously around each call so this tab always
+// reads as Win Rate regardless of whatever "Usage Rate" toggle state the
+// global Top Cards page happens to be sitting in.
+// Deliberately NOT ported from Top Cards: the card image-grid view,
+// "Tops Only" (GFWL isn't an FL-tracked bracket, so it never applies
+// here anyway), the Year/Season/Event filters (History Preference already
+// covers that job), and per-column click-to-sort on the Decklist+Parsed
+// table (fixed-sorted by Match Win% here instead) — flag it if any of
+// those turn out to matter and they can be added.
+async function gfwlTPRenderCards(container, records) {
+  const myGen = _gfwlTP.renderGen; // bumped by gfwlTPRender() just before this call
+
+  const deckUsage = {};
+  records.forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') deckUsage[r.myDeck] = (deckUsage[r.myDeck]||0)+1; });
+  const deckList = Object.entries(deckUsage).sort((a,b)=>b[1]-a[1]).map(([name])=>name);
+  if (!deckList.length) {
+    container.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No classified decks for this selection — nothing to show card data for yet.' }));
     return;
   }
-  // Card Timing drill-down (showCardTimingModal) reads this global rather
-  // than taking the records as a parameter — set it to THIS tab's filtered
-  // set so a click here scopes to this team/player, not whatever the main
-  // Top Cards page last showed.
-  _tcLastFilteredRecords = records;
+  if (!_gfwlTP.cardsDeckType || !deckList.includes(_gfwlTP.cardsDeckType)) _gfwlTP.cardsDeckType = deckList[0];
+
+  // ── Controls ─────────────────────────────────────────────────────────
+  const controlsRow = document.createElement('div');
+  controlsRow.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px;align-items:flex-end';
+
+  const deckWrap = document.createElement('div');
+  deckWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">DECK TYPE</div>';
+  const deckSel = document.createElement('select');
+  deckSel.style.cssText = 'font-size:12px;min-width:200px';
+  deckSel.innerHTML = deckList.map(d => '<option value="'+_escapeHtml(d)+'">'+_escapeHtml(d)+' ('+deckUsage[d]+')</option>').join('');
+  deckSel.value = _gfwlTP.cardsDeckType;
+  deckSel.onchange = () => { _gfwlTP.cardsDeckType = deckSel.value; _gfwlTP.cardsOppFilter = ''; gfwlTPRender(); };
+  deckWrap.appendChild(deckSel);
+  controlsRow.appendChild(deckWrap);
+
+  const deckRecordsForOpts = records.filter(r => (r.myDeck||'Unknown') === _gfwlTP.cardsDeckType);
+  const oppUsage = {};
+  deckRecordsForOpts.forEach(r => { if (r.oppDeck && r.oppDeck !== 'Unknown') oppUsage[r.oppDeck] = (oppUsage[r.oppDeck]||0)+1; });
+  const oppWrap = document.createElement('div');
+  oppWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">VS (OPPONENT DECK FACED)</div>';
+  const oppSel = document.createElement('select');
+  oppSel.style.cssText = 'font-size:12px;min-width:200px';
+  oppSel.innerHTML = '<option value="">All Matchups</option><option value="__MIRROR__">Mirror ('+_escapeHtml(_gfwlTP.cardsDeckType)+')</option>' +
+    Object.entries(oppUsage).sort((a,b)=>b[1]-a[1]).map(([d,n]) => '<option value="'+_escapeHtml(d)+'">'+_escapeHtml(d)+' ('+n+')</option>').join('');
+  oppSel.value = _gfwlTP.cardsOppFilter || '';
+  oppSel.onchange = () => { _gfwlTP.cardsOppFilter = oppSel.value; gfwlTPRender(); };
+  oppWrap.appendChild(oppSel);
+  controlsRow.appendChild(oppWrap);
+
+  const modeWrap = document.createElement('div');
+  modeWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">DATA SOURCE</div>';
+  const modeToggle = document.createElement('div');
+  modeToggle.style.cssText = 'display:flex;gap:4px;background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:2px';
+  [['parsed','Parsed','Cards OBSERVED during a match — works for every replay, no saved decklist needed.'],
+   ['decklist','Decklist+Parsed','Cards CONFIRMED via a saved event decklist (YDK) — real copy counts, Included vs Omitted comparison. Only covers matches with a saved decklist.']].forEach(([m,label,title]) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.title = title;
+    const active = (_gfwlTP.cardsMode||'parsed') === m;
+    b.style.cssText = 'background:'+(active?'var(--card)':'none')+';color:'+(active?'var(--text)':'var(--muted)')+';border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer';
+    b.onclick = () => { _gfwlTP.cardsMode = m; gfwlTPRender(); };
+    modeToggle.appendChild(b);
+  });
+  modeWrap.appendChild(modeToggle);
+  controlsRow.appendChild(modeWrap);
+
+  const minWrap = document.createElement('div');
+  minWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">MIN MATCHES</div>';
+  const minInput = document.createElement('input');
+  minInput.type = 'text'; minInput.inputMode = 'numeric';
+  minInput.value = _gfwlTP.cardsMinMatches != null ? _gfwlTP.cardsMinMatches : 1;
+  minInput.title = 'Minimum decided matches a card must appear in to be listed';
+  minInput.style.cssText = 'width:50px;font-size:12px;padding:6px 8px;text-align:right';
+  minInput.onchange = () => { const v = parseInt(minInput.value,10); _gfwlTP.cardsMinMatches = (isNaN(v)||v<0) ? 0 : v; gfwlTPRender(); };
+  minWrap.appendChild(minInput);
+  controlsRow.appendChild(minWrap);
+
+  container.appendChild(controlsRow);
+
+  // ── Scope records to the selected Deck Type + VS filter ─────────────────
+  let deckRecords = deckRecordsForOpts;
+  if (_gfwlTP.cardsOppFilter === '__MIRROR__') deckRecords = deckRecords.filter(r => (r.oppDeck||'Unknown') === _gfwlTP.cardsDeckType);
+  else if (_gfwlTP.cardsOppFilter) deckRecords = deckRecords.filter(r => (r.oppDeck||'Unknown') === _gfwlTP.cardsOppFilter);
+
+  const minMatches = _gfwlTP.cardsMinMatches != null ? _gfwlTP.cardsMinMatches : 1;
+  const oppNote = _gfwlTP.cardsOppFilter === '__MIRROR__' ? ' · vs Mirror' : (_gfwlTP.cardsOppFilter ? ' · vs '+_escapeHtml(_gfwlTP.cardsOppFilter) : '');
+
+  if (!deckRecords.length) {
+    container.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No matches for '+_escapeHtml(_gfwlTP.cardsDeckType)+oppNote+' in this selection.' }));
+    return;
+  }
+
+  // Always computed against THIS tab's own filtered set — never whatever
+  // the global Top Cards page last showed — same convention the rest of
+  // this tab already follows.
+  _tcLastFilteredRecords = deckRecords;
+
+  if ((_gfwlTP.cardsMode||'parsed') === 'parsed') {
+    const savedMetric = _tcMetric;
+    _tcMetric = 'winrate';
+    const rows = _computeObservedCardStats(deckRecords, minMatches, '');
+    _tcMetric = savedMetric;
+
+    const summary = document.createElement('div');
+    summary.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:10px';
+    summary.textContent = _gfwlTP.cardsDeckType+oppNote+' — '+deckRecords.length+' match(es), '+rows.length+' card(s) with '+minMatches+'+ decided matches.';
+    container.appendChild(summary);
+
+    if (!rows.length) {
+      container.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No cards with '+minMatches+'+ decided matches. Try lowering Min Matches.' }));
+      return;
+    }
+    const table = document.createElement('table');
+    table.style.cssText = 'width:100%;border-collapse:collapse;font-size:12px';
+    table.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:right">'+
+      '<th style="padding:6px 8px;text-align:left;font-weight:normal;font-size:10px;letter-spacing:.1em">CARD</th>'+
+      '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em">W-L</th>'+
+      '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em">N</th>'+
+      '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Overall win% — every decided match, scored by the match\'s overall result">WIN%</th>'+
+      '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em">95% CI</th>'+
+      '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Game 1 only, before either side sides">PRE-SIDE</th>'+
+      '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Games 2+3, after siding">POST-SIDE</th>'+
+      '</tr></thead><tbody></tbody>';
+    const body = table.querySelector('tbody');
+    rows.forEach(r => {
+      const wp = pct(r.w, r.n);
+      const ci = wilsonCI(r.w, r.n);
+      const tr = document.createElement('tr');
+      tr.style.cssText = 'border-bottom:1px solid var(--border);cursor:pointer;text-align:right';
+      tr.title = "Click for this card's Card Timing breakdown";
+      tr.innerHTML = '<td style="padding:6px 8px;text-align:left;color:var(--text)">'+_escapeHtml(r.name)+'</td>'+
+        '<td style="padding:6px 8px;color:var(--muted)">'+r.w+'-'+r.l+'</td>'+
+        '<td style="padding:6px 8px;color:var(--muted)">'+r.n+'</td>'+
+        '<td style="padding:6px 8px;font-weight:bold;color:'+(wp>=50?'var(--green)':'var(--red)')+'">'+wp+'%</td>'+
+        '<td style="padding:6px 8px;color:var(--muted)">'+ci.low+'–'+ci.high+'%</td>'+
+        '<td style="padding:6px 8px">'+_fmtBucketCell(r.preside)+'</td>'+
+        '<td style="padding:6px 8px">'+_fmtBucketCell(r.postside)+'</td>';
+      tr.onclick = () => showCardTimingModal(r.name, r.matches);
+      body.appendChild(tr);
+    });
+    container.appendChild(table);
+    return;
+  }
+
+  // ── Decklist+Parsed mode ─────────────────────────────────────────────
+  const loadingMsg = document.createElement('div');
+  loadingMsg.style.cssText = 'color:var(--dim);font-size:11px';
+  loadingMsg.textContent = 'Resolving saved decklists…';
+  container.appendChild(loadingMsg);
+
+  let result, presideResult;
+  try {
+    [result, presideResult] = await Promise.all([
+      computeDecklistModeStats(deckRecords, { cardQuery:'', phase:'full' }),
+      computeDecklistModeStats(deckRecords, { cardQuery:'', phase:'preside' }),
+    ]);
+  } catch(e) {
+    if (myGen !== _gfwlTP.renderGen) return; // superseded while this awaited
+    loadingMsg.textContent = 'Failed to resolve decklists: '+e.message;
+    loadingMsg.style.color = 'var(--red)';
+    return;
+  }
+  if (myGen !== _gfwlTP.renderGen) return; // tab/filter changed while this awaited — don't paint stale results
+
+  // _tcBuildPhaseTally takes its metric as an explicit argument (unlike
+  // _computeObservedCardStats above, which reads the global _tcMetric) —
+  // passing 'winrate' here directly already guarantees win-rate semantics,
+  // no global save/restore needed.
+  const postsideTally = _tcBuildPhaseTally(deckRecords, 'postside', 'winrate');
+  const presideByName = {};
+  presideResult.rows.forEach(r => { presideByName[r.name.toLowerCase()] = r.included; });
+  result.rows.forEach(r => {
+    const key = r.name.toLowerCase();
+    r.preside = presideByName[key] || { w:0, l:0, n:0, pct:0, lowSample:false };
+    r.postside = _tcPhaseCell(postsideTally, key);
+  });
+  const rows = result.rows.filter(r => r.included.n >= minMatches).sort((a,b) => b.included.pct - a.included.pct || b.included.n - a.included.n);
+
+  loadingMsg.remove();
+  const covNote = result.matchesSkipped
+    ? ' — '+result.decklistGroupsUsed+' saved decklist(s), '+result.matchesConsidered+' decided match(es) covered ('+result.matchesSkipped+' more have no saved decklist for their event and aren\'t counted)'
+    : ' — '+result.decklistGroupsUsed+' saved decklist(s), '+result.matchesConsidered+' decided match(es) covered';
+  const summary = document.createElement('div');
+  summary.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:10px';
+  summary.textContent = _gfwlTP.cardsDeckType+oppNote+covNote+', '+rows.length+' card(s) compared.';
+  container.appendChild(summary);
+
+  if (!rows.length) {
+    container.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent: result.decklistGroupsUsed
+      ? 'No cards with '+minMatches+'+ decided matches to compare. Try lowering Min Matches.'
+      : 'No saved decklists (with a YDK) found for '+_escapeHtml(_gfwlTP.cardsDeckType)+"'s events yet — Decklist+Parsed needs at least one saved. Save an event decklist in Event Decklists, or switch back to Parsed." }));
+    return;
+  }
+
   const table = document.createElement('table');
-  table.style.cssText = 'width:100%;border-collapse:collapse;font-size:12px';
-  table.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border)">'+
-    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">CARD</th>'+
-    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">GAMES</th>'+
-    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">W-L</th>'+
-    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">WIN%</th>'+
+  table.style.cssText = 'width:100%;border-collapse:collapse;font-size:11.5px';
+  table.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:right">'+
+    '<th style="padding:6px 8px;text-align:left;font-weight:normal;font-size:10px;letter-spacing:.1em">CARD</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="1, 2, or 3 copies combined">MATCH WIN%</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Game 1 only, decklist-bucketed">PRE-SIDE (G1)</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Games 2+3, from parsed replay data">POST-SIDE</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em">1 COPY</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em">2 COPIES</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em">3 COPIES</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Matches/games where the governing decklist ran 0 copies">OMITTED</th>'+
+    '<th style="padding:6px 8px;font-weight:normal;font-size:10px;letter-spacing:.1em" title="Included win% minus Omitted win%, when both have 8+ decided units">IMPACT</th>'+
     '</tr></thead><tbody></tbody>';
   const body = table.querySelector('tbody');
-  rows.slice(0, 60).forEach(c => {
-    const total = c.w+c.l;
+  rows.forEach(r => {
+    const b0 = r.buckets.find(b=>b.key==='0'), b1 = r.buckets.find(b=>b.key==='1'), b2 = r.buckets.find(b=>b.key==='2'), b3 = r.buckets.find(b=>b.key==='3+');
+    const impactHtml = r.impact === null ? '<span style="color:var(--dim)">—</span>' : '<span style="font-weight:bold;color:'+(r.impact>=0?'var(--green)':'var(--red)')+'">'+(r.impact>=0?'+':'')+r.impact+'%</span>';
     const tr = document.createElement('tr');
-    tr.style.cssText = 'border-bottom:1px solid var(--border);cursor:pointer';
-    tr.title = 'Click for Win% breakdown + Card Timing';
-    tr.innerHTML = '<td style="padding:6px 8px;color:var(--text)">'+_escapeHtml(c.name)+'</td>'+
-      '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+total+'</td>'+
-      '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+c.w+'-'+c.l+'</td>'+
-      '<td style="padding:6px 8px;text-align:center;color:var(--text)">'+(total?Math.round(c.w/total*100):0)+'%</td>';
-    tr.onclick = () => showCardTimingModal(c.name, c.matches);
+    tr.style.cssText = 'border-bottom:1px solid var(--border);cursor:pointer;text-align:right';
+    tr.title = "Click for this card's Card Timing breakdown";
+    tr.innerHTML = '<td style="padding:6px 8px;text-align:left;color:var(--text)">'+_escapeHtml(r.name)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(r.included)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(r.preside)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(r.postside)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(b1)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(b2)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(b3)+'</td>'+
+      '<td style="padding:6px 8px">'+_fmtBucketCell(b0)+'</td>'+
+      '<td style="padding:6px 8px">'+impactHtml+'</td>';
+    tr.onclick = () => showCardTimingModal(r.name);
     body.appendChild(tr);
   });
-  sec.appendChild(table);
-  if (rows.length > 60) sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:10px;margin-top:8px', textContent:'Showing top 60 of '+rows.length+' cards seen.' }));
+  container.appendChild(table);
 }
 
 // ── Lineup Order tab: regular-season 5v5 submission patterns — which slot
