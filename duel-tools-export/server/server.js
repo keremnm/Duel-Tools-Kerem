@@ -635,7 +635,7 @@ function markBatchDirty(batchId) { _dirtyBatches.add(batchId); }
 // wasn't. Invalidated by saveBatchToPostgres() — the one choke point
 // every batch-changing write in this file already goes through — so a
 // save is never more than one write away from showing up here.
-let _allFullCache = null; // { json: Buffer, gzip: Buffer|null } | null
+let _allFullCache = null; // { parts: string[] } | null — one already-JSON.stringify()'d string per batch, streamed out (and gzip-streamed) per request rather than pre-combined into one buffer — see the GET /api/batches/all-full route below for why.
 
 async function _flushBatchSaveQueue() {
   _batchSaveTimer = null;
@@ -3609,14 +3609,26 @@ const server = http.createServer(async (req, res) => {
   // is the same data, pre-joined, in a single pass.
   if (parts[0]==='batches' && parts[1]==='all-full' && !parts[2] && method==='GET') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot browse saved batches' });
-    // Build (and JSON-serialize, and gzip) this response at most once per
-    // actual data change — see _allFullCache above. Every subsequent call
-    // reuses the same already-serialized bytes instead of redoing all of
-    // that work from scratch, which is what made this endpoint slow/feel
-    // hung once the dataset got big: it's the exact same CPU-bound cost
-    // whether one person asks for it once or Format Data, every Profile
-    // open, GFWL Archive, and Events all ask for it independently within
-    // the same few minutes.
+    // STREAMED response. This used to build ONE combined JSON.stringify()
+    // of every batch system-wide, then zlib.gzipSync() that whole buffer,
+    // in one synchronous pass — fine when this was a few MB, but at
+    // 30,000+ saved replays (full card/play-by-play data included) the
+    // combined payload is several hundred MB, and doing that much
+    // synchronous work in one shot was taking MINUTES per cache miss
+    // (blocking this request — and risking a RangeError/OOM on a small
+    // container from holding the pre-gzip string AND the gzip output
+    // buffer in memory at the same time) instead of the sub-3-second cost
+    // this was designed around. Per-batch JSON strings are cheap and
+    // individually bounded (each batch is capped at 50MB raw — see
+    // _flushBatchSaveQueue) and are still cached exactly as before (same
+    // _allFullCache invalidation — every batch-changing write already
+    // goes through saveBatchToPostgres or flushBatchNow, both of which
+    // clear it). Only HOW the cached pieces become a response changed:
+    // written to a real stream piped through a streaming gzip Transform,
+    // one batch at a time, respecting backpressure and yielding
+    // periodically so building/sending this also can't monopolize the
+    // event loop for every other request the way the old synchronous
+    // version did.
     if (!_allFullCache) {
       const list = Object.values(db.batches).filter(b => (b.replays||[]).length);
       // Re-derive each replay's override fields from the global, replayId-keyed
@@ -3624,25 +3636,50 @@ const server = http.createServer(async (req, res) => {
       // what makes an override visible here even on a batch copy that's gone
       // stale (a duplicate scrape, an unmerged alias batch, a cross-linked
       // twin that never got its own propagation write).
+      const serializedParts = [];
       for (const b of list) {
         for (const r of (b.replays||[])) applyGlobalOverrideToReplay(r, b.player || null);
+        // One bad batch (e.g. a circular reference somehow on its replays)
+        // shouldn't be able to take the whole endpoint down for everyone —
+        // skip and log it instead of letting JSON.stringify throw out of
+        // this loop.
+        try { serializedParts.push(JSON.stringify(b)); }
+        catch(e) { logError('allFullSerialize', 'Batch '+b.id+' ('+b.player+') failed to serialize: '+e.message, e.stack); }
       }
-      const jsonBuf = Buffer.from(JSON.stringify(list));
-      _allFullCache = { json: jsonBuf, gzip: null };
+      _allFullCache = { parts: serializedParts };
     }
+    const useGzip = acceptsGzip(res);
     const headers = { 'Content-Type':'application/json', 'Access-Control-Allow-Origin':'*', 'Cache-Control':'no-store, no-cache, must-revalidate', 'Pragma':'no-cache' };
-    if (_allFullCache.json.length > 800 && acceptsGzip(res)) {
-      if (!_allFullCache.gzip) { try { _allFullCache.gzip = zlib.gzipSync(_allFullCache.json); } catch(e) { _allFullCache.gzip = null; } }
-      if (_allFullCache.gzip) {
-        headers['Content-Encoding'] = 'gzip';
-        headers['Vary'] = 'Accept-Encoding';
-        res.writeHead(200, headers);
-        res.end(_allFullCache.gzip);
-        return;
-      }
-    }
+    if (useGzip) { headers['Content-Encoding'] = 'gzip'; headers['Vary'] = 'Accept-Encoding'; }
     res.writeHead(200, headers);
-    res.end(_allFullCache.json);
+    const sink = useGzip ? zlib.createGzip() : res;
+    if (useGzip) sink.pipe(res);
+    // A client disconnecting mid-stream (closed tab, lost connection) ends
+    // up as an 'error' event on these streams — unhandled, that's an
+    // uncaught exception in Node, not just a failed request. Nothing more
+    // can be done once headers are already sent, so just log and let the
+    // outer try/finally below still run its cleanup.
+    res.on('error', e => logError('allFullStream', 'res error: '+e.message, e.stack));
+    if (useGzip) sink.on('error', e => logError('allFullStream', 'gzip sink error: '+e.message, e.stack));
+    async function writeChunk(str) {
+      if (!sink.write(str)) await new Promise(resolve => sink.once('drain', resolve));
+    }
+    try {
+      await writeChunk('[');
+      const allFullParts = _allFullCache.parts;
+      for (let i = 0; i < allFullParts.length; i++) {
+        if (i > 0) await writeChunk(',');
+        await writeChunk(allFullParts[i]);
+        // Yield to the event loop every 20 batches so this streaming write
+        // can't starve other requests any more than any one of them takes.
+        if (i % 20 === 19) await new Promise(r => setImmediate(r));
+      }
+      await writeChunk(']');
+    } catch(e) {
+      logError('allFullStream', 'Streaming /batches/all-full failed: '+e.message, e.stack);
+    } finally {
+      if (useGzip) sink.end(); else res.end();
+    }
     return;
   }
   // ── POST /api/batches/bulk — full replay data for a specific SET of
