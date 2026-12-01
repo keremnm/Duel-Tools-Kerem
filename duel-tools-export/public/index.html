@@ -3878,6 +3878,33 @@ function gfwlNormalizeSeason(input) {
   return s.toUpperCase();
 }
 
+// Cheap "go back to the season view" navigation — renders straight from
+// whatever's already sitting in _gfwlData[season]/window._gfwlStandingsCache
+// instead of gfwlLoadSeason's full re-fetch-from-server + re-render. Used
+// by every "← back to season" style button (Alias Dupes, Conflicts, Data
+// Health, ...) so pressing it doesn't cost a network round trip or flash
+// a loading state for data that's already sitting in memory from
+// whichever page you just came from — only an action that actually
+// changed server data still goes through gfwlLoadSeason's real refetch.
+// Falls back to a full gfwlLoadSeason() if this season was never loaded
+// yet (shouldn't normally happen — you can't be looking at a page with a
+// "back to season" button for a season that was never loaded — but keeps
+// this from being a silent dead end if it ever does), and — unlike the
+// old `_gfwlCurrentSeason ? gfwlLoadSeason(_gfwlCurrentSeason) : null`
+// pattern several of these back buttons used — never just does nothing
+// when `season` itself is falsy: it falls back to whatever season IS
+// loaded instead, so the button always takes you somewhere rather than
+// leaving you stuck on the page you were trying to leave.
+function gfwlGoBackToSeason(season) {
+  if (!season) season = _gfwlCurrentSeason || Object.keys(_gfwlData||{})[0];
+  if (!season || !_gfwlData[season]) { gfwlLoadSeason(season); return; }
+  _gfwlCurrentSeason = season;
+  _gfwlCurrentTeam = null;
+  const data = _gfwlData[season];
+  const haveStandings = !!(window._gfwlStandingsCache && window._gfwlStandingsCache[season]);
+  gfwlRenderSeasonGrid(season, data, !haveStandings);
+}
+
 async function gfwlLoadSeason(season) {
   if (!season) return;
   season = gfwlNormalizeSeason(season);
@@ -3938,9 +3965,13 @@ async function gfwlLoadSeasonBatches(season, data) {
   if (!rosterNames.length) return;
   window._gfwlBatchCache = window._gfwlBatchCache || {};
   try {
-    // Shared cached /batches/all-full response instead of fetching each
-    // rostered player's batch(es) individually — see getAllBatchesFull.
-    const bList = await getAllBatchesFull();
+    // Scoped to just this season's own rostered names via
+    // /batches/by-player — NOT getAllBatchesFull(), which pulls the
+    // entire system-wide payload (500+ MB and growing across ALL
+    // seasons) just to filter it down to one season's worth of players.
+    // Same fix, same reasoning, as gfwlOpenTeam's own load — see
+    // getBatchesByPlayer's comment and gfwlOpenTeam's loadAllBatches.
+    const bList = await getBatchesByPlayer(rosterNames);
     for (const pName of rosterNames) {
       const playerBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
       for (const pb of playerBatches) {
@@ -4104,7 +4135,7 @@ async function gfwlOpenSeasonStats(season) {
   const backBtn = document.createElement('button');
   backBtn.textContent = '← Back to '+season;
   backBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:5px 12px;border-radius:5px;cursor:pointer';
-  backBtn.onclick = () => gfwlLoadSeason(season);
+  backBtn.onclick = () => gfwlGoBackToSeason(season);
   hdrBar.appendChild(backBtn);
   const titleEl = document.createElement('div');
   titleEl.style.cssText = 'font-size:20px;font-weight:bold;color:var(--purple);font-family:monospace;flex:1';
@@ -4879,7 +4910,7 @@ async function gfwlOpenDataHealth(season) {
   const back = document.createElement('button');
   back.textContent = '← '+season;
   back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
-  back.onclick = () => gfwlLoadSeason(season);
+  back.onclick = () => gfwlGoBackToSeason(season);
   hdr.appendChild(back);
   const title = document.createElement('div');
   title.style.cssText = 'font-size:18px;font-weight:bold;color:var(--red);font-family:monospace;flex:1';
@@ -5174,7 +5205,7 @@ async function gfwlOpenAliasDuplicates() {
   const back = document.createElement('button');
   back.textContent = '← '+(_gfwlCurrentSeason||'GFWL');
   back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
-  back.onclick = () => _gfwlCurrentSeason ? gfwlLoadSeason(_gfwlCurrentSeason) : null;
+  back.onclick = () => gfwlGoBackToSeason(_gfwlCurrentSeason);
   hdr.appendChild(back);
   const title = document.createElement('div');
   title.style.cssText = 'font-size:18px;font-weight:bold;color:var(--amber);font-family:monospace;flex:1';
@@ -5251,7 +5282,7 @@ async function gfwlOpenConflicts() {
   const back = document.createElement('button');
   back.textContent = '← '+(_gfwlCurrentSeason||'GFWL');
   back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
-  back.onclick = () => _gfwlCurrentSeason ? gfwlLoadSeason(_gfwlCurrentSeason) : null;
+  back.onclick = () => gfwlGoBackToSeason(_gfwlCurrentSeason);
   hdr.appendChild(back);
   const title = document.createElement('div');
   title.style.cssText = 'font-size:18px;font-weight:bold;color:var(--amber);font-family:monospace;flex:1';
@@ -5617,16 +5648,39 @@ async function gfwlHandleScheduleImport(input) {
   }
 }
 
-async function gfwlOpenTeam(season, teamName, team) {
+async function gfwlOpenTeam(season, teamName, team, opts) {
+  opts = opts || {};
   _gfwlCurrentTeam = teamName;
-  // Refresh team data from server
-  try {
-    const fresh = await fetch(API+'/gfwl/'+season).then(r=>r.json());
-    if (fresh && !fresh.error && fresh.teams && fresh.teams[teamName]) {
-      team = fresh.teams[teamName];
-      _gfwlData[season] = fresh;
-    }
-  } catch(e) {}
+  // Reuse the already-loaded roster + replay data when this is the SAME
+  // team we were just looking at (e.g. the Back button from this team's
+  // own Player Profile or Team Profile sub-pages, or clicking the same
+  // team again from the season grid right after leaving it) — skips the
+  // /gfwl/:season re-fetch below AND the /batches/by-player re-fetch +
+  // loading-banner flash further down. Repeating both network round
+  // trips on every single "go back" click was exactly the "shouldn't
+  // have to reload everything all over again to go back" problem: it's
+  // not just slow, the roster table visibly resets to blank zeros and
+  // then repopulates every time, which reads as broken even when it
+  // isn't. Any code path that just changed this team's own data (Sync
+  // Players, Add/Remove/Edit Roster Player, Log Transaction) explicitly
+  // passes {forceRefresh:true} instead of relying on this shortcut, so a
+  // real change is never masked by a stale cache.
+  const cacheKey = season+'|'+teamName;
+  const canReuseCache = !opts.forceRefresh && window._gfwlTeamCacheKey === cacheKey &&
+    window._gfwlBatchCache && Object.keys(window._gfwlBatchCache).length > 0 &&
+    _gfwlData[season] && _gfwlData[season].teams && _gfwlData[season].teams[teamName];
+  if (canReuseCache) {
+    team = _gfwlData[season].teams[teamName];
+  } else {
+    // Refresh team data from server
+    try {
+      const fresh = await fetch(API+'/gfwl/'+season).then(r=>r.json());
+      if (fresh && !fresh.error && fresh.teams && fresh.teams[teamName]) {
+        team = fresh.teams[teamName];
+        _gfwlData[season] = fresh;
+      }
+    } catch(e) {}
+  }
 
   const main = document.getElementById('gfwl-main');
   main.innerHTML = '';
@@ -5643,7 +5697,7 @@ async function gfwlOpenTeam(season, teamName, team) {
   const backBtn = document.createElement('button');
   backBtn.textContent = '← '+season;
   backBtn.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
-  backBtn.onclick = () => gfwlLoadSeason(season);
+  backBtn.onclick = () => gfwlGoBackToSeason(season);
   hdrBar.appendChild(backBtn);
 
   const titleEl = document.createElement('div');
@@ -5665,7 +5719,7 @@ async function gfwlOpenTeam(season, teamName, team) {
     const syncBtn = document.createElement('button');
     syncBtn.textContent = '↺ Sync Players';
     syncBtn.style.cssText = 'background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer';
-    syncBtn.onclick = async () => { await gfwlSyncRosters(season); gfwlOpenTeam(season, teamName, _gfwlData[season]?.teams[teamName]||team); };
+    syncBtn.onclick = async () => { await gfwlSyncRosters(season); gfwlOpenTeam(season, teamName, _gfwlData[season]?.teams[teamName]||team, {forceRefresh:true}); };
     hdrBar.appendChild(syncBtn);
   }
   main.appendChild(hdrBar);
@@ -5691,16 +5745,22 @@ async function gfwlOpenTeam(season, teamName, team) {
   const rosterAliasMap = gfwlRosterAliasMap(roster);
   const rosterNames = Object.keys(rosterAliasMap);
 
-  // Always fetch full batch data for ALL roster players (GFWL needs actual replays)
-  window._gfwlBatchCache = {}; // store on window for player profile access
+  // Full batch data for ALL roster players (GFWL needs actual replays) —
+  // reused as-is from the cache check above when canReuseCache, instead
+  // of being wiped and re-fetched on every visit to this same team.
+  if (!canReuseCache) window._gfwlBatchCache = {}; // store on window for player profile access
+  window._gfwlTeamCacheKey = cacheKey;
   const gfwlBatchCache = window._gfwlBatchCache;
   // Render page immediately with empty data, then load batches in background
-  // This prevents teams with large rosters from hanging on click
-  const loadingBanner = document.createElement('div');
-  loadingBanner.id = 'gfwl-loading-banner';
-  loadingBanner.style.cssText = 'background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px 14px;font-size:11px;font-family:monospace;color:var(--amber);margin-bottom:12px';
-  loadingBanner.textContent = '⟳ Loading replay data for '+roster.length+' players...';
-  main.appendChild(loadingBanner);
+  // This prevents teams with large rosters from hanging on click — skipped
+  // entirely when reusing the cache, since there's nothing to wait on.
+  if (!canReuseCache) {
+    const loadingBanner = document.createElement('div');
+    loadingBanner.id = 'gfwl-loading-banner';
+    loadingBanner.style.cssText = 'background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px 14px;font-size:11px;font-family:monospace;color:var(--amber);margin-bottom:12px';
+    loadingBanner.textContent = '⟳ Loading replay data for '+roster.length+' players...';
+    main.appendChild(loadingBanner);
+  }
 
   // Fetch only THIS roster's own batches via /batches/by-player — NOT
   // getAllBatchesFull(). This page used to pull the entire system-wide
@@ -5725,20 +5785,26 @@ async function gfwlOpenTeam(season, teamName, team) {
   // was fine when an empty system-wide list was implausible, but an empty
   // result for a single roster is a perfectly normal "no replays recorded
   // yet for this team" case now, not a sign of a failed load.
-  async function loadAllBatches() {
+  // skipFetch is true for the normal canReuseCache case (gfwlBatchCache
+  // already holds this team's data from a moment ago) — false for a first
+  // load and always false from the Retry button below, which must do a
+  // real fetch regardless of whatever's cached.
+  async function loadAllBatches(skipFetch) {
     let loadFailed = false;
-    try {
-      const res = await fetch(API+'/batches/by-player?names='+encodeURIComponent(rosterNames.join(',')));
-      if (!res.ok) throw new Error('HTTP '+res.status);
-      const bList = await res.json();
-      if (!Array.isArray(bList)) throw new Error('bad response shape');
-      for (const pName of rosterNames) {
-        const playerBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
-        for (const pb of playerBatches) {
-          if (!gfwlBatchCache[pb.id] && pb.replays) gfwlBatchCache[pb.id] = pb;
+    if (!skipFetch) {
+      try {
+        const res = await fetch(API+'/batches/by-player?names='+encodeURIComponent(rosterNames.join(',')));
+        if (!res.ok) throw new Error('HTTP '+res.status);
+        const bList = await res.json();
+        if (!Array.isArray(bList)) throw new Error('bad response shape');
+        for (const pName of rosterNames) {
+          const playerBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
+          for (const pb of playerBatches) {
+            if (!gfwlBatchCache[pb.id] && pb.replays) gfwlBatchCache[pb.id] = pb;
+          }
         }
-      }
-    } catch(e) { console.warn('GFWL batch load error:', e); loadFailed = true; }
+      } catch(e) { console.warn('GFWL batch load error:', e); loadFailed = true; }
+    }
     // Remove loading banner
     const banner = document.getElementById('gfwl-loading-banner');
     if (banner) banner.remove();
@@ -5756,7 +5822,7 @@ async function gfwlOpenTeam(season, teamName, team) {
       retryBtn.style.cssText = 'background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer;flex-shrink:0';
       retryBtn.onclick = async () => {
         retryBtn.disabled = true; retryBtn.textContent = 'Retrying…';
-        await loadAllBatches();
+        await loadAllBatches(false);
       };
       warnBanner.appendChild(retryBtn);
       main.appendChild(warnBanner);
@@ -5772,7 +5838,17 @@ async function gfwlOpenTeam(season, teamName, team) {
     // Re-render pies
     if (window._gfwlRenderPies) window._gfwlRenderPies();
   }
-  loadAllBatches(); // fire and forget - page renders immediately
+  // Deferred to a microtask (not called inline here) even in the
+  // canReuseCache/skipFetch case: window._gfwlRerenderRoster and the other
+  // re-render hooks loadAllBatches calls at its end are only ASSIGNED
+  // later below, by the roster/schedule/playoffs table-building code that
+  // hasn't run yet at this point in gfwlOpenTeam. The non-cached path was
+  // always safe here only because its own `await fetch(...)` naturally
+  // deferred everything after it until after this function's synchronous
+  // body (and those assignments) had already finished; skipping that
+  // fetch removes that natural delay, so this restores the same ordering
+  // explicitly instead of accidentally depending on network latency.
+  Promise.resolve().then(() => loadAllBatches(canReuseCache)); // fire and forget - page renders immediately
 
   // NOTE: allGFWLBatches must NOT be a snapshot — it must read gfwlBatchCache
   // fresh each time collectSeasonReplays is called, because loadAllBatches()
@@ -7457,13 +7533,24 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
   const seasonNum = parseInt((seasonKey||'').replace(/\D/g,''), 10);
   const prevSeasonKey = (seasonNum && seasonNum > 1) ? ('S'+(seasonNum-1)) : null;
 
+  // Remembers the Forecast Target / History Preference selects (and
+  // which tab was open) per season+team across a visit to this page, so
+  // leaving via the back button and coming right back in — or clicking
+  // between teams — doesn't reset them to the defaults every time. This
+  // is in-memory only (window._gfwlTPPrefs), not saved to the server:
+  // it's a per-session "stay where I left it" convenience, same idea as
+  // gfwlOpenTeam's batch cache reuse, not a stored setting.
+  window._gfwlTPPrefs = window._gfwlTPPrefs || {};
+  const _tpPrefKey = seasonKey+'|'+teamName;
+  const _tpPrefs = window._gfwlTPPrefs[_tpPrefKey] || {};
+
   _gfwlTP = {
     season: seasonKey, teamName, team, roster, seasonKey, prevSeasonKey,
     recordsByPlayer: {}, // canonical lowercased player name -> [matchRecord, ...]
     loaded: false,
-    scope: '__team__', // '__team__' or a canonical lowercased player name
-    tier: 's10',
-    tab: 'overview',
+    scope: _tpPrefs.scope || '__team__', // '__team__' or a canonical lowercased player name
+    tier: _tpPrefs.tier || 's10',
+    tab: _tpPrefs.tab || 'overview',
     renderGen: 0, // bumped on every gfwlTPRender() call — see its own comment
     cardsDeckType: null, cardsOppFilter: '', cardsMode: 'parsed', cardsMinMatches: 1, // Cards tab's own filter state
   };
@@ -7494,7 +7581,12 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
   scopeSel.style.cssText = 'font-size:11px;padding:3px 6px;max-width:180px';
   scopeSel.innerHTML = '<option value="__team__">Combined (Whole Team)</option>' +
     roster.map(p => `<option value="${_escapeHtml((p.player||'').toLowerCase())}">${_escapeHtml(p.player||'')}${p.status==='Dropped'?' (dropped)':''}</option>`).join('');
-  scopeSel.onchange = () => { _gfwlTP.scope = scopeSel.value; gfwlTPRender(); };
+  scopeSel.value = _gfwlTP.scope;
+  scopeSel.onchange = () => {
+    _gfwlTP.scope = scopeSel.value;
+    window._gfwlTPPrefs[_tpPrefKey] = { ...window._gfwlTPPrefs[_tpPrefKey], scope: scopeSel.value };
+    gfwlTPRender();
+  };
   hdrBar.appendChild(scopeSel);
 
   const tierSel = document.createElement('select');
@@ -7516,8 +7608,12 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
     '<option value="s10">'+_escapeHtml(seasonKey)+' Only</option>' +
     '<option value="s10s9_2026">'+_escapeHtml(midLabel)+'</option>' +
     '<option value="historical">Historical (All-Time)</option>';
-  tierSel.value = 's10';
-  tierSel.onchange = () => { _gfwlTP.tier = tierSel.value; gfwlTPRender(); };
+  tierSel.value = _gfwlTP.tier;
+  tierSel.onchange = () => {
+    _gfwlTP.tier = tierSel.value;
+    window._gfwlTPPrefs[_tpPrefKey] = { ...window._gfwlTPPrefs[_tpPrefKey], tier: tierSel.value };
+    gfwlTPRender();
+  };
   hdrBar.appendChild(tierSel);
 
   main.appendChild(hdrBar);
@@ -7531,7 +7627,11 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
     tb.textContent = label;
     tb.dataset.tpTab = key;
     tb.style.cssText = 'background:none;border:none;border-bottom:2px solid transparent;color:var(--muted);font-family:monospace;font-size:12px;padding:8px 14px;cursor:pointer';
-    tb.onclick = () => { _gfwlTP.tab = key; gfwlTPRender(); };
+    tb.onclick = () => {
+      _gfwlTP.tab = key;
+      window._gfwlTPPrefs[_tpPrefKey] = { ...window._gfwlTPPrefs[_tpPrefKey], tab: key };
+      gfwlTPRender();
+    };
     tabsBar.appendChild(tb);
   });
   main.appendChild(tabsBar);
