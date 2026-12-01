@@ -5264,6 +5264,185 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // ── goatworld.community ("Uncle Mike's") scraper (miner+) ───────────────────
+  // Public, unauthenticated JSON API — unlike Format Library below, no token
+  // is needed. Confirmed live (2026-12-01) via direct browser testing:
+  //   https://api.goatworld.community/api/public/matches
+  //     ?mode=<ladder|challenge|tournament|sng|slifer-ra-obelisk|league-3v3>
+  //     &page=<n>&pageSize=<n>&player=<substring, case-insensitive>
+  // Row shape confirmed per mode (all share id/date/score/mode/replay/
+  // winner/loser/winnerScore/loserScore/deckTypeWinner/deckTypeLoser;
+  // tournament + sng additionally carry tournamentName/tournamentSlug/
+  // tournamentId/tierType/eventCode — eventCode was null on every sample
+  // row seen, tournamentSlug is the real short code, e.g. "BF26TOP8";
+  // league-3v3 additionally carries seasonName/seasonSlug/roundNumber/
+  // winnerTeamName/loserTeamName instead of p1/p2).
+  //
+  // GOATWORLD_MODES below is the user's own exact category→prefix mapping:
+  //   Ladder Matches          -> UM-Ladder
+  //   Challenge Matches       -> UM-CM
+  //   Tournament Matches      -> UM- + the row's own tournamentSlug (varies
+  //                              per row — confirmed NOT constant per
+  //                              category, e.g. "BF26TOP8" vs "BF2026")
+  //   Sit-n-Go Matches        -> UM-SnG
+  //   Slifer, Ra & Obelisk    -> UM-ACAD
+  //   3v3 League Matches      -> UM-3v3LGR
+  // The five non-Tournament prefixes are intentionally literal/constant
+  // across every match in that category, exactly as specified — the route
+  // below appends each match's own year (from its real goatworld `date`,
+  // e.g. "UM-Ladder-2026") so Format Data/Top Cards/Leaderboard/Power
+  // Rankings' Year filtering (all keyed off db.eventDates per exact event
+  // code — see getEventDate() in the client) still buckets each match under
+  // its real calendar year instead of lumping potentially thousands of
+  // matches spanning many years under one shared, unsorted code.
+  const GOATWORLD_MODES = [
+    { mode: 'ladder',            prefix: 'UM-Ladder' },
+    { mode: 'challenge',         prefix: 'UM-CM'      },
+    { mode: 'tournament',        prefix: null         }, // per-row via tournamentSlug
+    { mode: 'sng',               prefix: 'UM-SnG'     },
+    { mode: 'slifer-ra-obelisk', prefix: 'UM-ACAD'    },
+    { mode: 'league-3v3',        prefix: 'UM-3v3LGR'  },
+  ];
+  // goatworldApiRequest itself never retries — the route below owns
+  // backoff/retry so a rate limit on one mode/name combo doesn't abort the
+  // other 5 categories or the other searched aliases. Confirmed via live
+  // testing that this API DOES rate-limit aggressively under rapid-fire
+  // requests (429 with {error:{code:'RATE_LIMITED',details:{retryAfterSec}}}).
+  function goatworldApiRequest(qs) {
+    return new Promise((resolve, reject) => {
+      const https = require('https');
+      const req2 = https.request({
+        hostname: 'api.goatworld.community', path: '/api/public/matches?' + qs, method: 'GET',
+        headers: {
+          'Accept': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36',
+        }
+      }, (r2) => {
+        let buf = ''; r2.on('data', d => buf += d);
+        r2.on('end', () => resolve({ status: r2.statusCode, body: buf }));
+      });
+      req2.on('error', reject);
+      req2.setTimeout(15000, () => { req2.destroy(); reject(new Error('timeout')); });
+      req2.end();
+    });
+  }
+
+  // ── GET /api/proxy/goatworld-matches?player=:name&aliases=:a,:b,:c ─────────
+  // Powers "Import from Uncle Mike's". Same response contract as
+  // /proxy/fl-replays below — { replays:[{eventId, replayLink, round, date}],
+  // diagnostics:{...} } — so the client reuses the exact same go()/
+  // extractIdsWithEvents replay-import pipeline (the actual W/L/score comes
+  // from parsing the real DuelingBook replay, same as every other import
+  // path — goatworld's own reported winner/score/deck are supplementary,
+  // used only to verify the row is really this player's before trusting it).
+  if (parts[0]==='proxy' && parts[1]==='goatworld-matches' && method==='GET') {
+    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    const player = url.searchParams.get('player');
+    if (!player) return json(res, 400, { error: 'player required' });
+    // Same per-name search pattern as /proxy/fl-replays — goatworld's own
+    // `player` filter is scoped to one name per request (confirmed: it's a
+    // case-insensitive SUBSTRING match, e.g. "mp3107" also matches
+    // "mp3107."), so an alias-only match would never surface by searching
+    // the primary name alone, no matter how the exact-match check below is
+    // widened.
+    const aliasesParam = (url.searchParams.get('aliases') || '').split(',').map(s => s.trim()).filter(Boolean);
+    const searchNames = [...new Set([player, ...aliasesParam].filter(Boolean))];
+    const playerNorms = new Set(searchNames.map(n => n.trim().toLowerCase().replace(/_/g, ' ')));
+
+    const PAGE_SIZE = 100;
+    // Across every mode x name combo combined for this one request — six
+    // categories times a handful of aliases, each one a substring-filtered,
+    // single-player search that should rarely need more than a page or two,
+    // so this is already generous without risking a multi-minute run.
+    const MAX_TOTAL_PAGES = 60;
+    const MAX_RATE_LIMIT_RETRIES = 3;
+
+    let totalRowsSeen = 0, nameMismatchCount = 0, rateLimitHits = 0;
+    const mismatchSamples = [];
+    const perMode = {}; // mode -> count of usable (exact-match, has-replay-link) rows found
+    let pagesFetched = 0;
+    let truncated = false;
+    const replays = [];
+    const seenUrls = new Set(); // dedupe across modes AND searched names
+    let eventDatesChanged = false;
+
+    try {
+      outer:
+      for (const { mode, prefix } of GOATWORLD_MODES) {
+        for (const searchName of searchNames) {
+          let page = 1;
+          while (true) {
+            if (pagesFetched >= MAX_TOTAL_PAGES) { truncated = true; break outer; }
+            const qs = new URLSearchParams({ mode, page: String(page), pageSize: String(PAGE_SIZE), player: searchName }).toString();
+            let status, body, attempt = 0;
+            while (true) {
+              ({ status, body } = await goatworldApiRequest(qs));
+              if (status === 429) {
+                rateLimitHits++;
+                attempt++;
+                let retryAfterSec = 10;
+                try { const b = JSON.parse(body); retryAfterSec = (b.error && b.error.details && b.error.details.retryAfterSec) || 10; } catch(e) {}
+                if (attempt > MAX_RATE_LIMIT_RETRIES) break; // give up on this one page, move on below
+                await new Promise(r => setTimeout(r, (retryAfterSec + 1) * 1000));
+                continue;
+              }
+              break;
+            }
+            pagesFetched++;
+            if (status !== 200) { truncated = true; break; } // this mode/name combo failed — keep going with the rest
+            let data;
+            try { data = JSON.parse(body); } catch(e) { truncated = true; break; }
+            const rows = Array.isArray(data.items) ? data.items : [];
+            if (!rows.length) break;
+            for (const row of rows) {
+              totalRowsSeen++;
+              const winnerNorm = (row.winner||'').trim().toLowerCase().replace(/_/g, ' ');
+              const loserNorm  = (row.loser||'').trim().toLowerCase().replace(/_/g, ' ');
+              if (!playerNorms.has(winnerNorm) && !playerNorms.has(loserNorm)) {
+                nameMismatchCount++;
+                if (mismatchSamples.length < 8) mismatchSamples.push({ winner: row.winner||'', loser: row.loser||'' });
+                continue;
+              }
+              if (!row.replay) continue; // nothing to import — no DuelingBook link on this row
+              if (seenUrls.has(row.replay)) continue;
+              seenUrls.add(row.replay);
+
+              const isoDate = row.date || '';
+              const year = isoDate.slice(0, 4) || 'unknown';
+              let eventId, round = '';
+              if (prefix === null) {
+                // Tournament Matches — each row carries its own real event
+                // via tournamentSlug (e.g. "BF26TOP8"); no year suffix
+                // needed since it's already a one-off dated event, same
+                // model as a Format Library tournament import.
+                eventId = 'UM-' + (row.tournamentSlug || 'UNKNOWN');
+                if (typeof row.tierType === 'string' && row.tierType) round = row.tierType;
+                if (isoDate && upsertEventDateFromGoatworld(eventId, isoDate.slice(0,10))) eventDatesChanged = true;
+              } else {
+                eventId = prefix + '-' + year;
+                if (typeof row.roundNumber === 'number') round = 'Round ' + row.roundNumber;
+                if (upsertEventDateFromGoatworld(eventId, year + '-01-01')) eventDatesChanged = true;
+              }
+              perMode[mode] = (perMode[mode] || 0) + 1;
+              replays.push({ eventId, replayLink: row.replay, round, date: isoDate, mode });
+            }
+            if (rows.length < PAGE_SIZE) break;
+            page++;
+            await new Promise(r => setTimeout(r, 450));
+          }
+        }
+      }
+      if (eventDatesChanged) { try { await saveDB('eventDates'); } catch(e) { console.warn('[EventDates] Save after Uncle Mike\'s import failed:', e.message); } }
+      if (truncated) console.warn(`[goatworld-matches] Hit a cap or a request failure searching for ${JSON.stringify(searchNames)} — results may be incomplete.`);
+      return json(res, 200, { ok: true, replays, truncated, diagnostics: {
+        totalRowsSeen, nameMismatchCount, mismatchSamples, rateLimitHits,
+        pagesFetched, perMode, searchNames, truncated,
+      } });
+    } catch(e) {
+      return json(res, 502, { error: 'goatworld.community request failed: ' + e.message });
+    }
+  }
+
   // ── Format Library scraper (miner+) ─────────────────────────────────────────
   // Uses a bearer token copied from a logged-in formatlibrary.com session
   // (FORMATLIBRARY_TOKEN env var on Railway — FL_TOKEN also accepted as an
@@ -6685,6 +6864,29 @@ function upsertEventDateFromFL(code, date) {
   const existing = db.eventDates[c];
   if (!existing || existing.source === 'catalog') {
     db.eventDates[c] = { date, name: (existing && existing.name) || '', source: 'fl-replay-import' };
+    return true;
+  }
+  return false;
+}
+
+// Same idea as upsertEventDateFromFL above, for goatworld.community ("Uncle
+// Mike's") imports — kept as its own function (rather than reusing
+// upsertEventDateFromFL under a different source string) so the two import
+// paths stay fully independent and neither one's behavior can be changed by
+// touching the other. For a Tournament Matches row this is the row's own
+// exact date (one real one-off event, same model as an FL event). For every
+// other goatworld category, the route below calls this once per computed
+// "<prefix>-<year>" code with that year's Jan 1 as a deterministic stand-in
+// date — correct enough for Year-filtering purposes (every reader of
+// db.eventDates only ever looks at the year part for these) without needing
+// to track the true earliest-seen date across a paginated, multi-name search.
+function upsertEventDateFromGoatworld(code, date) {
+  if (!db.eventDates) db.eventDates = {};
+  const c = (code||'').toUpperCase().trim();
+  if (!c || !date) return false;
+  const existing = db.eventDates[c];
+  if (!existing || existing.source === 'catalog') {
+    db.eventDates[c] = { date, name: (existing && existing.name) || '', source: 'goatworld-import' };
     return true;
   }
   return false;

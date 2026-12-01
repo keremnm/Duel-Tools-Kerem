@@ -743,6 +743,35 @@ select{cursor:pointer}
     <div id="fl-import-preview" style="display:none;flex-direction:column;gap:10px"></div>
   </div>
 
+  <!-- Uncle Mike's (goatworld.community) import modal -->
+  <div id="um-import-backdrop" onclick="closeUMImport()" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:998"></div>
+  <div id="um-import-panel" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:22px;width:520px;max-width:92vw;max-height:85vh;overflow-y:auto;z-index:999;flex-direction:column;gap:14px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div style="font-size:16px;font-weight:bold;color:var(--text);flex:1">📥 Import from Uncle Mike's</div>
+      <button onclick="closeUMImport()" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:18px">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5">Searches goatworld.community (Uncle Mike's) across all 6 match categories — Ladder, Challenge, Tournament, Sit-n-Go, Slifer/Ra/Obelisk, and 3v3 League — for this player's name and aliases, skips anything already saved, and imports the rest through the normal replay pipeline. DuelingBook is still the source of truth for W/L/score, same as every other import path — goatworld's own reported winner/score/deck are only used to find the right replays and tag them with the right event.</div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">UNCLE MIKE'S USERNAME</div>
+      <input id="um-username-inp" type="text" placeholder="e.g. conejitosuavecito1" oninput="umAutoFillAliases()" style="font-size:13px"/>
+      <div style="font-size:10px;color:var(--muted);margin-top:3px">Exactly as it appears on goatworld.community — this is what gets searched for.</div>
+    </div>
+    <div style="position:relative">
+      <div class="slbl" style="margin-bottom:4px">DUEL TOOLS PLAYER (who these attach to)</div>
+      <input id="um-dtplayer-inp" type="text" placeholder="e.g. Shavyes" autocomplete="off"
+        oninput="umOnDtPlayerSearch(this.value); umAutoFillAliases();" onfocus="umOnDtPlayerSearch(this.value)" style="font-size:13px"/>
+      <div id="um-dtplayer-dropdown" style="display:none;position:absolute;left:0;right:0;top:100%;background:var(--card);border:1px solid var(--border2);border-radius:6px;z-index:1000;max-height:160px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,.5)"></div>
+      <div style="font-size:10px;color:var(--muted);margin-top:3px">Existing (search below) or new Duel Tools profile these replays get saved under — can differ from the Uncle Mike's name/spelling above.</div>
+    </div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">ALIASES (comma-separated — auto-filled, edit as needed)</div>
+      <input id="um-aliases-inp" type="text" placeholder="e.g. shav, shavy" style="font-size:13px"/>
+    </div>
+    <button id="um-fetch-btn" class="btn-go" onclick="umFetchPreview()" style="font-size:13px;padding:10px">Fetch from Uncle Mike's</button>
+    <div id="um-import-status" style="font-size:12px;color:var(--muted);min-height:18px;line-height:1.5"></div>
+    <div id="um-import-preview" style="display:none;flex-direction:column;gap:10px"></div>
+  </div>
+
   <aside class="sidebar">
     <!-- Top action buttons -->
     <div style="padding:10px 12px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:6px;flex-shrink:0">
@@ -754,6 +783,7 @@ select{cursor:pointer}
            bulk event-scoped imports, so they belong next to the rest of the
            Events tab's data tools, not in the always-visible batch sidebar. -->
       <button onclick="openFLImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="fl-import-btn">📥 Import from Format Library</button>
+      <button onclick="openUMImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="um-import-btn">📥 Import from Uncle Mike's</button>
       <button id="clean-batch-btn" onclick="cleanBatch()" style="display:none;width:100%;background:var(--card);color:var(--red);border:1px solid var(--red);border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px;cursor:pointer;text-align:left">🧹 Clean Invalid Replays</button>
       <div id="sidebar-export-import-row" style="display:flex;gap:5px">
         <button class="btn-sec" onclick="exportBatch()" style="flex:1;font-size:11px;padding:5px">⬇ Export</button>
@@ -8178,21 +8208,39 @@ async function flFetchPreview() {
     // Check for a "close name" Format Library also has on file (e.g. typed
     // in as "Flosel", FL actually has "Flosel74") among the rows its own
     // substring search surfaced but didn't exactly match — see
-    // flExtractCloseNameCandidates. Skip anything that already resolves to
-    // a DIFFERENT existing Duel Tools profile (that name genuinely belongs
-    // to someone else already tracked — never silently merge it here); for
-    // anything left, widen the search once more and fold the extra hits in,
-    // updating the visible Aliases field so it's obvious what was added
-    // (and still editable/removable before anything is actually imported).
+    // flExtractCloseNameCandidates. This is a PREFIX-match guess
+    // (flIsCloseNameMatch: one name starts with the other, both 4+ chars) —
+    // it skips anything that already resolves to a DIFFERENT existing Duel
+    // Tools profile, but a name nobody has a profile for yet (e.g.
+    // "erick098726" when searching "Erick") passes right through that
+    // filter even when it's actually a different, unrelated player FL just
+    // happens to also have on file. This used to widen the search and
+    // update the visible Aliases field right away, on the theory that
+    // nothing was "really" committed yet since the field stayed editable —
+    // but the widened search itself already pulls in that other player's
+    // replays before anyone confirms the guess is even right. Now it asks
+    // first, same as every other "this changes what gets saved" moment in
+    // this flow.
     const searchedNames = [flUser, ...aliasesForSearch];
     const closeCandidates = flExtractCloseNameCandidates(data.diagnostics && data.diagnostics.mismatchSamples, searchedNames)
       .filter(c => !flFindMatchingProfileKeys(c, dtPlayer.trim().toLowerCase()).length);
+    // Tracks whether the confirm below was actually accepted — the summary
+    // banner further down (search for "Found close name match") reads this
+    // instead of just `closeCandidates.length`, so it never claims these
+    // were "automatically added" when the user said no.
+    let closeCandidatesAdded = false;
     if (closeCandidates.length) {
-      aliasesForSearch = [...new Set([...aliasesForSearch, ...closeCandidates])];
-      document.getElementById('fl-aliases-inp').value = aliasesForSearch.join(', ');
-      statusEl.textContent = 'Found close match'+(closeCandidates.length>1?'es':'')+' on Format Library: '+closeCandidates.join(', ')+' — re-searching with '+(closeCandidates.length>1?'them':'it')+' included…';
-      const widened = await flFetchOnce(aliasesForSearch);
-      if (widened.ok) { ok = widened.ok; status = widened.status; data = widened.data; }
+      const confirmMsg = 'Format Library also has '+(closeCandidates.length>1?'these names':'this name')+' on file, close enough to "'+flUser+'" that '+(closeCandidates.length>1?'they look':'it looks')+' like the same player, but there\'s no existing Duel Tools profile to confirm that:\n\n'+closeCandidates.join(', ')+'\n\nAdd '+(closeCandidates.length>1?'them':'it')+' as alias(es) and include '+(closeCandidates.length>1?'their':'its')+' replays in this search? Only say yes if you recognize '+(closeCandidates.length>1?'these as':'this as')+' '+flUser+'\'s own other handle.';
+      if (confirm(confirmMsg)) {
+        closeCandidatesAdded = true;
+        aliasesForSearch = [...new Set([...aliasesForSearch, ...closeCandidates])];
+        document.getElementById('fl-aliases-inp').value = aliasesForSearch.join(', ');
+        statusEl.textContent = 'Re-searching with '+closeCandidates.join(', ')+' included…';
+        const widened = await flFetchOnce(aliasesForSearch);
+        if (widened.ok) { ok = widened.ok; status = widened.status; data = widened.data; }
+      } else {
+        statusEl.textContent = 'Skipped '+closeCandidates.join(', ')+' — not included in this search.';
+      }
     }
 
     const flReplays = data.replays || [];
@@ -8297,7 +8345,7 @@ async function flFetchPreview() {
       '<div><b>'+newReplays.length+'</b> new replay(s) to import'+(skippedExisting?' <span style="color:var(--muted)">('+skippedExisting+' already in '+dtPlayer+'’s batch, skipped)</span>':'')+'</div>'+
       '<div><b>'+deckCandidates.length+'</b> new decklist(s) found on Format Library</div>'+
       '<div style="color:var(--muted);margin-top:4px">Will be saved under Duel Tools player: <b>'+dtPlayer+'</b></div>'+
-      (closeCandidates.length ? '<div style="color:var(--green);margin-top:4px">🔎 Found close name match'+(closeCandidates.length>1?'es':'')+' on Format Library not already in the Aliases field: <b>'+closeCandidates.map(_escapeHtml).join(', ')+'</b> — automatically added above and included in this search.</div>' : '');
+      (closeCandidatesAdded ? '<div style="color:var(--green);margin-top:4px">🔎 Found close name match'+(closeCandidates.length>1?'es':'')+' on Format Library not already in the Aliases field: <b>'+closeCandidates.map(_escapeHtml).join(', ')+'</b> — added above and included in this search, per your confirmation.</div>' : (closeCandidates.length ? '<div style="color:var(--muted);margin-top:4px">Found close name match'+(closeCandidates.length>1?'es':'')+' on Format Library (<b>'+closeCandidates.map(_escapeHtml).join(', ')+'</b>) but skipped, per your answer — not included in this search.</div>' : ''));
     previewEl.appendChild(summary);
 
     // Diagnostics — explains any gap between what Format Library's own
@@ -8487,6 +8535,242 @@ async function flConfirmImport() {
       }
     } catch(e) { console.warn('[flConfirmImport] event-tag reconciliation failed:', e.message); }
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// UNCLE MIKE'S IMPORT (miner+)
+// Searches goatworld.community ("Uncle Mike's") across all 6 of its match
+// categories (Ladder, Challenge, Tournament, Sit-n-Go, Slifer/Ra/Obelisk,
+// 3v3 League — see GET /api/proxy/goatworld-matches on the server) for a
+// player's name + known aliases, skips anything already saved, and feeds
+// the rest into the exact same replay-import (go()) pipeline Import from
+// Format Library uses — DuelingBook's own play-by-play log is still what
+// determines W/L/score; goatworld's reported winner/score/deck are only
+// used server-side to confirm a row is really this player's. goatworld has
+// no decklist data (unlike Format Library), so this is replays-only — no
+// equivalent of flConfirmImport's decklist-import step.
+// ══════════════════════════════════════════════════════════════════════
+let _umPreviewData = null;
+
+function openUMImport(prefillName, dtPlayerName) {
+  const backdrop = document.getElementById('um-import-backdrop');
+  const panel    = document.getElementById('um-import-panel');
+  if (!backdrop || !panel) return;
+  backdrop.style.display = 'block';
+  panel.style.display    = 'flex';
+  const _prefill = prefillName || (_activeProfile && _activeProfile.player) || (_activeBatch && _activeBatch.player) || '';
+  document.getElementById('um-username-inp').value = _prefill;
+  document.getElementById('um-dtplayer-inp').value  = dtPlayerName || _prefill;
+  document.getElementById('um-aliases-inp').value   = '';
+  document.getElementById('um-import-status').textContent = '';
+  const dd = document.getElementById('um-dtplayer-dropdown'); if (dd) dd.style.display = 'none';
+  const previewEl = document.getElementById('um-import-preview');
+  previewEl.style.display = 'none';
+  previewEl.innerHTML = '';
+  _umPreviewData = null;
+  if (_prefill || dtPlayerName) umAutoFillAliases();
+}
+
+function closeUMImport() {
+  const backdrop = document.getElementById('um-import-backdrop');
+  const panel    = document.getElementById('um-import-panel');
+  if (backdrop) backdrop.style.display = 'none';
+  if (panel)    panel.style.display    = 'none';
+  const dd = document.getElementById('um-dtplayer-dropdown'); if (dd) dd.style.display = 'none';
+}
+
+// Autocomplete dropdown for the "Duel Tools player" field — same pattern as
+// flOnDtPlayerSearch above.
+function umOnDtPlayerSearch(val) {
+  const dropdown = document.getElementById('um-dtplayer-dropdown');
+  if (!dropdown) return;
+  const q = (val||'').trim().toLowerCase();
+  if (!q) { dropdown.style.display = 'none'; return; }
+  const matches = Object.values(window._playerRegistry||{})
+    .filter(p => p.name && (p.name.toLowerCase().includes(q) || (p.aliases||[]).some(a=>a.toLowerCase().includes(q))))
+    .slice(0, 10);
+  if (!matches.length) { dropdown.style.display = 'none'; return; }
+  dropdown.innerHTML = '';
+  dropdown.style.display = 'block';
+  matches.forEach(p => {
+    const item = document.createElement('div');
+    item.style.cssText = 'padding:8px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--border)';
+    item.onmouseover = () => item.style.background = 'var(--card2)';
+    item.onmouseout  = () => item.style.background = '';
+    const aliases = p.aliases||[];
+    item.innerHTML = '<span style="color:var(--text);font-weight:bold">'+p.name+'</span>'+(aliases.length?'<span style="color:var(--muted);font-size:11px"> aka '+aliases.join(', ')+'</span>':'');
+    item.onclick = () => {
+      document.getElementById('um-dtplayer-inp').value = p.name;
+      dropdown.style.display = 'none';
+      umAutoFillAliases();
+    };
+    dropdown.appendChild(item);
+  });
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('#um-dtplayer-inp') && !e.target.closest('#um-dtplayer-dropdown')) {
+    const dd = document.getElementById('um-dtplayer-dropdown');
+    if (dd) dd.style.display = 'none';
+  }
+});
+
+function umAutoFillAliases() {
+  const dtPlayer = (document.getElementById('um-dtplayer-inp').value||'').trim();
+  const umUser   = (document.getElementById('um-username-inp').value||'').trim();
+  if (!dtPlayer && !umUser) return;
+  const reg = dtPlayer && window._playerRegistry && window._playerRegistry[dtPlayer.toLowerCase()];
+  const known = [];
+  const seen = new Set();
+  if (reg && Array.isArray(reg.aliases)) {
+    reg.aliases.forEach(a => { if (a && !seen.has(a.toLowerCase())) { seen.add(a.toLowerCase()); known.push(a); } });
+  }
+  // goatworld's own username is often the exact spelling DuelingBook replays
+  // carry — make sure it's included as an alias whenever it differs from
+  // the Duel Tools player name, same reasoning as flAutoFillAliases.
+  if (umUser && umUser.toLowerCase() !== dtPlayer.toLowerCase() && !seen.has(umUser.toLowerCase())) {
+    known.push(umUser);
+  }
+  document.getElementById('um-aliases-inp').value = known.join(', ');
+}
+
+const UM_MODE_LABELS = {
+  'ladder': 'Ladder', 'challenge': 'Challenge', 'tournament': 'Tournament',
+  'sng': 'Sit-n-Go', 'slifer-ra-obelisk': 'Slifer/Ra/Obelisk', 'league-3v3': '3v3 League',
+};
+
+async function umFetchPreview() {
+  const umUser   = (document.getElementById('um-username-inp').value||'').trim();
+  const dtPlayer = (document.getElementById('um-dtplayer-inp').value||'').trim();
+  const statusEl  = document.getElementById('um-import-status');
+  const previewEl = document.getElementById('um-import-preview');
+  const fetchBtn  = document.getElementById('um-fetch-btn');
+  if (!umUser)   { statusEl.style.color='var(--red)'; statusEl.textContent = "Enter the Uncle Mike's (goatworld.community) username first."; return; }
+  if (!dtPlayer) { statusEl.style.color='var(--red)'; statusEl.textContent = 'Enter the Duel Tools player to attach these to.'; return; }
+
+  fetchBtn.disabled = true;
+  previewEl.style.display = 'none'; previewEl.innerHTML = '';
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = "Searching all 6 categories on goatworld.community — this can take a little while, requests are paced to respect their rate limit…";
+  _umPreviewData = null;
+
+  try {
+    const aliasesForSearch = (document.getElementById('um-aliases-inp')?.value||'').split(',').map(a=>a.trim()).filter(Boolean);
+    const u = API+'/proxy/goatworld-matches?player='+encodeURIComponent(umUser)
+      + (aliasesForSearch.length ? '&aliases='+encodeURIComponent(aliasesForSearch.join(',')) : '');
+    const r = await fetch(u, { headers: authHeaders() });
+    const data = await r.json().catch(()=>({}));
+    if (!r.ok) {
+      statusEl.style.color = 'var(--red)';
+      statusEl.textContent = data.error || ("Uncle Mike's request failed (HTTP "+r.status+')');
+      fetchBtn.disabled = false; return;
+    }
+
+    const umReplays = data.replays || [];
+    if (!umReplays.length) {
+      statusEl.style.color = 'var(--amber)';
+      statusEl.textContent = 'No replays found on goatworld.community for "'+umUser+'".';
+      fetchBtn.disabled = false; return;
+    }
+
+    // Skip anything already saved — same alias-aware cross-batch dedup used
+    // by every other import path. See getBatchesByPlayer's own comment for
+    // why this (and not getAllBatchesFull) is what's used here.
+    const existingIds = new Set();
+    try {
+      const playerNorm = dtPlayer.trim().toLowerCase();
+      const regEntry = window._playerRegistry && window._playerRegistry[playerNorm];
+      const regAliasesNorm = regEntry ? (regEntry.aliases||[]).map(a => (a||'').trim().toLowerCase()) : [];
+      const typedAliasesNorm = aliasesForSearch.map(a=>a.trim().toLowerCase()).filter(Boolean);
+      const wantedNames = new Set([playerNorm, ...regAliasesNorm, ...typedAliasesNorm].filter(Boolean));
+      const mine = await getBatchesByPlayer([...wantedNames]);
+      for (const b of mine) for (const rr of (b.replays||[])) existingIds.add(rr.replayId);
+    } catch(e) {}
+
+    const seen = new Set();
+    const newReplays = [];
+    let skippedExisting = 0;
+    const newPerMode = {};
+    for (const row of umReplays) {
+      const m = (row.replayLink||'').match(/id=([A-Za-z0-9_-]+)/);
+      const rid = m ? m[1] : null;
+      if (!rid || seen.has(rid)) continue;
+      seen.add(rid);
+      if (existingIds.has(rid)) { skippedExisting++; continue; }
+      newReplays.push({ ...row, replayId: rid });
+      newPerMode[row.mode] = (newPerMode[row.mode]||0) + 1;
+    }
+
+    _umPreviewData = { umUser, dtPlayer, aliasesForSearch, newReplays };
+
+    statusEl.style.color = 'var(--green)';
+    statusEl.textContent = 'Found '+umReplays.length+' replay(s) on goatworld.community for "'+umUser+'".';
+
+    previewEl.style.display = 'flex';
+    const breakdown = Object.keys(UM_MODE_LABELS).map(m => (newPerMode[m]||0)+' '+UM_MODE_LABELS[m]).join(' · ');
+    const summary = document.createElement('div');
+    summary.style.cssText = 'background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:12px;line-height:1.7;color:var(--text)';
+    summary.innerHTML =
+      '<div><b>'+newReplays.length+'</b> new replay(s) to import'+(skippedExisting?' <span style="color:var(--muted)">('+skippedExisting+' already in '+_escapeHtml(dtPlayer)+'’s batch, skipped)</span>':'')+'</div>'+
+      '<div style="color:var(--muted);margin-top:2px;font-size:11px">'+_escapeHtml(breakdown)+'</div>'+
+      '<div style="color:var(--muted);margin-top:4px">Will be saved under Duel Tools player: <b>'+_escapeHtml(dtPlayer)+'</b></div>';
+    previewEl.appendChild(summary);
+
+    if (data.diagnostics && (data.diagnostics.truncated || data.diagnostics.rateLimitHits)) {
+      const diagBox = document.createElement('div');
+      diagBox.style.cssText = 'color:var(--amber);font-size:11px;margin-top:2px';
+      diagBox.textContent = 'ℹ Search was rate-limited or capped partway through ('+(data.diagnostics.rateLimitHits||0)+' rate-limit wait(s)) — results may be incomplete. Try again in a bit if a category looks low.';
+      previewEl.appendChild(diagBox);
+    }
+
+    const confirmBtn = document.createElement('button');
+    confirmBtn.className = 'btn-go';
+    confirmBtn.style.cssText = 'font-size:13px;padding:10px';
+    if (newReplays.length) {
+      confirmBtn.textContent = 'Import '+newReplays.length+' replay(s)';
+      confirmBtn.onclick = umConfirmImport;
+    } else {
+      confirmBtn.textContent = 'Nothing new to import';
+      confirmBtn.disabled = true;
+    }
+    previewEl.appendChild(confirmBtn);
+  } catch(e) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Request failed: ' + e.message;
+  }
+  fetchBtn.disabled = false;
+}
+
+async function umConfirmImport() {
+  if (!_umPreviewData) return;
+  const { dtPlayer, newReplays } = _umPreviewData;
+  const aliasRaw = (document.getElementById('um-aliases-inp').value||'').trim();
+  _umPreviewData = null;
+  closeUMImport();
+
+  if (!newReplays.length) return;
+
+  // Same "compute Card Timing now, for free, using the fetch go() is about
+  // to do anyway" prompt every other import path offers — see
+  // flConfirmImport's own comment for the reasoning.
+  _computeTimingOnImport = confirm(
+    newReplays.length+" new replay(s) will be fetched for "+dtPlayer+" from the DuelingBook links found on goatworld.community. None of them have Card Timing data cached yet.\n\n"+
+    'Compute Card Timing for each one now, using the same data this import is already fetching (no extra cost)?\n\n'+
+    'OK = yes, compute it now. Cancel = skip for now — can be backfilled for free later from Admin Tools.'
+  );
+  document.getElementById('player-inp').value = dtPlayer;
+  document.getElementById('aliases-inp').value = aliasRaw;
+  const _eli = document.getElementById('batch-event-label-inp'); if (_eli) _eli.value = '';
+  document.getElementById('urls-inp').value = newReplays.map(r => (r.eventId||'')+'\t'+r.replayLink+'\t'+(r.round||'')).join('\n');
+  _batchPanelMode = 'new';
+  await go();
+  _computeTimingOnImport = false; // reset — only meant to cover this one run
+
+  // goatworld imports teach the server the real event date for each
+  // computed UM- code (see upsertEventDateFromGoatworld on the server) —
+  // refresh the client-side cache so Year/Season filters and chronological
+  // sorting everywhere else pick it up without a page reload, same as
+  // flConfirmImport does after a Format Library import.
+  loadEventDates();
 }
 
 // ── Import Events from Format Library (event-ID-driven bracket import) ───
@@ -24530,6 +24814,7 @@ async function openProfile(player, batches, records) {
     }
     if (isMinerRole(_userRole)) {
       const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
+      const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
     }
     loadBatches();
   }
@@ -28637,6 +28922,7 @@ function applyRoleUI() {
     const _ied = document.getElementById('import-event-data-btn'); if (_ied) _ied.style.display = 'block';
     const _idk = document.getElementById('import-event-decks-btn'); if (_idk) _idk.style.display = 'block';
     const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
+    const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
     const _flei = document.getElementById('fl-event-import-btn'); if (_flei) _flei.style.display = 'block';
     const _erc = document.getElementById('events-resync-csv-btn'); if (_erc) _erc.style.display = 'block';
   }
@@ -28662,7 +28948,7 @@ function applyRoleUI() {
     document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => {
       if (el.id !== 'temp-batch-btn') el.style.display = 'none';
     });
-    ['import-event-data-btn','import-event-decks-btn','fl-import-btn','fl-event-import-btn','clean-batch-btn',
+    ['import-event-data-btn','import-event-decks-btn','fl-import-btn','um-import-btn','fl-event-import-btn','clean-batch-btn',
      'events-resync-csv-btn','sidebar-export-import-row','sidebar-player-search'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
