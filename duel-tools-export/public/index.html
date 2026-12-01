@@ -7312,19 +7312,30 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
   gfwlTPRender();
 }
 
-// Builds _gfwlTP.recordsByPlayer from the SAME shared /batches/all-full
-// cache the team page itself uses (getAllBatchesFull) — by the time this
-// runs it's almost always already warm from opening the team page first,
-// so this is typically a free, already-cached read rather than a fresh
-// 500+MB fetch. Every batch belonging to any roster player OR any of their
-// registered aliases counts (gfwlRosterAliasMap), and EVERY replay in it is
-// kept at this stage, regardless of event/date — tier filtering happens
-// later, purely client-side, in gfwlTPFilterRecords.
+// Builds _gfwlTP.recordsByPlayer. Uses getBatchesByPlayer() — NOT
+// getAllBatchesFull() — to fetch only this roster's own players' batches.
+//
+// This was the actual bug behind "stuck on Loading" in production: the
+// first version of this function called getAllBatchesFull(), which
+// downloads the ENTIRE system-wide batches payload (500+ MB and still
+// growing) rather than just this roster. That's the exact same freeze
+// already root-caused and fixed everywhere else in this app (see
+// getBatchesByPlayer's own comment, and go()'s/addToBatch()'s/
+// flConfirmImport()'s/findBatchIdsForPlayer()'s own matching fixes) — a
+// single /api/batches/all-full fetch can lock the tab for 45+ seconds with
+// no error at all, so from the outside it just looks like "Loading…"
+// forever. One batched getBatchesByPlayer() call with every roster
+// player's name + every registered alias (gfwlRosterAliasMap) returns only
+// the matching batches, cheaply, regardless of how large the system gets.
+// Every replay in each matching batch is kept at this stage, regardless of
+// event/date — tier filtering happens later, purely client-side, in
+// gfwlTPFilterRecords.
 async function gfwlTPLoadData() {
   if (!_gfwlTP) return;
   const rosterAliasMap = gfwlRosterAliasMap(_gfwlTP.roster);
+  const wantedNames = [...new Set(Object.keys(rosterAliasMap))];
   try {
-    const bList = await getAllBatchesFull();
+    const bList = await getBatchesByPlayer(wantedNames);
     for (const b of bList) {
       const pLower = (b.player||'').toLowerCase().trim();
       const rEntry = rosterAliasMap[pLower];
