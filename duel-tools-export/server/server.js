@@ -3597,6 +3597,16 @@ const server = http.createServer(async (req, res) => {
       const bNames = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a => (a||'').trim().toLowerCase()))];
       return bNames.some(n => n && wanted.has(n));
     });
+    // Re-apply the global override registry before responding — see
+    // applyGlobalOverrideToReplay's own comment. Every other full-batch
+    // read path (GET /batches/:id, /batches/all-full, ...) already does
+    // this; this route was added later as the scoped alternative to
+    // all-full and missed it, which would have shown a stale winner/score/
+    // deck-type correction here even after it was fixed everywhere else
+    // that reads the same replay.
+    for (const b of list) {
+      for (const r of (b.replays||[])) applyGlobalOverrideToReplay(r, b.player || null);
+    }
     return json(res, 200, list);
   }
   // ── GET /api/batches/all-full — every saved batch WITH its full replay

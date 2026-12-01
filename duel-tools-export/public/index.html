@@ -5534,25 +5534,36 @@ async function gfwlOpenTeam(season, teamName, team) {
   loadingBanner.textContent = '⟳ Loading replay data for '+roster.length+' players...';
   main.appendChild(loadingBanner);
 
-  // Fetch batch list and all player batches — shared cached
-  // /batches/all-full response instead of one fetch per batch, see
-  // getAllBatchesFull.
+  // Fetch only THIS roster's own batches via /batches/by-player — NOT
+  // getAllBatchesFull(). This page used to pull the entire system-wide
+  // /batches/all-full payload (500+ MB and still growing — 31,738 replays
+  // across 575 batches as of writing) and filter it down client-side to
+  // this roster's players. Even after the server-side streaming fix to
+  // that endpoint stopped it from hanging/502'ing outright, the browser
+  // itself still can't reliably buffer+parse a response that large
+  // (fetch().json()/.text() fail with "Unexpected end of JSON input"/
+  // "Failed to fetch" on it) — so this page kept showing blank
+  // roster/schedule/deck-usage/matchup data regardless. Every other
+  // per-roster view in this app (Team Profile's gfwlTPLoadData, go()'s
+  // existing-batch lookup, addToBatch(), Format Library import, etc.)
+  // already fetches by player name instead of system-wide — see
+  // getBatchesByPlayer's own comment — because the server does the
+  // name/alias matching against db.batches in memory, so the response is
+  // only ever as big as this one roster's own data no matter how large
+  // the system-wide dataset gets. This inlines that same request (rather
+  // than calling the shared getBatchesByPlayer() helper) so a genuine
+  // fetch/parse failure can be distinguished from a real empty result —
+  // getBatchesByPlayer() itself swallows errors and resolves to [], which
+  // was fine when an empty system-wide list was implausible, but an empty
+  // result for a single roster is a perfectly normal "no replays recorded
+  // yet for this team" case now, not a sign of a failed load.
   async function loadAllBatches() {
-    // getAllBatchesFull() swallows a failed /batches/all-full fetch and
-    // quietly resolves to [] (see its own comment) — which, with no
-    // visible signal here, looks EXACTLY like "this past season genuinely
-    // has no replay data for this roster": every W/L, Main Deck, Week
-    // Score, and the Team Deck Usage/Matchups pies all render as blank
-    // zeros, with nothing on screen to say that's because the load
-    // failed rather than because there's really nothing to show. A truly
-    // empty system-wide batch list is not a real possibility once any
-    // data has ever been imported, so an empty bList here is treated as a
-    // load failure and surfaced with a retry, instead of being
-    // indistinguishable from genuine "no data yet".
     let loadFailed = false;
     try {
-      const bList = await getAllBatchesFull();
-      if (!bList.length) loadFailed = true;
+      const res = await fetch(API+'/batches/by-player?names='+encodeURIComponent(rosterNames.join(',')));
+      if (!res.ok) throw new Error('HTTP '+res.status);
+      const bList = await res.json();
+      if (!Array.isArray(bList)) throw new Error('bad response shape');
       for (const pName of rosterNames) {
         const playerBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
         for (const pb of playerBatches) {
@@ -5577,7 +5588,6 @@ async function gfwlOpenTeam(season, teamName, team) {
       retryBtn.style.cssText = 'background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer;flex-shrink:0';
       retryBtn.onclick = async () => {
         retryBtn.disabled = true; retryBtn.textContent = 'Retrying…';
-        invalidateAllBatchesFullCache();
         await loadAllBatches();
       };
       warnBanner.appendChild(retryBtn);
