@@ -26753,10 +26753,33 @@ async function manualRetryTimedOut() {
 
 // Storage key: eventDecklists_{player} → [{eventCode, deckUrl, cards[], addedAt}]
 // ── Propagate decklist deck types to matching replays ────────────────────────
-// When a decklist for event X has a deckTypeOverride, all replays tagged with
-// event X in this player's batches inherit that deck type for display purposes.
-// This makes manually-set decklist types take precedence over auto-detection.
-function propagateDecklistTypesToReplays(player, decklists) {
+// When a decklist for event X has a deckTypeOverride, every replay tagged with
+// event X for this player should inherit that deck type EVERYWHERE — this
+// player's own Profile (Deck Usage/Deck Matchups), Format Data, Team Profile,
+// GFWL pages, a fresh load tomorrow, all of it — not just wherever happens to
+// already be open in this browser tab right now.
+//
+// This used to only mutate replay.myDeckOverride on whatever batch objects
+// were already sitting in memory (_activeBatch / _activeProfile.batches) and
+// never told the server at all. That looked correct in whichever view made
+// the edit (Deck Viewer reads the very object just mutated) but was never
+// durable: buildMatchRecord's priority order is
+// `replayResult.myDeckOverride || eventDeckType || classified` (see its own
+// comment below), so a replay's STORED myDeckOverride — left stale forever
+// since nothing ever saved the correction — kept winning over the freshly
+// fixed decklist type on every other page, and even on this same profile
+// after its next reload.
+//
+// The fix: do the same in-memory update for instant feedback, but ALSO
+// PATCH the per-replay override endpoint for real (the same endpoint
+// editDeckType's manual "fix this one match" badge already uses). That
+// endpoint writes into the GLOBAL, replayId-keyed override registry
+// server-side (db.overrides[replayId].deckOverrides — see
+// applyGlobalOverrideToReplay/mergeGlobalOverride in server.js), which gets
+// re-applied to EVERY copy of that replay anywhere it's read from, not just
+// the one batch the PATCH happened to be sent to — so one correction here
+// really does reach every page that reads this player's matches.
+async function propagateDecklistTypesToReplays(player, decklists) {
   if (!decklists || !decklists.length) return;
   // Build a map of eventId → deckTypeOverride
   const typeMap = {};
@@ -26765,27 +26788,82 @@ function propagateDecklistTypesToReplays(player, decklists) {
   }
   if (!Object.keys(typeMap).length) return;
 
-  // Find all batches belonging to this player
-  const batches = [];
-  if (_activeBatch && _activeBatch.player === player) batches.push(_activeBatch);
+  // ── Immediate, in-memory feedback (synchronous — runs before anything
+  // below awaits) — whatever's already loaded in THIS tab updates at once,
+  // exactly as before. ──────────────────────────────────────────────────
+  const memBatches = [];
+  if (_activeBatch && _activeBatch.player === player) memBatches.push(_activeBatch);
   if (_activeProfile && _activeProfile.player === player) {
-    (_activeProfile.batches||[]).forEach(b => { if (!batches.find(x=>x.id===b.id)) batches.push(b); });
+    (_activeProfile.batches||[]).forEach(b => { if (!memBatches.find(x=>x.id===b.id)) memBatches.push(b); });
   }
-
   let changed = false;
-  for (const batch of batches) {
+  for (const batch of memBatches) {
     for (const replay of (batch.replays||[])) {
       const evId = (replay.eventLabel||replay.eventId||'').toUpperCase();
-      if (evId && typeMap[evId]) {
-        // Write to replay.myDeckOverride — this is what all deck type display paths check first
-        if (replay.myDeckOverride !== typeMap[evId]) {
-          replay.myDeckOverride = typeMap[evId];
-          changed = true;
-        }
+      if (evId && typeMap[evId] && replay.myDeckOverride !== typeMap[evId]) {
+        replay.myDeckOverride = typeMap[evId];
+        changed = true;
       }
     }
   }
-  if (changed) console.log('[EDL] Propagated deck types to replays for', player, typeMap);
+  // Mirror the same field onto this profile's already-BUILT matchRecord
+  // objects too (buildMatchRecord isn't re-run here — this just keeps the
+  // already-computed records in step with the raw replay change above),
+  // then immediately re-draw the Deck Usage pie + Deck Matchups table from
+  // them — the exact two widgets that were showing the stale classification.
+  if (_activeProfile && _activeProfile.player === player) {
+    (_activeProfile.records||[]).forEach(rec => {
+      const evId = (rec.eventLabel||'').toUpperCase();
+      if (evId && typeMap[evId] && rec.myDeck !== typeMap[evId]) { rec.myDeck = typeMap[evId]; changed = true; }
+    });
+    if (changed && typeof buildDonutChart === 'function') {
+      const yr = (document.getElementById('profile-year-filter')||{}).value || '';
+      let allRecs = _activeProfile.records || [];
+      if (yr) allRecs = allRecs.filter(r => {
+        const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
+        const d = getEventDate(code); return !d || d.startsWith(yr) || isGFWLSeason(code);
+      });
+      const du = {};
+      allRecs.forEach(r => { du[r.myDeck||'Unknown'] = (du[r.myDeck||'Unknown']||0)+1; });
+      const sortedDu = Object.entries(du).sort((a,b)=>b[1]-a[1]).slice(0,10);
+      buildDonutChart('profile-deck-chart','profile-deck-legend', sortedDu, player+' — '+(yr||'All Time'));
+      if (typeof buildProfileMatchupTable === 'function') buildProfileMatchupTable(_profileRecords);
+    }
+  }
+  if (changed) console.log('[EDL] Propagated deck types to in-memory replays for', player, typeMap);
+
+  // ── Durable, system-wide propagation — fetch every batch this player (or
+  // any known alias of theirs) actually has on the server, scoped via the
+  // same safe getBatchesByPlayer() every other feature in this app uses
+  // (never getAllBatchesFull() — see its own comment elsewhere), and PATCH
+  // the override endpoint for every replay that still needs it. Runs after
+  // saveEventDecks has already confirmed the decklist save itself, so this
+  // is fire-and-forget by design — a slow or failed propagation here is
+  // logged, not surfaced as if the decklist save failed. ─────────────────
+  try {
+    const aliases = (window._playerRegistry && window._playerRegistry[player.toLowerCase()] && window._playerRegistry[player.toLowerCase()].aliases) || [];
+    const wantedNames = [...new Set([player, ...aliases].map(n => (n||'').trim()).filter(Boolean))];
+    const serverBatches = await getBatchesByPlayer(wantedNames);
+    const patches = [];
+    for (const batch of serverBatches) {
+      for (const replay of (batch.replays||[])) {
+        const evId = (replay.eventLabel||replay.eventId||'').toUpperCase();
+        if (!evId || !typeMap[evId] || replay.myDeckOverride === typeMap[evId]) continue;
+        patches.push(
+          fetch(`${API}/batches/${batch.id}/replay/${encodeURIComponent(replay.replayId)}/override`, {
+            method: 'PATCH', headers: authHeaders(),
+            body: JSON.stringify({ myDeckOverride: typeMap[evId] }),
+          }).catch(e => console.warn('[EDL] propagate override failed for', replay.replayId, e.message))
+        );
+      }
+    }
+    if (patches.length) {
+      await Promise.all(patches);
+      console.log('[EDL] Durably propagated deck type to', patches.length, 'replay(s) for', player, typeMap);
+    }
+  } catch(e) {
+    console.warn('[EDL] propagateDecklistTypesToReplays server sync failed:', e.message);
+  }
 }
 
 function getEventDecks(player) {
