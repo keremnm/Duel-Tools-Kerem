@@ -1353,6 +1353,7 @@ select{cursor:pointer}
         <button onclick="gfwlSyncRosters()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Auto-fill rosters from player profiles">↺ Rosters</button>
         <button onclick="gfwlOpenDataHealth(_gfwlCurrentSeason)" style="background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Find playoff matches that show on one team's side but not the other">🩺 Data Health</button>
         <button onclick="gfwlOpenConflicts()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Players whose profile lists two different teams in the same season">⚔ Conflicts</button>
+        <button onclick="gfwlOpenAliasDuplicates()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Roster rows on the same team that are really one player under two alias names">👥 Alias Dupes</button>
         <button onclick="gfwlAutoImportSchedule(_gfwlCurrentSeason||'S9',_S9_SCHEDULE,true).then(()=>gfwlLoadSeason(_gfwlCurrentSeason||'S9'))" style="background:none;border:1px solid var(--dim);color:var(--dim);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Force re-import schedule from embedded data">↺ Schedule</button>
         <button onclick="gfwlImportSchedule()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">⬆ Schedule</button>
         <button onclick="gfwlNewSeason()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">+ Season</button>
@@ -4383,6 +4384,35 @@ async function gfwlOpenSeasonStats(season) {
 // so batch-fetching and replay-collection below catch all of a player's
 // accounts, not just whichever one happens to be spelled exactly like the
 // roster string.
+// Resolves a player name to the canonical/primary name on file in the
+// player registry — either because the name itself IS some entry's
+// primary key, or because some OTHER entry already lists it as an alias
+// (set up in Profiles, e.g. two accounts for the same real person).
+// Used wherever code is about to ADD a name to a team roster, so a player
+// with a registered alt-account alias never ends up on the same roster
+// twice under two different names — which is exactly what happened to
+// land wolfe_kmh and wolfe_rath on the same S9 roster as two separate
+// rows: Sync Players (and the manual "+ Add Player" flow) only ever
+// compared the literal typed name against literal existing roster names,
+// never checking whether either name resolved to the same registered
+// player via window._playerRegistry's alias list. A name with no
+// registry entry at all (never seen before) just canonicalizes to
+// itself, so this is a no-op for genuinely new players.
+function gfwlCanonicalPlayerKey(name) {
+  const n = (name||'').trim().toLowerCase();
+  if (!n) return n;
+  const reg = window._playerRegistry || {};
+  if (reg[n]) return (reg[n].name || n).trim().toLowerCase();
+  for (const key in reg) {
+    const entry = reg[key];
+    if (entry && Array.isArray(entry.aliases) &&
+        entry.aliases.some(a => (a||'').trim().toLowerCase() === n)) {
+      return (entry.name || key).trim().toLowerCase();
+    }
+  }
+  return n;
+}
+
 function gfwlRosterAliasMap(roster) {
   const map = {}; // lowercased name (canonical roster name OR alias) -> roster entry
   for (const re of (roster||[])) {
@@ -4792,9 +4822,14 @@ async function gfwlSyncRosters(season) {
       const team = teams[resolvedName];
       if (!team) continue;
 
-      // Add player to roster if not already there
+      // Add player to roster if not already there — alias-aware (see
+      // gfwlCanonicalPlayerKey's own comment), so a player with a
+      // registered alt-account alias is recognized as already on the
+      // roster under their OTHER name, instead of getting added again as
+      // a second, duplicate row.
       if (!team.roster) team.roster = [];
-      const existing = team.roster.find(r => r.player.toLowerCase() === player.name.toLowerCase());
+      const newCanon = gfwlCanonicalPlayerKey(player.name);
+      const existing = team.roster.find(r => gfwlCanonicalPlayerKey(r.player) === newCanon);
       if (!existing) {
         team.roster.push({
           player: player.name,
@@ -5072,6 +5107,139 @@ async function gfwlConflictKeepOne(player, season, keepTeam, allTeams) {
     } catch(e) { console.warn('[gfwlConflictKeepOne] profile update failed:', e.message); }
   }
   st(player+' kept on '+keepTeam+' only ('+season+')', 'var(--green)');
+}
+
+// Finds roster rows that are really the SAME player recorded under two
+// different names on the SAME team's roster — one of which is a
+// registered alias of the other in window._playerRegistry (set up in
+// Profiles, e.g. an alt account). This is a different problem from
+// gfwlFindTeamConflicts above (same literal name on two different TEAMS)
+// — this is two different names both resolving to one real player on
+// ONE team, which Sync Players and the manual "+ Add Player" flow didn't
+// check for before (see gfwlCanonicalPlayerKey's own comment) — exactly
+// how wolfe_kmh and wolfe_rath both ended up as separate rows on S9's
+// RWYAWB roster. Scans every season/team already sitting in _gfwlData —
+// gfwlInit() fetches the whole league's data in one shot, so nothing
+// further needs fetching here.
+function gfwlFindAliasDuplicateRosterEntries() {
+  const out = [];
+  for (const [season, sData] of Object.entries(_gfwlData||{})) {
+    const teams = (sData||{}).teams || {};
+    for (const [teamName, team] of Object.entries(teams)) {
+      const groups = {}; // canonical key -> [roster rows]
+      for (const row of (team.roster||[])) {
+        if (!row || !row.player) continue;
+        const canon = gfwlCanonicalPlayerKey(row.player);
+        (groups[canon] = groups[canon] || []).push(row);
+      }
+      for (const rows of Object.values(groups)) {
+        if (rows.length > 1) out.push({ season, teamName, rows });
+      }
+    }
+  }
+  out.sort((a,b) => (gfwlSeasonNum(b.season)-gfwlSeasonNum(a.season)) || a.teamName.localeCompare(b.teamName));
+  return out;
+}
+
+// Merges `removePlayer`'s roster row into `keepPlayer`'s on one team and
+// saves it — addedWeek/droppedWeek are merged toward whichever value
+// covers the longer span (null in either field means "since the start"/
+// "never dropped", the most permissive value, so it wins), status
+// becomes Active if either row was, and a blank mainDeck/secondaryDeck
+// on the kept row is filled in from the removed one if it had one set.
+async function gfwlMergeAliasDuplicateRosterRows(season, teamName, keepPlayer, removePlayer) {
+  const team = (_gfwlData[season]||{}).teams && _gfwlData[season].teams[teamName];
+  if (!team || !team.roster) return;
+  const keepIdx = team.roster.findIndex(r => (r.player||'').toLowerCase() === keepPlayer.toLowerCase());
+  const removeIdx = team.roster.findIndex(r => (r.player||'').toLowerCase() === removePlayer.toLowerCase());
+  if (keepIdx < 0 || removeIdx < 0 || keepIdx === removeIdx) return;
+  const keep = team.roster[keepIdx], remove = team.roster[removeIdx];
+  keep.addedWeek = (keep.addedWeek == null || remove.addedWeek == null) ? null : Math.min(keep.addedWeek, remove.addedWeek);
+  keep.droppedWeek = (keep.droppedWeek == null || remove.droppedWeek == null) ? null : Math.max(keep.droppedWeek, remove.droppedWeek);
+  if (remove.status === 'Active') keep.status = 'Active';
+  if (!keep.mainDeck && remove.mainDeck) keep.mainDeck = remove.mainDeck;
+  if (!keep.secondaryDeck && remove.secondaryDeck) keep.secondaryDeck = remove.secondaryDeck;
+  team.roster.splice(removeIdx, 1);
+  await fetch(`${API}/gfwl/${season}/team/${encodeURIComponent(teamName)}`, {
+    method:'PATCH', headers:authHeaders(), body:JSON.stringify({ roster: team.roster })
+  });
+}
+
+async function gfwlOpenAliasDuplicates() {
+  const main = document.getElementById('gfwl-main');
+  main.innerHTML = '';
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap';
+  const back = document.createElement('button');
+  back.textContent = '← '+(_gfwlCurrentSeason||'GFWL');
+  back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
+  back.onclick = () => _gfwlCurrentSeason ? gfwlLoadSeason(_gfwlCurrentSeason) : null;
+  hdr.appendChild(back);
+  const title = document.createElement('div');
+  title.style.cssText = 'font-size:18px;font-weight:bold;color:var(--amber);font-family:monospace;flex:1';
+  title.textContent = 'Alias Duplicates';
+  hdr.appendChild(title);
+  main.appendChild(hdr);
+
+  const expl = document.createElement('div');
+  expl.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:16px;max-width:820px';
+  expl.textContent = "Roster rows on the SAME team that resolve to the same real player via a registered alias in Profiles (e.g. an alt account) — added as two separate rows instead of one. Pick which name to keep; the other row's week range merges into it and that row is removed.";
+  main.appendChild(expl);
+
+  const groups = gfwlFindAliasDuplicateRosterEntries();
+  if (!groups.length) {
+    const okEl = document.createElement('div');
+    okEl.style.cssText = 'color:var(--green);font-size:13px;font-family:monospace;padding:20px 0';
+    okEl.textContent = '✓ No alias duplicates found on any roster.';
+    main.appendChild(okEl);
+    return;
+  }
+
+  const list = document.createElement('div');
+  list.style.cssText = 'display:flex;flex-direction:column;gap:10px';
+  main.appendChild(list);
+
+  groups.forEach(g => {
+    const card = document.createElement('div');
+    card.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px';
+
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap';
+    top.innerHTML = `<span style="color:var(--amber);font-weight:bold;font-family:monospace;font-size:13px">${g.teamName}</span>
+      <span style="color:var(--dim);font-size:11px">${g.season}</span>
+      <span style="color:var(--muted);font-size:11px;margin-left:auto">${g.rows.map(r=>r.player).join(' ≟ ')}</span>`;
+    card.appendChild(top);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+
+    g.rows.forEach(keepRow => {
+      const keepBtn = document.createElement('button');
+      keepBtn.textContent = 'Keep "'+keepRow.player+'"';
+      keepBtn.style.cssText = 'background:var(--green);color:#fff;border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer';
+      keepBtn.onclick = async () => {
+        const others = g.rows.filter(r => r !== keepRow);
+        if (!confirm('Merge '+others.map(r=>'"'+r.player+'"').join(' and ')+' into "'+keepRow.player+'" on '+g.teamName+' ('+g.season+')? The other row(s) will be removed from the roster and their week range merged into the kept row. This cannot be undone.')) return;
+        keepBtn.disabled = true;
+        for (const other of others) {
+          await gfwlMergeAliasDuplicateRosterRows(g.season, g.teamName, keepRow.player, other.player);
+        }
+        st('Merged into "'+keepRow.player+'" on '+g.teamName+' ('+g.season+')', 'var(--green)');
+        card.remove();
+      };
+      actions.appendChild(keepBtn);
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.textContent = 'Not a duplicate — dismiss';
+    dismissBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--dim);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer';
+    dismissBtn.onclick = () => card.remove();
+    actions.appendChild(dismissBtn);
+
+    card.appendChild(actions);
+    list.appendChild(card);
+  });
 }
 
 async function gfwlOpenConflicts() {
@@ -8264,8 +8432,22 @@ async function gfwlTPDeleteLineup(id) {
 async function gfwlAddRosterPlayer(season, teamName, team) {
   const name = window.prompt('Player username:','');
   if (!name) return;
-  const addedWk = window.prompt('Added in week (leave blank if original roster):','');
   if (!team.roster) team.roster = [];
+  // Alias-aware duplicate check (see gfwlCanonicalPlayerKey's own
+  // comment) — catches adding e.g. "wolfe_kmh" when "wolfe_rath" (a
+  // registered alias of the same person) is already on this roster,
+  // instead of silently creating a second, duplicate row for the same
+  // real player. Just a confirm, not a hard block — a same-name
+  // coincidence with no real alias relationship, or a genuinely new
+  // second account the registry doesn't know about yet, can still go
+  // through.
+  const newCanon = gfwlCanonicalPlayerKey(name);
+  const existingAliasMatch = team.roster.find(r => gfwlCanonicalPlayerKey(r.player) === newCanon && r.player.toLowerCase() !== name.trim().toLowerCase());
+  if (existingAliasMatch) {
+    const proceed = window.confirm('"'+name.trim()+'" looks like a registered alias of "'+existingAliasMatch.player+'", who is already on this roster. Add anyway as a separate roster row?');
+    if (!proceed) return;
+  }
+  const addedWk = window.prompt('Added in week (leave blank if original roster):','');
   team.roster.push({ player:name.trim(), status:'Active', addedWeek:addedWk?parseInt(addedWk):null, droppedWeek:null, mainDeck:null });
   await fetch(`${API}/gfwl/${season}/team/${encodeURIComponent(teamName)}`, {
     method:'PATCH', headers:authHeaders(), body:JSON.stringify({ roster: team.roster })
