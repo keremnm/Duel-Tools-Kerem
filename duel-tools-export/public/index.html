@@ -26779,6 +26779,41 @@ async function manualRetryTimedOut() {
 // re-applied to EVERY copy of that replay anywhere it's read from, not just
 // the one batch the PATCH happened to be sent to — so one correction here
 // really does reach every page that reads this player's matches.
+// Re-draw whichever Player Profile sub-tab/pie is actually on screen right
+// now, using this player's already-corrected records. The Deck Usage pie
+// (canvas #profile-deck-chart) is shared by ALL FOUR profile sub-tabs —
+// Matchups, GFWL History, Top Cards, Card WR — each one redraws it with a
+// *different* filtered slice of _activeProfile.records when that tab
+// becomes active (see profileSubTab()). Redrawing the wrong slice (e.g.
+// always the Matchups "All Time" one) left the chart looking "stuck" even
+// though the underlying record was already fixed — this was the actual
+// cause of "its not updating on the deck usage chart" whenever the GFWL
+// History tab (or Top Cards/Card WR) was the one actually visible.
+function refreshActiveProfileDeckViews() {
+  if (!_activeProfile) return;
+  const panelVisible = id => { const e = document.getElementById(id); return !!e && e.style.display !== 'none'; };
+  if (panelVisible('profile-gfwl-panel') && typeof renderGFWLHistory === 'function') {
+    renderGFWLHistory();
+  } else if (panelVisible('profile-topcards-panel') && typeof renderProfileTopCards === 'function') {
+    renderProfileTopCards();
+  } else if (panelVisible('profile-cardwr-panel') && typeof profileCardWRQuickPicks === 'function') {
+    profileCardWRQuickPicks();
+  } else if (typeof buildDonutChart === 'function') {
+    // Default / Matchups tab pie — all-time, or filtered by the Year dropdown
+    const yr = (document.getElementById('profile-year-filter')||{}).value || '';
+    let allRecs = _activeProfile.records || [];
+    if (yr) allRecs = allRecs.filter(r => {
+      const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
+      const d = getEventDate(code); return !d || d.startsWith(yr) || isGFWLSeason(code);
+    });
+    const du = {};
+    allRecs.forEach(r => { du[r.myDeck||'Unknown'] = (du[r.myDeck||'Unknown']||0)+1; });
+    const sortedDu = Object.entries(du).sort((a,b)=>b[1]-a[1]).slice(0,10);
+    buildDonutChart('profile-deck-chart','profile-deck-legend', sortedDu, _activeProfile.player+' — '+(yr||'All Time'));
+  }
+  if (typeof buildProfileMatchupTable === 'function') buildProfileMatchupTable(_profileRecords);
+}
+
 async function propagateDecklistTypesToReplays(player, decklists) {
   if (!decklists || !decklists.length) return;
   // Build a map of eventId → deckTypeOverride
@@ -26816,19 +26851,7 @@ async function propagateDecklistTypesToReplays(player, decklists) {
       const evId = (rec.eventLabel||'').toUpperCase();
       if (evId && typeMap[evId] && rec.myDeck !== typeMap[evId]) { rec.myDeck = typeMap[evId]; changed = true; }
     });
-    if (changed && typeof buildDonutChart === 'function') {
-      const yr = (document.getElementById('profile-year-filter')||{}).value || '';
-      let allRecs = _activeProfile.records || [];
-      if (yr) allRecs = allRecs.filter(r => {
-        const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
-        const d = getEventDate(code); return !d || d.startsWith(yr) || isGFWLSeason(code);
-      });
-      const du = {};
-      allRecs.forEach(r => { du[r.myDeck||'Unknown'] = (du[r.myDeck||'Unknown']||0)+1; });
-      const sortedDu = Object.entries(du).sort((a,b)=>b[1]-a[1]).slice(0,10);
-      buildDonutChart('profile-deck-chart','profile-deck-legend', sortedDu, player+' — '+(yr||'All Time'));
-      if (typeof buildProfileMatchupTable === 'function') buildProfileMatchupTable(_profileRecords);
-    }
+    if (changed) refreshActiveProfileDeckViews();
   }
   if (changed) console.log('[EDL] Propagated deck types to in-memory replays for', player, typeMap);
 
@@ -26860,6 +26883,35 @@ async function propagateDecklistTypesToReplays(player, decklists) {
     if (patches.length) {
       await Promise.all(patches);
       console.log('[EDL] Durably propagated deck type to', patches.length, 'replay(s) for', player, typeMap);
+    }
+
+    // ── Refresh every OTHER place in the app that sources deck-type data
+    // from these same replays/decklists, so the correction shows up
+    // everywhere right away instead of only on whichever page happened to
+    // be open when the edit was made. Format Data/Top Cards cache a
+    // system-wide _globalRecords snapshot for the rest of the session (the
+    // same staleness the "↻ Recompute" button exists to fix) and any open
+    // Team Profile caches its own per-player records — both get dropped
+    // and, if actually on screen right now, re-fetched + re-rendered live. ──
+    if (changed || patches.length) {
+      if (typeof invalidateAllBatchesFullCache === 'function') invalidateAllBatchesFullCache();
+      _globalRecords = [];
+      _globalRecordsLoadPromise = null;
+
+      const fdOut = document.getElementById('fd-output');
+      if (fdOut && fdOut.offsetParent !== null && typeof loadFormatData === 'function') {
+        loadFormatData(true).catch(e2 => console.warn('[EDL] Format Data refresh failed:', e2.message));
+      }
+      const tcOut = document.getElementById('tc-output');
+      if (tcOut && tcOut.offsetParent !== null && typeof loadTopCards === 'function') {
+        loadTopCards(true).catch(e2 => console.warn('[EDL] Top Cards refresh failed:', e2.message));
+      }
+      if (_gfwlTP && _gfwlTP.loaded) {
+        _gfwlTP.recordsByPlayer = {};
+        _gfwlTP.loaded = false;
+        gfwlTPLoadData().then(() => { if (typeof gfwlTPRender === 'function') gfwlTPRender(); })
+          .catch(e2 => console.warn('[EDL] Team Profile refresh failed:', e2.message));
+      }
     }
   } catch(e) {
     console.warn('[EDL] propagateDecklistTypesToReplays server sync failed:', e.message);
