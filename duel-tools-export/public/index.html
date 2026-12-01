@@ -6086,6 +6086,15 @@ async function gfwlOpenTeam(season, teamName, team) {
   right.appendChild(matchupSec);
   matchupSec.innerHTML += '<canvas id="gfwl-pie-matchup" style="width:100%;max-height:200px"></canvas><div id="gfwl-pie-matchup-legend" style="margin-top:8px;display:flex;flex-direction:column;gap:3px"></div>';
 
+  // ── Team Profile — opens the combined/per-player scouting view (deck
+  // usage, win rates, card choices, decklists) across this roster, with a
+  // choice of how much history to pull in. See gfwlOpenTeamProfile below.
+  const profileBtn = document.createElement('button');
+  profileBtn.textContent = '📊 Team Profile';
+  profileBtn.style.cssText = 'width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:8px;font-family:monospace;font-weight:bold;font-size:13px;padding:12px;cursor:pointer;text-align:center';
+  profileBtn.onclick = () => gfwlOpenTeamProfile(season, teamName, team);
+  right.appendChild(profileBtn);
+
   // Apply player decklist deck type overrides to all season replays before charting.
   // Without this, replays tagged with an event ID that has a decklist type set won't
   // show in the deck usage pie or matchup charts (they'd appear as Unknown).
@@ -7158,6 +7167,383 @@ function gfwlMakeSection(title) {
   lbl.textContent = title;
   sec.appendChild(lbl);
   return sec;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// TEAM PROFILE — combined/per-player scouting view for a GFWL roster.
+// Opened from a team's own page ("📊 Team Profile" button above). Pulls
+// EVERY roster player's own full replay history (every batch they're
+// registered under, any alias, any event — not just this season) via the
+// same getAllBatchesFull() cache the rest of this app already warms, then
+// the history-preference dropdown narrows that down before Overview/Decks/
+// Cards get built from whatever survives. No new server endpoint needed —
+// this is a pure client-side aggregation over data already loaded for the
+// team page itself.
+//
+// History tiers:
+//   's10'         — only replays tagged for this GFWL season (regular
+//                    season weeks + this season's playoff rounds).
+//   's10s9_2026'  — the above, PLUS the previous GFWL season's replays,
+//                    PLUS every other replay (ladder, tournaments, Uncle
+//                    Mike's, anything) dated anywhere in the CURRENT
+//                    calendar year (via getEventDate on its event code — a
+//                    replay whose code has no known date is left out of
+//                    this tier rather than guessed into it). The user's
+//                    own wording named "2026" explicitly, but since today
+//                    IS 2026 this uses the live calendar year instead of a
+//                    hardcoded one, so the tier doesn't quietly go stale.
+//   'historical'  — every replay on record for this roster, no date or
+//                    season restriction at all.
+// ══════════════════════════════════════════════════════════════════════
+let _gfwlTP = null; // { season, teamName, team, roster, recordsByPlayer, loaded, scope, tier, tab, seasonKey, prevSeasonKey }
+
+// Does this match record belong in the given tier? Mirrors gfwlOpenTeam's
+// own collectSeasonReplays season-matching exactly (startsWith/playoff-tag
+// check) rather than inventing a new convention.
+function gfwlTPRecordInTier(rec, tier, seasonKey, prevSeasonKey) {
+  const lbl = (rec.eventLabel||'').toUpperCase().trim();
+  const inSeason = (key) => {
+    if (!key) return false;
+    const sk = key.toUpperCase();
+    return lbl.startsWith(sk+':') || lbl.startsWith(sk+' ') || lbl === sk || gfwlPlayoffRoundFromLabelInSeason(lbl, sk) !== null;
+  };
+  if (tier === 'historical') return true;
+  if (inSeason(seasonKey)) return true;
+  if (tier === 's10') return false;
+  if (inSeason(prevSeasonKey)) return true;
+  // s10s9_2026 (or whatever the current/previous season pair is): anything
+  // else dated in the current calendar year, by its event code's known
+  // date — GFWL season codes themselves are excluded from this check since
+  // isGFWLSeason() codes are handled by inSeason() above, not by date.
+  const code = lbl.split(':')[0].trim();
+  if (code && !isGFWLSeason(code)) {
+    const d = getEventDate(code);
+    if (d && d.slice(0,4) === String(new Date().getFullYear())) return true;
+  }
+  return false;
+}
+
+async function gfwlOpenTeamProfile(season, teamName, team) {
+  const main = document.getElementById('gfwl-main');
+  main.innerHTML = '';
+  const roster = (team.roster || []).filter(Boolean); // dropped players kept too — their history still counts for scouting
+  const colors = CONF_COLORS[team.conference||''] || { text:'var(--muted)', border:'rgba(100,100,100,.4)', bg:'rgba(100,100,100,.08)' };
+  const seasonKey = gfwlNormalizeSeason(season);
+  const seasonNum = parseInt((seasonKey||'').replace(/\D/g,''), 10);
+  const prevSeasonKey = (seasonNum && seasonNum > 1) ? ('S'+(seasonNum-1)) : null;
+
+  _gfwlTP = {
+    season: seasonKey, teamName, team, roster, seasonKey, prevSeasonKey,
+    recordsByPlayer: {}, // canonical lowercased player name -> [matchRecord, ...]
+    loaded: false,
+    scope: '__team__', // '__team__' or a canonical lowercased player name
+    tier: 's10',
+    tab: 'overview',
+  };
+
+  // ── Header ───────────────────────────────────────────────────────────────
+  const hdrBar = document.createElement('div');
+  hdrBar.style.cssText = 'display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap';
+  const backBtn = document.createElement('button');
+  backBtn.textContent = '← '+teamName;
+  backBtn.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
+  backBtn.onclick = () => gfwlOpenTeam(season, teamName, team);
+  hdrBar.appendChild(backBtn);
+  const titleEl = document.createElement('div');
+  titleEl.style.cssText = 'font-size:20px;font-weight:bold;color:'+colors.text+';font-family:monospace;flex:1';
+  titleEl.textContent = teamName + ' — Team Profile';
+  hdrBar.appendChild(titleEl);
+  const confBadge = document.createElement('span');
+  confBadge.style.cssText = 'font-size:11px;color:'+colors.text+';border:1px solid '+colors.border+';padding:2px 10px;border-radius:4px;font-family:monospace';
+  confBadge.textContent = (team.conference||'?')+' Conference';
+  hdrBar.appendChild(confBadge);
+  main.appendChild(hdrBar);
+
+  // ── Controls: forecast target (whole team / one player) + history tier ────
+  const controlsBar = document.createElement('div');
+  controlsBar.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;margin-bottom:16px;align-items:flex-end';
+
+  const scopeWrap = document.createElement('div');
+  scopeWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">FORECAST TARGET</div>';
+  const scopeSel = document.createElement('select');
+  scopeSel.style.cssText = 'font-size:12px;min-width:220px';
+  scopeSel.innerHTML = '<option value="__team__">Combined (Whole Team)</option>' +
+    roster.map(p => `<option value="${_escapeHtml((p.player||'').toLowerCase())}">${_escapeHtml(p.player||'')}${p.status==='Dropped'?' (dropped)':''}</option>`).join('');
+  scopeSel.onchange = () => { _gfwlTP.scope = scopeSel.value; gfwlTPRender(); };
+  scopeWrap.appendChild(scopeSel);
+  controlsBar.appendChild(scopeWrap);
+
+  const tierWrap = document.createElement('div');
+  tierWrap.innerHTML = '<div class="slbl" style="margin-bottom:4px">HISTORY PREFERENCE</div>';
+  const tierSel = document.createElement('select');
+  tierSel.style.cssText = 'font-size:12px;min-width:260px';
+  const midLabel = seasonKey + (prevSeasonKey ? ' + '+prevSeasonKey : '') + ' + ' + new Date().getFullYear() + ' Data';
+  tierSel.innerHTML =
+    '<option value="s10">'+_escapeHtml(seasonKey)+' Only</option>' +
+    '<option value="s10s9_2026">'+_escapeHtml(midLabel)+'</option>' +
+    '<option value="historical">Historical (All-Time)</option>';
+  tierSel.value = 's10';
+  tierSel.onchange = () => { _gfwlTP.tier = tierSel.value; gfwlTPRender(); };
+  tierWrap.appendChild(tierSel);
+  controlsBar.appendChild(tierWrap);
+
+  main.appendChild(controlsBar);
+
+  // ── Tabs ─────────────────────────────────────────────────────────────────
+  const tabsBar = document.createElement('div');
+  tabsBar.style.cssText = 'display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid var(--border)';
+  const tabDefs = [['overview','Overview'],['decks','Decks'],['cards','Cards']];
+  tabDefs.forEach(([key,label]) => {
+    const tb = document.createElement('button');
+    tb.textContent = label;
+    tb.dataset.tpTab = key;
+    tb.style.cssText = 'background:none;border:none;border-bottom:2px solid transparent;color:var(--muted);font-family:monospace;font-size:12px;padding:8px 14px;cursor:pointer';
+    tb.onclick = () => { _gfwlTP.tab = key; gfwlTPRender(); };
+    tabsBar.appendChild(tb);
+  });
+  main.appendChild(tabsBar);
+
+  const content = document.createElement('div');
+  content.id = 'gfwl-tp-content';
+  main.appendChild(content);
+  content.innerHTML = '<div style="color:var(--amber);font-size:12px;font-family:monospace">⟳ Loading replay history for '+roster.length+' player(s)…</div>';
+
+  await gfwlTPLoadData();
+  gfwlTPRender();
+}
+
+// Builds _gfwlTP.recordsByPlayer from the SAME shared /batches/all-full
+// cache the team page itself uses (getAllBatchesFull) — by the time this
+// runs it's almost always already warm from opening the team page first,
+// so this is typically a free, already-cached read rather than a fresh
+// 500+MB fetch. Every batch belonging to any roster player OR any of their
+// registered aliases counts (gfwlRosterAliasMap), and EVERY replay in it is
+// kept at this stage, regardless of event/date — tier filtering happens
+// later, purely client-side, in gfwlTPFilterRecords.
+async function gfwlTPLoadData() {
+  if (!_gfwlTP) return;
+  const rosterAliasMap = gfwlRosterAliasMap(_gfwlTP.roster);
+  try {
+    const bList = await getAllBatchesFull();
+    for (const b of bList) {
+      const pLower = (b.player||'').toLowerCase().trim();
+      const rEntry = rosterAliasMap[pLower];
+      if (!rEntry) continue;
+      const canon = (rEntry.player||'').toLowerCase().trim();
+      if (!canon) continue;
+      if (!_gfwlTP.recordsByPlayer[canon]) _gfwlTP.recordsByPlayer[canon] = [];
+      for (const r of (b.replays||[])) {
+        const rec = buildMatchRecord(r, rEntry.player, []);
+        if (rec) _gfwlTP.recordsByPlayer[canon].push(rec);
+      }
+    }
+  } catch(e) {
+    console.warn('[gfwlTPLoadData] failed:', e.message);
+  }
+  _gfwlTP.loaded = true;
+}
+
+// Returns { records: [...], byPlayer: { canonName: [...] } } — records
+// already filtered to the current scope + tier, with incomplete/manually-
+// omitted matches excluded (same convention Format Data uses).
+function gfwlTPFilterRecords() {
+  const st = _gfwlTP;
+  const players = st.scope === '__team__' ? Object.keys(st.recordsByPlayer) : [st.scope];
+  const byPlayer = {};
+  const records = [];
+  for (const p of players) {
+    const all = st.recordsByPlayer[p] || [];
+    const kept = all.filter(r => !r.incomplete && !r.omitted && gfwlTPRecordInTier(r, st.tier, st.seasonKey, st.prevSeasonKey));
+    byPlayer[p] = kept;
+    records.push(...kept);
+  }
+  return { records, byPlayer };
+}
+
+function gfwlTPRender() {
+  if (!_gfwlTP) return;
+  // Sync tab button highlighting
+  document.querySelectorAll('[data-tp-tab]').forEach(tb => {
+    const active = tb.dataset.tpTab === _gfwlTP.tab;
+    tb.style.color = active ? 'var(--text)' : 'var(--muted)';
+    tb.style.borderBottomColor = active ? 'var(--purple,#a78bfa)' : 'transparent';
+  });
+  const content = document.getElementById('gfwl-tp-content');
+  if (!content) return;
+  if (!_gfwlTP.loaded) { content.innerHTML = '<div style="color:var(--amber);font-size:12px;font-family:monospace">⟳ Loading…</div>'; return; }
+  const { records, byPlayer } = gfwlTPFilterRecords();
+  content.innerHTML = '';
+  if (_gfwlTP.tab === 'overview') gfwlTPRenderOverview(content, records, byPlayer);
+  else if (_gfwlTP.tab === 'decks') gfwlTPRenderDecks(content, records);
+  else if (_gfwlTP.tab === 'cards') gfwlTPRenderCards(content, records);
+}
+
+// ── Overview tab: combined record + a per-player breakdown table (always
+// shown regardless of scope, so "individual level" is visible even while
+// looking at the combined team) + decklists known for the current tier. ───
+function gfwlTPRenderOverview(container, records, byPlayer) {
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px';
+  const w = records.filter(r => r.matchWon).length;
+  const l = records.filter(r => r.matchLost).length;
+  const total = w+l;
+  const winPct = total ? Math.round(w/total*100) : null;
+  [
+    ['MATCHES', total],
+    ['RECORD', w+'W – '+l+'L'],
+    ['WIN%', winPct!=null ? winPct+'%' : '—'],
+    ['PLAYERS INCLUDED', Object.keys(byPlayer).filter(p => (byPlayer[p]||[]).length).length],
+  ].forEach(([label, val]) => {
+    const tile = document.createElement('div');
+    tile.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:center';
+    tile.innerHTML = '<div style="font-size:10px;color:var(--muted);letter-spacing:.1em;margin-bottom:6px">'+label+'</div><div style="font-size:22px;font-weight:bold;color:var(--text)">'+val+'</div>';
+    grid.appendChild(tile);
+  });
+  container.appendChild(grid);
+
+  // Per-player breakdown — always the full roster's rows (not just the
+  // selected scope), computed against the SAME tier filter as everything
+  // else on this page, so switching Forecast Target to "Combined" still
+  // shows exactly who's contributing what.
+  const perPlayerSec = gfwlMakeSection('PER-PLAYER BREAKDOWN');
+  container.appendChild(perPlayerSec);
+  const pTable = document.createElement('table');
+  pTable.style.cssText = 'width:100%;border-collapse:collapse;font-size:12px';
+  pTable.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border)">'+
+    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">PLAYER</th>'+
+    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">RECORD</th>'+
+    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">WIN%</th>'+
+    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">MAIN DECK</th>'+
+    '</tr></thead><tbody></tbody>';
+  const pBody = pTable.querySelector('tbody');
+  for (const p of _gfwlTP.roster) {
+    const canon = (p.player||'').toLowerCase().trim();
+    const recs = (_gfwlTP.recordsByPlayer[canon] || []).filter(r => !r.incomplete && !r.omitted && gfwlTPRecordInTier(r, _gfwlTP.tier, _gfwlTP.seasonKey, _gfwlTP.prevSeasonKey));
+    const pw = recs.filter(r=>r.matchWon).length, pl = recs.filter(r=>r.matchLost).length;
+    const pTotal = pw+pl;
+    const deckCounts = {};
+    recs.forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') deckCounts[r.myDeck] = (deckCounts[r.myDeck]||0)+1; });
+    const mainDeck = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1])[0]?.[0] || '—';
+    const tr = document.createElement('tr');
+    tr.style.cssText = 'border-bottom:1px solid var(--border)';
+    tr.innerHTML = '<td style="padding:6px 8px;color:var(--text)">'+_escapeHtml(p.player||'')+(p.status==='Dropped'?' <span style="color:var(--dim);font-size:10px">(dropped)</span>':'')+'</td>'+
+      '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+(pTotal?pw+'W – '+pl+'L':'—')+'</td>'+
+      '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+(pTotal?Math.round(pw/pTotal*100)+'%':'—')+'</td>'+
+      '<td style="padding:6px 8px;color:var(--text)">'+_escapeHtml(mainDeck)+'</td>';
+    pBody.appendChild(tr);
+  }
+  perPlayerSec.appendChild(pTable);
+
+  // Decklists known for whoever is in scope, filtered to the same tier via
+  // each decklist's own event code.
+  const deckSec = gfwlMakeSection('DECKLISTS');
+  container.appendChild(deckSec);
+  const scopePlayers = _gfwlTP.scope === '__team__' ? _gfwlTP.roster.map(p=>p.player) : [_gfwlTP.roster.find(p=>(p.player||'').toLowerCase()===_gfwlTP.scope)?.player].filter(Boolean);
+  let anyDecks = false;
+  scopePlayers.forEach(playerName => {
+    if (!playerName) return;
+    const decks = getEventDecks(playerName).filter(d => {
+      const code = (d.code||'').toUpperCase().trim();
+      return code && gfwlTPRecordInTier({ eventLabel: code }, _gfwlTP.tier, _gfwlTP.seasonKey, _gfwlTP.prevSeasonKey);
+    });
+    if (!decks.length) return;
+    anyDecks = true;
+    const row = document.createElement('div');
+    row.style.cssText = 'margin-bottom:6px;font-size:12px';
+    row.innerHTML = '<b style="color:var(--text)">'+_escapeHtml(playerName)+'</b>: ' +
+      decks.map(d => (d.deckUrl ? '<a href="'+d.deckUrl+'" target="_blank" rel="noopener" style="color:var(--blue)">'+_escapeHtml(d.code||'deck')+(d.deckTypeOverride?' ('+_escapeHtml(d.deckTypeOverride)+')':'')+'</a>' : _escapeHtml(d.code||'deck')+(d.deckTypeOverride?' ('+_escapeHtml(d.deckTypeOverride)+')':''))).join(', ');
+    deckSec.appendChild(row);
+  });
+  if (!anyDecks) deckSec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No decklists on record for this history preference.' }));
+}
+
+// ── Decks tab: usage pie + a compact per-deck win-rate table, scoped to
+// whatever's currently filtered in. Deliberately simpler than Format
+// Data's own matchup table (no cross-link mirror-pairing symmetry) — this
+// is a scouting summary, not the canonical format-wide stat. ──────────────
+function gfwlTPRenderDecks(container, records) {
+  const myDeckUsage = {}, oppDeckUsage = {};
+  const byMyDeck = {}; // deckName -> { w, l, vs: { oppDeck: {w,l} } }
+  records.forEach(r => {
+    const my = (r.myDeck && r.myDeck !== 'Unknown') ? r.myDeck : null;
+    const opp = (r.oppDeck && r.oppDeck !== 'Unknown') ? r.oppDeck : null;
+    if (my) myDeckUsage[my] = (myDeckUsage[my]||0)+1;
+    if (opp) oppDeckUsage[opp] = (oppDeckUsage[opp]||0)+1;
+    if (!my) return;
+    if (!byMyDeck[my]) byMyDeck[my] = { w:0, l:0, vs:{} };
+    if (r.matchWon) byMyDeck[my].w++; else if (r.matchLost) byMyDeck[my].l++;
+    if (opp) {
+      if (!byMyDeck[my].vs[opp]) byMyDeck[my].vs[opp] = { w:0, l:0 };
+      if (r.matchWon) byMyDeck[my].vs[opp].w++; else if (r.matchLost) byMyDeck[my].vs[opp].l++;
+    }
+  });
+
+  const pieSec = gfwlMakeSection('DECK USAGE');
+  container.appendChild(pieSec);
+  pieSec.innerHTML += '<canvas id="gfwl-tp-pie-deck" style="width:100%;max-height:220px"></canvas><div id="gfwl-tp-pie-deck-legend" style="margin-top:8px;display:flex;flex-direction:column;gap:3px"></div>';
+  const matchupSec = gfwlMakeSection('OPPONENT DECKS FACED');
+  container.appendChild(matchupSec);
+  matchupSec.innerHTML += '<canvas id="gfwl-tp-pie-matchup" style="width:100%;max-height:220px"></canvas><div id="gfwl-tp-pie-matchup-legend" style="margin-top:8px;display:flex;flex-direction:column;gap:3px"></div>';
+
+  const myEntries = Object.entries(myDeckUsage).sort((a,b)=>b[1]-a[1]).slice(0,8);
+  const oppEntries = Object.entries(oppDeckUsage).sort((a,b)=>b[1]-a[1]).slice(0,8);
+  if (myEntries.length) buildDonutChart('gfwl-tp-pie-deck','gfwl-tp-pie-deck-legend', myEntries, _gfwlTP.teamName+' — Deck Usage');
+  else pieSec.innerHTML += '<div style="color:var(--dim);font-size:11px;margin-top:8px">No classified decks for this selection.</div>';
+  if (oppEntries.length) buildDonutChart('gfwl-tp-pie-matchup','gfwl-tp-pie-matchup-legend', oppEntries, 'Opponent Decks Faced');
+  else matchupSec.innerHTML += '<div style="color:var(--dim);font-size:11px;margin-top:8px">No classified opponent decks for this selection.</div>';
+
+  const tableSec = gfwlMakeSection('WIN RATE BY DECK (TOP MATCHUPS)');
+  container.appendChild(tableSec);
+  const deckRows = Object.entries(byMyDeck).sort((a,b)=>(b[1].w+b[1].l)-(a[1].w+a[1].l));
+  if (!deckRows.length) {
+    tableSec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No classified matches for this selection.' }));
+  } else {
+    deckRows.forEach(([deckName, d]) => {
+      const total = d.w+d.l;
+      const row = document.createElement('div');
+      row.style.cssText = 'margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border)';
+      const topVs = Object.entries(d.vs).sort((a,b)=>(b[1].w+b[1].l)-(a[1].w+a[1].l)).slice(0,4)
+        .map(([oppName,o]) => _escapeHtml(oppName)+' ('+o.w+'-'+o.l+')').join(' · ');
+      row.innerHTML = '<div style="font-size:13px;font-weight:bold;color:var(--text)">'+_escapeHtml(deckName)+' — '+d.w+'W-'+d.l+'L ('+(total?Math.round(d.w/total*100):0)+'%)</div>'+
+        (topVs ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">vs '+topVs+'</div>' : '');
+      tableSec.appendChild(row);
+    });
+  }
+}
+
+// ── Cards tab: reuses eventsBuildCardStats (the same card-win-rate
+// computation the Events tab's own scoped Top Cards view uses), just fed
+// this page's own tier/scope-filtered records instead of one event's. ────
+function gfwlTPRenderCards(container, records) {
+  const sec = gfwlMakeSection('CARD CHOICE — WIN RATE');
+  container.appendChild(sec);
+  const stats = eventsBuildCardStats(records, 'full');
+  const rows = Object.values(stats).sort((a,b) => (b.w+b.l)-(a.w+a.l) || (b.w/(b.w+b.l||1))-(a.w/(a.w+a.l||1)));
+  if (!rows.length) {
+    sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No card data for this selection.' }));
+    return;
+  }
+  const table = document.createElement('table');
+  table.style.cssText = 'width:100%;border-collapse:collapse;font-size:12px';
+  table.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border)">'+
+    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">CARD</th>'+
+    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">GAMES</th>'+
+    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">W-L</th>'+
+    '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">WIN%</th>'+
+    '</tr></thead><tbody></tbody>';
+  const body = table.querySelector('tbody');
+  rows.slice(0, 60).forEach(c => {
+    const total = c.w+c.l;
+    const tr = document.createElement('tr');
+    tr.style.cssText = 'border-bottom:1px solid var(--border)';
+    tr.innerHTML = '<td style="padding:6px 8px;color:var(--text)">'+_escapeHtml(c.name)+'</td>'+
+      '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+total+'</td>'+
+      '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+c.w+'-'+c.l+'</td>'+
+      '<td style="padding:6px 8px;text-align:center;color:var(--text)">'+(total?Math.round(c.w/total*100):0)+'%</td>';
+    body.appendChild(tr);
+  });
+  sec.appendChild(table);
+  if (rows.length > 60) sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:10px;margin-top:8px', textContent:'Showing top 60 of '+rows.length+' cards seen.' }));
 }
 
 // ── Admin: add player to roster ───────────────────────────────────────────────
