@@ -679,7 +679,8 @@ select{cursor:pointer}
     <!-- Player / aliases (only for New Batch mode) -->
     <div id="batch-panel-player-row" style="padding:12px 16px;border-bottom:1px solid var(--border);flex-shrink:0">
       <input id="player-inp" type="text" placeholder="Player username (exact)" style="margin-bottom:6px"/>
-      <input id="aliases-inp" type="text" placeholder="Also known as (comma-separated)" style="font-size:11px" title="Other account names this player uses"/>
+      <input id="aliases-inp" type="text" placeholder="Also known as (comma-separated)" style="font-size:11px;margin-bottom:8px" title="Other account names this player uses"/>
+      <button type="button" onclick="createProfileOnly(this)" style="width:100%;background:none;border:1px dashed var(--border2);color:var(--muted);font-family:monospace;font-size:11px;padding:7px;border-radius:5px;cursor:pointer;text-align:left" title="For a player who hasn't played any replays yet — creates their profile now so they can be added to a GFWL roster, then paste replays into a batch for them later">👤 Create profile only (no replays yet)</button>
     </div>
     <!-- URL paste area -->
     <div style="padding:12px 16px;flex-shrink:0">
@@ -7211,14 +7212,27 @@ function gfwlTPRecordInTier(rec, tier, seasonKey, prevSeasonKey) {
   if (inSeason(seasonKey)) return true;
   if (tier === 's10') return false;
   if (inSeason(prevSeasonKey)) return true;
-  // s10s9_2026 (or whatever the current/previous season pair is): anything
-  // else dated in the current calendar year, by its event code's known
-  // date — GFWL season codes themselves are excluded from this check since
-  // isGFWLSeason() codes are handled by inSeason() above, not by date.
+  // s10s9_2026 (or whatever the current season's own mid-tier label is):
+  // ALSO include every OTHER GFWL season that maps to the same real-world
+  // calendar year as right now (see GFWL_SEASON_YEAR_MAP/gfwlSeasonToYear
+  // further down this file) — not just the single numerically-previous
+  // season. A season's number doesn't always match its own calendar year
+  // (S10 starts in December but counts as "2027 data" — see that map's own
+  // comment), so e.g. with S10 current, this also pulls in S8 even though
+  // only S9 is the numerically-previous season — both are "2026 data".
+  // Recomputes off the real clock + season map instead of a hardcoded
+  // season list, so it keeps working as new seasons launch.
+  const thisYear = String(new Date().getFullYear());
+  const lblGroupKey = eventGroupKey(lbl);
+  if (lblGroupKey && isGFWLSeason(lblGroupKey) && gfwlSeasonToYear(lblGroupKey) === thisYear) return true;
+  // Anything else (non-GFWL-coded) dated in the current calendar year, by
+  // its event code's known date — GFWL season codes themselves are
+  // excluded from this check since they're handled by the two checks
+  // above, not by date.
   const code = lbl.split(':')[0].trim();
   if (code && !isGFWLSeason(code)) {
     const d = getEventDate(code);
-    if (d && d.slice(0,4) === String(new Date().getFullYear())) return true;
+    if (d && d.slice(0,4) === thisYear) return true;
   }
   return false;
 }
@@ -7275,7 +7289,18 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
   const tierSel = document.createElement('select');
   tierSel.title = 'History Preference';
   tierSel.style.cssText = 'font-size:11px;padding:3px 6px;max-width:200px';
-  const midLabel = seasonKey + (prevSeasonKey ? ' + '+prevSeasonKey : '') + ' + ' + new Date().getFullYear() + ' Data';
+  // Lists every season this mid tier actually includes (see
+  // gfwlTPRecordInTier) — current season, the numerically-previous one,
+  // AND any other GFWL season mapped to this same calendar year (e.g. S8
+  // alongside S10/S9, since S8 is also "2026 data" — see
+  // GFWL_SEASON_YEAR_MAP) — rather than hardcoding just the current +
+  // previous pair, so the label never silently undersells what's included.
+  const _thisYearStr = String(new Date().getFullYear());
+  const _sameYearSeasonNums = Object.keys(GFWL_SEASON_YEAR_MAP)
+    .map(n => parseInt(n, 10))
+    .filter(n => GFWL_SEASON_YEAR_MAP[n].year === _thisYearStr && n !== seasonNum && 'S'+n !== prevSeasonKey)
+    .sort((a,b) => b-a);
+  const midLabel = [seasonKey, prevSeasonKey, ..._sameYearSeasonNums.map(n => 'S'+n)].filter(Boolean).join(' + ') + ' + ' + _thisYearStr + ' Data';
   tierSel.innerHTML =
     '<option value="s10">'+_escapeHtml(seasonKey)+' Only</option>' +
     '<option value="s10s9_2026">'+_escapeHtml(midLabel)+'</option>' +
@@ -9099,6 +9124,70 @@ function clearForm() {
   document.getElementById('extracted-ids-list').innerHTML = '';
   document.getElementById('extracted-ids-label').style.display = 'none';
   pb(0); qi('');
+}
+
+// "👤 Create profile only (no replays yet)" — New Batch panel. For the rare
+// case a player needs a profile (and a name to put on a GFWL roster) before
+// they've actually played anything — e.g. a newly-signed free agent. Creates
+// an ordinary batch record with zero replays (exactly what a normal New
+// Batch creates before any URLs are pasted/analyzed — see the "else" branch
+// in go() this mirrors), so the player immediately shows up in the Profiles
+// grid, the sidebar player search, GFWL roster add, Format Library/Uncle
+// Mike's "Duel Tools Player" search, etc. — same alias-aware duplicate check
+// as a real import, so typing a name/alias that already has a batch just
+// tells you instead of creating a second, disconnected profile.
+async function createProfileOnly(btn) {
+  const player = (document.getElementById('player-inp').value||'').trim();
+  if (!player) { alert('Enter a player username first.'); return; }
+  const aliasRaw = (document.getElementById('aliases-inp').value||'').trim();
+  const aliases = aliasRaw ? aliasRaw.split(',').map(a=>a.trim()).filter(Boolean) : [];
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
+  try {
+    const playerNorm = player.toLowerCase();
+    const typedAliasesNorm = aliases.map(a => a.toLowerCase());
+    const regEntry = Object.values(window._playerRegistry || {}).find(p => p && (
+      (p.name||'').trim().toLowerCase() === playerNorm ||
+      (p.aliases||[]).some(a => (a||'').trim().toLowerCase() === playerNorm)
+    ));
+    const regNamesNorm = regEntry ? [regEntry.name, ...(regEntry.aliases||[])].map(a => (a||'').trim().toLowerCase()).filter(Boolean) : [];
+    const wantedNames = [...new Set([playerNorm, ...typedAliasesNorm, ...regNamesNorm].filter(Boolean))];
+    const existingBatches = await getBatchesByPlayer(wantedNames);
+    if (existingBatches.length) {
+      const totalReplays = existingBatches.reduce((s,b)=>s+(b.replays||[]).length,0);
+      alert(player+' already has a profile ('+existingBatches[0].player+', '+totalReplays+' replay'+(totalReplays!==1?'s':'')+'). Use the player search or "➕ Add to Existing Batch" instead.');
+      return;
+    }
+    const r = await fetch(API+'/batches', {
+      method:'POST', headers: authHeaders(),
+      body: JSON.stringify({ name: player, player, aliases })
+    });
+    if (!r.ok) throw new Error('Server returned '+r.status);
+    const newBatch = await r.json();
+    if (window._allProfileBatches) _allProfileBatches.push({ id: newBatch.id, name: newBatch.name, player, aliases, replays: [], replayCount: 0 });
+    // Also register in the player registry (not just the batch's own
+    // .aliases) so they're findable by alias everywhere that reads
+    // window._playerRegistry (sidebar player search, Top Cards player
+    // filter, etc.) even before loadProfiles()/a page reload refetches it.
+    try {
+      const pr = await fetch(API+'/players', {
+        method:'POST', headers: authHeaders(),
+        body: JSON.stringify({ name: player, aliases })
+      });
+      if (pr.ok) {
+        const pEntry = await pr.json();
+        window._playerRegistry[playerNorm] = pEntry;
+      }
+    } catch(e) { console.warn('[createProfileOnly] player registry sync failed:', e.message); }
+    st('Profile created for '+player+' — paste replays for them anytime from New Batch.', 'var(--green)');
+    clearForm();
+    closeBatchPanel();
+    loadBatches();
+  } catch(e) {
+    alert('Could not create profile: '+e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '👤 Create profile only (no replays yet)'; }
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -17165,7 +17254,23 @@ async function _loadGlobalRecordsNow() {
   } catch(e) { console.warn('[GlobalRecords] /batches/all-full failed, falling back:', e.message); }
 
   // Fallback — older deployed server without the combined endpoint yet.
-  const records = [];
+  // Collect every batch's FULL data first, THEN build records from the
+  // whole set in ONE buildGlobalRecordsFromBatches() call — not one call
+  // per batch. reconcileCrossLinkedDeckLabels (called once at the end of
+  // that function) can only pair up a cross-linked match's two sides —
+  // the thing that sets r.mirrorPaired, which the Matchups tab's
+  // per-opponent-deck breakdown requires — when BOTH players' own copies
+  // of that replay are in the SAME records array it's scanning. One call
+  // per batch (the old code here) meant each batch was reconciled in
+  // total isolation from every other player's data, so mirrorPaired could
+  // never end up true for ANYONE on this fallback path — every opponent
+  // row except the mirror row (which doesn't need mirrorPaired — see its
+  // own plain oppDeck===deck filter above) would silently show "No data"
+  // even though the real matches were right there in _globalRecords. This
+  // is exactly what made the Matchups tab look like it only had mirror
+  // data whenever a slow/failed /batches/all-full pushed Format Data onto
+  // this fallback.
+  const fullBatches = [];
   try {
     const res  = await fetch(API+'/batches');
     const list = await res.json();
@@ -17173,11 +17278,11 @@ async function _loadGlobalRecordsNow() {
       if (!b.replayCount) return;
       try {
         const r    = await fetch(API+'/batches/'+b.id);
-        const full = await r.json();
-        records.push(...await buildGlobalRecordsFromBatches([full]));
+        fullBatches.push(await r.json());
       } catch(e) {}
     }));
   } catch(e) {}
+  const records = await buildGlobalRecordsFromBatches(fullBatches);
   _globalRecords = records;
   return records;
 }
@@ -26886,26 +26991,23 @@ async function propagateDecklistTypesToReplays(player, decklists) {
     }
 
     // ── Refresh every OTHER place in the app that sources deck-type data
-    // from these same replays/decklists, so the correction shows up
-    // everywhere right away instead of only on whichever page happened to
-    // be open when the edit was made. Format Data/Top Cards cache a
+    // from these same replays/decklists. Format Data/Top Cards cache a
     // system-wide _globalRecords snapshot for the rest of the session (the
-    // same staleness the "↻ Recompute" button exists to fix) and any open
-    // Team Profile caches its own per-player records — both get dropped
-    // and, if actually on screen right now, re-fetched + re-rendered live. ──
+    // same staleness the "↻ Recompute" button exists to fix) — that's an
+    // EXPENSIVE system-wide refetch+rebuild (refetches every replay in the
+    // whole system), so rather than forcing it right now while those tabs
+    // might already be sitting open, just mark it stale: drop the cache so
+    // the next time Format Data/Top Cards is actually opened or switched
+    // to, it transparently refetches fresh instead of serving the old
+    // classification for the rest of the session. A currently-open Team
+    // Profile is cheap by comparison (scoped to just that team's roster via
+    // getBatchesByPlayer, not system-wide), so that one still gets a live,
+    // immediate re-fetch + re-render below. ─────────────────────────────
     if (changed || patches.length) {
       if (typeof invalidateAllBatchesFullCache === 'function') invalidateAllBatchesFullCache();
       _globalRecords = [];
       _globalRecordsLoadPromise = null;
 
-      const fdOut = document.getElementById('fd-output');
-      if (fdOut && fdOut.offsetParent !== null && typeof loadFormatData === 'function') {
-        loadFormatData(true).catch(e2 => console.warn('[EDL] Format Data refresh failed:', e2.message));
-      }
-      const tcOut = document.getElementById('tc-output');
-      if (tcOut && tcOut.offsetParent !== null && typeof loadTopCards === 'function') {
-        loadTopCards(true).catch(e2 => console.warn('[EDL] Top Cards refresh failed:', e2.message));
-      }
       if (_gfwlTP && _gfwlTP.loaded) {
         _gfwlTP.recordsByPlayer = {};
         _gfwlTP.loaded = false;
