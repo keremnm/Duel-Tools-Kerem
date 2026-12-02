@@ -687,6 +687,8 @@ select{cursor:pointer}
       <div id="batch-event-label-row">
         <div style="font-size:11px;color:var(--muted);letter-spacing:.12em;margin-bottom:4px">EVENT LABEL <span style="color:var(--dim)">(optional)</span></div>
         <input id="batch-event-label-inp" type="text" placeholder="e.g. FLC40, PWCQ87, S8: WK 3" style="margin-bottom:10px;text-transform:uppercase;font-size:12px"/>
+        <div style="font-size:11px;color:var(--muted);letter-spacing:.12em;margin-bottom:4px">YEAR <span style="color:var(--dim)">(optional — only needed if the event above has no known date)</span></div>
+        <input id="batch-year-inp" type="number" placeholder="e.g. 2024" style="margin-bottom:10px;font-size:12px" title="Assigns this year to every replay added in this batch, so they still show up correctly in year-based filters even if the event itself has no known date"/>
       </div>
       <div style="font-size:11px;color:var(--muted);letter-spacing:.12em;margin-bottom:6px">PASTE REPLAY URLS</div>
       <textarea id="urls-inp" style="min-height:120px;font-size:12px;resize:vertical" placeholder="Paste replay URLs here — or paste from Excel/Sheets with event_id in column A, replay_link in column B"></textarea>
@@ -2791,6 +2793,26 @@ function getEventDate(code) {
 // Sort event group keys: Seasons first (S9→S1), then by FL date desc, then ACAD/LADDER last
 // Extract week number from a GFWL event label for ascending sort within a season
 // e.g. "S9: WK 1" -> 1, "S9: WK 12" -> 12, "S9" -> 0
+// Resolves a match record's effective year for filtering/display. A
+// manually-assigned yearOverride — set via the Deck Viewer's "Set Year"
+// control, or at New Batch/Add to Existing Batch time, on a replay whose
+// event has no resolvable date at all (untagged paste, or an eventId the
+// dates catalog doesn't know — see getEventDate/inferEventYear's own
+// comments for the normal code→date resolution) — always wins over the
+// derived event-code date, since that's exactly what it exists to fill
+// in for. GFWL seasons are excluded either way: they have their own
+// season dropdown (S9, S8, ...) rather than a calendar-year one, so a
+// yearOverride on a GFWL replay (if one were ever set) isn't consulted
+// here on purpose.
+function getRecordYear(rec) {
+  if (!rec) return null;
+  const code = (rec.eventLabel||'').split(':')[0].trim().toUpperCase();
+  if (isGFWLSeason(code)) return null;
+  if (rec.yearOverride) return String(rec.yearOverride).slice(0,4);
+  const d = getEventDate(code);
+  return d ? d.slice(0,4) : null;
+}
+
 // Build year options from a records array — excludes GFWL seasons (S#: WK#)
 // which have their own season dropdown.
 function buildYearOptions(records, currentVal) {
@@ -2799,10 +2821,8 @@ function buildYearOptions(records, currentVal) {
   // but still belong to an event the player participated in.
   const yrSet = new Set();
   for (const r of records) {
-    const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
-    if (isGFWLSeason(code)) continue;
-    const d = getEventDate(code);
-    if (d) yrSet.add(d.slice(0,4));
+    const y = getRecordYear(r);
+    if (y) yrSet.add(y);
   }
   const yrs = [...yrSet].sort((a,b) => b-a);
   return '<option value="">All Years</option>' +
@@ -8765,6 +8785,15 @@ async function go() {
   const player  = (document.getElementById('player-inp').value||'').trim();
   const rawText = (document.getElementById('urls-inp').value||'').trim();
   const _batchEventLabel = (document.getElementById('batch-event-label-inp')?.value||'').trim().toUpperCase();
+  // Applied to every replay saved from this paste — for an event with no
+  // resolvable date (untagged, or an eventId the dates catalog doesn't
+  // know), this is the only way it ends up placed under a calendar year
+  // anywhere that filters/groups by one. See getRecordYear's own comment
+  // for how year normally gets resolved, and the Deck Viewer's own
+  // "📅 Set Year" control for fixing this up later on a replay that
+  // didn't get one here.
+  const _batchYearRaw = (document.getElementById('batch-year-inp')?.value||'').trim();
+  const _batchYear = /^\d{4}$/.test(_batchYearRaw) ? _batchYearRaw+'-01-01' : null;
 
   if (!player && _batchPanelMode !== 'temp') { st('Enter a player username.', 'var(--red)'); return; }
   if (!rawText) { st('Paste replay URLs.', 'var(--red)'); return; }
@@ -9019,14 +9048,14 @@ async function go() {
     }
 
     const _timingInline = _tryComputeTimingInline(_plays, _activeBatch.player||'', _aliases, result.player1, result.player2, _parsedStore);
-    _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined });
+    _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_batchYear||undefined });
     // Save to server — server handles duplicate detection + cross-linking
     if (!_activeBatch.isTemp) try {
       const targetBatchId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
       const saveRes = await fetch(`${API}/batches/${targetBatchId}/replay`, {
         method:'POST', headers: authHeaders(),
         body: JSON.stringify({ replayId:result.id, plays:_rpsPlays, allPlays:[],
-          timedOut:result.timedOut, oppName:_oppName, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined })
+          timedOut:result.timedOut, oppName:_oppName, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_batchYear||undefined })
       });
       if (!saveRes.ok) {
         const errBody = await saveRes.json().catch(()=>({}));
@@ -12226,9 +12255,14 @@ async function retryOneReplay(r) {
 // whatever the user picked alone. Returns the filtered matches array.
 function applyDeckYearFilter(matches, yearSel, batchKey) {
   let curYear = yearSel.value;
-  // Collect years from event dates cache AND from match event labels
+  // Collect years from event dates cache AND from match event labels —
+  // a manually-assigned yearOverride (Deck Viewer's own "Set Year"
+  // control, or set at New Batch/Add to Existing Batch time — see
+  // getRecordYear's comment) takes priority, since it exists specifically
+  // for matches whose event has no resolvable date any other way.
   const yearsSet = new Set();
   matches.forEach(m => {
+    if (m.yearOverride) { yearsSet.add(String(m.yearOverride).slice(0,4)); return; }
     const code = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
     const d = getEventDate(code);
     if (d) yearsSet.add(d.slice(0,4));
@@ -12262,6 +12296,7 @@ function applyDeckYearFilter(matches, yearSel, batchKey) {
     return matches.filter(m => {
       const grpCode = eventGroupKey(m.eventLabel||'');
       if (grpCode && isGFWLSeason(grpCode)) return isRecentYearSeasonKey(grpCode);
+      if (m.yearOverride) return isRecentYearSeasonKey(String(m.yearOverride).slice(0,4));
       const code = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
       const d = getEventDate(code);
       if (d) return isRecentYearSeasonKey(d.slice(0,4));
@@ -12270,6 +12305,7 @@ function applyDeckYearFilter(matches, yearSel, batchKey) {
     });
   } else if (filterYear) {
     return matches.filter(m => {
+      if (m.yearOverride) return String(m.yearOverride).startsWith(filterYear);
       const code = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
       const d = getEventDate(code);
       if (d) return d.startsWith(filterYear);
@@ -12390,6 +12426,7 @@ function buildDeck() {
       m.round            = r.round            || '';
       m.myDeckOverride   = r.myDeckOverride   || null;
       m.oppDeckOverride  = r.oppDeckOverride  || null;
+      m.yearOverride     = r.yearOverride      || null;
       // Which continuation replay(s) have been stitched into this match
       // (see mergeReplayIntoMatch) — games/allMine/allOpp/score are already
       // the combined result (that's folded into r.parsed at merge time), so
@@ -15063,6 +15100,40 @@ async function renderMatchDisplay(m) {
     evtInput.onkeydown=e=>{if(e.key==='Enter')evtSave.onclick();};
     evtBar.appendChild(evtInput); evtBar.appendChild(evtSave);
   }
+  // Year indicator / fix-it control — for a replay whose event has no
+  // resolvable date at all (blank eventLabel, or an eventId the dates
+  // catalog doesn't know — see getRecordYear's own comment), there's
+  // otherwise no way to place it under a calendar year anywhere in the
+  // app (Format Data's year filter, this Deck Viewer's own year filter,
+  // GFWL's "2026 Data" tier, ...) even though whoever's entering it
+  // usually knows roughly when it was actually played. GFWL replays are
+  // excluded — they're placed by season (S9, S8, ...) via their own
+  // eventLabel, not calendar year, so a year control here would be
+  // meaningless for them.
+  const _evtGroupCode = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
+  if (!isGFWLSeason(_evtGroupCode)) {
+    if (m.yearOverride) {
+      const yrBadge = document.createElement('span');
+      yrBadge.style.cssText = 'font-size:10px;color:var(--amber);font-family:monospace;border:1px solid var(--amber);border-radius:3px;padding:1px 6px;margin-left:6px';
+      yrBadge.textContent = '📅 '+String(m.yearOverride).slice(0,4)+' (manual)';
+      evtBar.appendChild(yrBadge);
+      if (isMinerRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
+        const yrEdit = document.createElement('button');
+        yrEdit.textContent = '✎';
+        yrEdit.title = 'Change the manually-assigned year';
+        yrEdit.style.cssText = 'background:none;border:1px solid var(--border2);color:var(--muted);font-family:monospace;font-size:9px;padding:1px 6px;border-radius:3px;cursor:pointer;margin-left:4px';
+        yrEdit.onclick = () => showSetYearModal(m);
+        evtBar.appendChild(yrEdit);
+      }
+    } else if (!getRecordYear(m) && isMinerRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
+      const yrBtn = document.createElement('button');
+      yrBtn.textContent = '📅 Set Year';
+      yrBtn.title = "This event has no known date — assign a year so it shows up correctly in year-based filters";
+      yrBtn.style.cssText = 'background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:9px;padding:1px 6px;border-radius:3px;cursor:pointer;margin-left:6px';
+      yrBtn.onclick = () => showSetYearModal(m);
+      evtBar.appendChild(yrBtn);
+    }
+  }
   mh.appendChild(evtBar);
   ddisplay.appendChild(mh);
 
@@ -15869,6 +15940,139 @@ async function applyResultOverride(m, payload) {
 
   // Rebuild from source-of-truth data so the header, sidebar score, and group
   // tallies all pick up the change, then re-select the same match.
+  buildDeck();
+  renderMatchSidebar((document.getElementById('dsearch')||{value:''}).value||'');
+  const newIdx = _matches.findIndex(x => x.replayId === m.replayId);
+  if (newIdx >= 0) selectMatch(newIdx);
+}
+
+// ── Manually assign a year to a replay whose event has no resolvable
+// date (see getRecordYear's own comment) ────────────────────────────────
+function showSetYearModal(m) {
+  const existing = document.getElementById('set-year-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'set-year-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:320px;width:100%;display:flex;flex-direction:column;gap:12px';
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:8px';
+  hdr.innerHTML = '<span style="font-family:monospace;font-weight:bold;font-size:13px;color:var(--amber)">Set Year</span>';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '✕';
+  closeBtn.style.cssText = 'margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer';
+  closeBtn.onclick = () => overlay.remove();
+  hdr.appendChild(closeBtn);
+  box.appendChild(hdr);
+
+  const desc = document.createElement('div');
+  desc.style.cssText = 'font-size:11px;color:var(--muted);font-family:monospace';
+  desc.textContent = "This replay's event has no known date, so it can't be placed under a calendar year automatically. Enter the year it was actually played — used by Format Data's year filter, this Deck Viewer's own year filter, and anywhere else that groups matches by year.";
+  box.appendChild(desc);
+
+  const yearInput = document.createElement('input');
+  yearInput.type = 'number';
+  yearInput.placeholder = 'e.g. 2024';
+  yearInput.value = m.yearOverride ? String(m.yearOverride).slice(0,4) : '';
+  yearInput.style.cssText = 'width:100%;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:14px;padding:8px;border-radius:6px;outline:none;box-sizing:border-box';
+  box.appendChild(yearInput);
+
+  const errEl = document.createElement('div');
+  errEl.style.cssText = 'font-size:11px;color:var(--red);min-height:14px;font-family:monospace';
+  box.appendChild(errEl);
+
+  const btnRow = document.createElement('div');
+  btnRow.style.cssText = 'display:flex;gap:8px';
+  const saveBtn = document.createElement('button');
+  saveBtn.textContent = 'Save';
+  saveBtn.style.cssText = 'flex:1;background:var(--amber);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:13px;padding:10px;border-radius:6px;cursor:pointer';
+  btnRow.appendChild(saveBtn);
+  if (m.yearOverride) {
+    const clearBtn = document.createElement('button');
+    clearBtn.textContent = 'Clear';
+    clearBtn.style.cssText = 'background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:13px;padding:10px 14px;border-radius:6px;cursor:pointer';
+    clearBtn.onclick = async () => { saveBtn.disabled = true; clearBtn.disabled = true; await applyYearOverride(m, null); overlay.remove(); };
+    btnRow.appendChild(clearBtn);
+  }
+  const cancelBtn = document.createElement('button');
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:13px;padding:10px 14px;border-radius:6px;cursor:pointer';
+  cancelBtn.onclick = () => overlay.remove();
+  btnRow.appendChild(cancelBtn);
+  box.appendChild(btnRow);
+
+  saveBtn.onclick = async () => {
+    const y = parseInt(yearInput.value, 10);
+    errEl.textContent = '';
+    if (isNaN(y) || y < 1996 || y > 2100) { errEl.textContent = 'Enter a valid 4-digit year.'; return; }
+    saveBtn.disabled = true; saveBtn.textContent = 'Saving...';
+    await applyYearOverride(m, String(y)+'-01-01');
+    overlay.remove();
+  };
+
+  overlay.appendChild(box);
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+  document.body.appendChild(overlay);
+  setTimeout(() => yearInput.focus(), 50);
+}
+
+// Saves a yearOverride for one replay — same durable write-through-the-
+// global-override-registry mechanism as applyResultOverride above (see
+// its own extensive comment), simplified: a replay's year is the same
+// for both sides of a match, so unlike W/L or score there's no
+// perspective flip to apply to the opponent's cross-linked twin or to any
+// cached GFWL Archive copy — the identical value is just copied as-is
+// everywhere this replayId is found.
+async function applyYearOverride(m, yearOverrideValue) {
+  const batchesToTry = new Set();
+  if (_activeBatch && _activeBatch.id && !_activeBatch.isTemp) batchesToTry.add(_activeBatch.id);
+  const samePlayerBatches = [...(_allProfileBatches||[]), ...(_activeProfile?.batches||[])]
+    .filter(b => b && b.id && !b.isTemp && isSamePlayerClient(b.player, m.player));
+  samePlayerBatches.forEach(b => batchesToTry.add(b.id));
+
+  const body = JSON.stringify({ yearOverride: yearOverrideValue });
+  let savedToServer = false;
+  const hardFailures = [];
+  for (const bid of batchesToTry) {
+    const bMem = [_activeBatch, ...(_allProfileBatches||[]), ...(_activeProfile?.batches||[])].find(b=>b&&b.id===bid);
+    const rep = bMem && bMem.replays && bMem.replays.find(r => r.replayId === m.replayId);
+    if (rep) {
+      rep.yearOverride = yearOverrideValue;
+      if (rep.parsed) rep.parsed.yearOverride = yearOverrideValue;
+    }
+    try {
+      const res = await fetch(API+'/batches/'+bid+'/replay/'+encodeURIComponent(m.replayId)+'/override', {
+        method:'PATCH', headers: authHeaders(), body
+      });
+      const d = await res.json().catch(()=>null);
+      if (res.ok && d && d.ok && d.found) savedToServer = true;
+      else if (d && d.error) { hardFailures.push(d.error); console.error('[YearOverride] Save FAILED for', bid, ':', d.error); }
+    } catch(e) {}
+  }
+
+  if (window._gfwlBatchCache) {
+    for (const cached of Object.values(window._gfwlBatchCache)) {
+      if (!cached || !cached.id || !cached.replays) continue;
+      const rep = cached.replays.find(r => r.replayId === m.replayId);
+      if (!rep) continue;
+      rep.yearOverride = yearOverrideValue;
+      if (rep.parsed) rep.parsed.yearOverride = yearOverrideValue;
+    }
+  }
+
+  if (hardFailures.length) {
+    st('NOT SAVED: ' + hardFailures[0], 'var(--red)');
+    console.error('[YearOverride] Did NOT durably save:', hardFailures);
+  } else if (!savedToServer) {
+    st('Could not find this replay in any saved batch — year not saved.', 'var(--red)');
+  } else {
+    st(yearOverrideValue ? 'Year saved' : 'Year cleared', 'var(--green)');
+  }
+
   buildDeck();
   renderMatchSidebar((document.getElementById('dsearch')||{value:''}).value||'');
   const newIdx = _matches.findIndex(x => x.replayId === m.replayId);
@@ -16993,6 +17197,7 @@ function buildMatchRecord(replayResult, player, aliases, batch) {
       replayId, player,
       oppName: p.oppName || replayResult.oppName || '',
       eventLabel: replayResult.eventLabel || '',
+      yearOverride: replayResult.yearOverride || null,
       myDeck: p.myDeck || 'Unknown',
       oppDeck: p.oppDeck || 'Unknown',
       myDeckConf: 'Manual', oppDeckConf: 'Manual',
@@ -17105,6 +17310,7 @@ function buildMatchRecord(replayResult, player, aliases, batch) {
       replayId, player,
       oppName:  p.oppName || replayResult.oppName || '',
       eventLabel: replayResult.eventLabel || '',
+      yearOverride: replayResult.yearOverride || null,
       myDeckOverride:  replayResult.myDeckOverride  || null,
       oppDeckOverride: replayResult.oppDeckOverride || null,
       myDeck:    myDeckFinal,
@@ -17177,6 +17383,7 @@ function buildMatchRecord(replayResult, player, aliases, batch) {
       replayId: replayResult.replayId,
       player, oppName: 'Unknown',
       eventLabel: replayResult.eventLabel||'',
+      yearOverride: replayResult.yearOverride || null,
       myDeck:'Unknown', oppDeck:'Unknown',
       myDeckConf:'Low', oppDeckConf:'Low',
       matchWon:false, matchLost:false, result:'n',
@@ -17298,6 +17505,7 @@ function buildMatchRecord(replayResult, player, aliases, batch) {
     player,
     oppName:   parsed.oppName,
     eventLabel: replayResult.eventLabel || '',
+    yearOverride: replayResult.yearOverride || null,
     myDeckOverride:  replayResult.myDeckOverride  || null,
     oppDeckOverride: replayResult.oppDeckOverride || null,
     myDeck:    myDeckFinal,
@@ -21721,6 +21929,10 @@ async function addToBatch() {
   if (!_activeBatch.replays) _activeBatch.replays = [];
 
   const _batchEventLabel = (document.getElementById('batch-event-label-inp')?.value||'').trim().toUpperCase();
+  // Same yearOverride field as go()'s New Batch flow — see its own
+  // comment — applied to every replay added in this run.
+  const _batchYearRawA = (document.getElementById('batch-year-inp')?.value||'').trim();
+  const _batchYearA = /^\d{4}$/.test(_batchYearRawA) ? _batchYearRawA+'-01-01' : null;
 
   // Every replay that fails its server save gets tracked here. The local
   // in-memory push (right below) always happens regardless of whether the
@@ -21748,7 +21960,7 @@ async function addToBatch() {
     const _replayEventLabelA = (_idEventMapA && _idEventMapA[result.id]) || _batchEventLabel || '';
     const _replayRoundA = (_idRoundMapA && _idRoundMapA[result.id]) || '';
     const _timingAdd = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _psA);
-    const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA, cardTiming:_timingAdd||undefined };
+    const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA, cardTiming:_timingAdd||undefined, yearOverride:_batchYearA||undefined };
     _activeBatch.replays.push(replayEntry);
     try {
       const _saveId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
@@ -21757,7 +21969,7 @@ async function addToBatch() {
         body: JSON.stringify({ replayId:result.id, plays:_rpsA, allPlays:[],
           timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null,
           oppName:_oppName, noCrossLink:true, eventLabel:_replayEventLabelA, round:_replayRoundA,
-          parsed:_psA, cardTiming:_timingAdd||undefined })
+          parsed:_psA, cardTiming:_timingAdd||undefined, yearOverride:_batchYearA||undefined })
       });
       if (!_saveRes.ok) {
         const _errBody = await _saveRes.json().catch(()=>({}));

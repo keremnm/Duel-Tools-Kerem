@@ -1541,7 +1541,7 @@ async function addReplayToBatchData(b, data, req) {
     // Store parsed result if provided; strip allPlays either way
     const strippedPlays = (minPlays||[]).map(stripPlay);
     const parsedData = data.parsed || null;
-    b.replays.push({ replayId:data.replayId, plays:data.plays||[], allPlays:parsedData?[]:strippedPlays, parsed:parsedData, timedOut:!!data.timedOut, eventLabel:data.eventLabel||'', round:data.round||'', oppName:data.oppName||'', player1:data.player1||null, player2:data.player2||null, savedAt:Date.now(), cardTiming:data.cardTiming||undefined });
+    b.replays.push({ replayId:data.replayId, plays:data.plays||[], allPlays:parsedData?[]:strippedPlays, parsed:parsedData, timedOut:!!data.timedOut, eventLabel:data.eventLabel||'', round:data.round||'', oppName:data.oppName||'', player1:data.player1||null, player2:data.player2||null, savedAt:Date.now(), cardTiming:data.cardTiming||undefined, yearOverride:data.yearOverride||undefined });
     b.status = 'ready';
     markBatchDirty(b.id);
     logChange(req, 'add_replay', { batchId: b.id, batchPlayer: b.player, replayId: data.replayId, eventLabel: data.eventLabel || '', oppName: data.oppName || '' });
@@ -1578,6 +1578,7 @@ async function addReplayToBatchData(b, data, req) {
       resultOverride: preservedResultOverride, scoreOverride: preservedScoreOverride,
       myDeckOverride: preservedMyDeckOverride, oppDeckOverride: preservedOppDeckOverride,
       overrideNote: preservedOverrideNote, crossLinked: dup.crossLinked||false,
+      yearOverride: dup.yearOverride||data.yearOverride||undefined,
       // A Round manually set while this replay was still timedOut (rare,
       // but possible — nothing stops an admin from fixing Round before the
       // real data loads) must survive this wholesale rebuild the same way
@@ -2006,6 +2007,18 @@ function applyOverrideToReplay(r, data, flip) {
     r.omittedNote = data.omittedNote || '';
     if (r.parsed) r.parsed.omittedNote = data.omittedNote || '';
   }
+  // Manually-assigned year — for a replay whose event code/label has no
+  // resolvable date (untagged, or an eventId the dates catalog doesn't
+  // know), so it can still be placed correctly by year everywhere that
+  // filters/sorts on one (Format Data's year filter, GFWL's "2026 Data"
+  // tier, etc. — see getEventDate/inferEventYear's own comments for how
+  // year is normally resolved FROM an event code). Not perspective-
+  // relative like W/L — a replay's year is the same for both sides — so,
+  // like `omitted`, this is never flipped for the opponent's twin.
+  if (data.yearOverride !== undefined) {
+    r.yearOverride = data.yearOverride || null;
+    if (r.parsed) r.parsed.yearOverride = data.yearOverride || null;
+  }
 }
 
 // Alias-aware lookup into a global override record's deckOverrides map
@@ -2074,6 +2087,10 @@ function applyGlobalOverrideToReplay(r, batchPlayer) {
     if (myDeck) { r.myDeckOverride = myDeck; if (r.parsed) r.parsed.myDeck = myDeck; }
     if (oppDeck) { r.oppDeckOverride = oppDeck; if (r.parsed) r.parsed.oppDeck = oppDeck; }
   }
+  if (g.yearOverride) {
+    r.yearOverride = g.yearOverride;
+    if (r.parsed) r.parsed.yearOverride = g.yearOverride;
+  }
 }
 
 // Build/merge the absolute global override record for a replay from a
@@ -2089,7 +2106,7 @@ function applyGlobalOverrideToReplay(r, batchPlayer) {
 // than leaving an empty husk that a future read mistakes for "something is
 // recorded here."
 function mergeGlobalOverride(replayId, data, batchPlayer, oppName) {
-  const existing = db.overrides[replayId] || { replayId, winner: null, winnerScore: null, loserScore: null, note: '', deckOverrides: {} };
+  const existing = db.overrides[replayId] || { replayId, winner: null, winnerScore: null, loserScore: null, note: '', deckOverrides: {}, yearOverride: null };
   const g = { ...existing, deckOverrides: { ...(existing.deckOverrides||{}) } };
 
   if (data.resultOverride !== undefined) {
@@ -2132,8 +2149,11 @@ function mergeGlobalOverride(replayId, data, batchPlayer, oppName) {
   if (data.omittedNote !== undefined) {
     g.omittedNote = data.omittedNote || '';
   }
+  if (data.yearOverride !== undefined) {
+    g.yearOverride = data.yearOverride || null;
+  }
 
-  const isEmpty = !g.winner && !g.note && !g.omitted && Object.keys(g.deckOverrides).length === 0;
+  const isEmpty = !g.winner && !g.note && !g.omitted && !g.yearOverride && Object.keys(g.deckOverrides).length === 0;
   if (isEmpty) return null;
   g.replayId = replayId;
   g.updatedAt = Date.now();
@@ -4230,6 +4250,7 @@ const server = http.createServer(async (req, res) => {
           note: data.overrideNote || undefined,
           omitted: data.omitted!==undefined ? data.omitted : undefined,
           omittedNote: data.omittedNote || undefined,
+          yearOverride: data.yearOverride!==undefined ? data.yearOverride : undefined,
         });
         const globalSave = await saveDB('overrides');
         if (globalSave && globalSave.ok === false) {
