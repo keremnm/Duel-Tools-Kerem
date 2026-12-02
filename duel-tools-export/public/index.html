@@ -3735,7 +3735,7 @@ async function exportPlayerXLSX(player) {
     byEvent[lbl].push(r);
   });
 
-  const sortedEvents = sortEventKeys(Object.keys(byEvent));
+  const sortedEvents = sortEventKeysWithGroups(Object.keys(byEvent), byEvent);
   const gfwlEvents = sortedEvents.filter(k => /^S\d+:/i.test(k));
   const tourEvents = sortedEvents.filter(k => !/^S\d+/i.test(k) && k!=='UNTAGGED');
   const sortedEdl = [...evDecks].sort((a,b)=>{
@@ -7877,7 +7877,7 @@ function gfwlTPRender() {
   const { records, byPlayer } = gfwlTPFilterRecords();
   content.innerHTML = '';
   if (_gfwlTP.tab === 'overview') gfwlTPRenderOverview(content, records, byPlayer);
-  else if (_gfwlTP.tab === 'decks') gfwlTPRenderDecks(content, records);
+  else if (_gfwlTP.tab === 'decks') gfwlTPRenderDecks(content, records, byPlayer);
   else if (_gfwlTP.tab === 'matchups') gfwlTPRenderMatchups(content, records);
   else if (_gfwlTP.tab === 'cards') gfwlTPRenderCards(content, records);
   else if (_gfwlTP.tab === 'lineup') gfwlTPRenderLineup(content);
@@ -7954,6 +7954,7 @@ function gfwlTPRenderOverview(container, records, byPlayer) {
     '<th style="text-align:center;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">WIN%</th>'+
     '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">MAIN DECK</th>'+
     '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">2ND DECK</th>'+
+    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">RECENT TREND</th>'+
     '</tr></thead><tbody></tbody>';
   const pBody = pTable.querySelector('tbody');
   for (const p of _gfwlTP.roster) {
@@ -7967,35 +7968,67 @@ function gfwlTPRenderOverview(container, records, byPlayer) {
     const classifiedTotal = sortedDecks.reduce((s,[,c])=>s+c,0);
     const mainDeck = sortedDecks[0]?.[0] || '—';
     const secondDeck = (sortedDecks[1] && classifiedTotal>0 && (sortedDecks[1][1]/classifiedTotal) >= 0.05) ? sortedDecks[1][0] : '—';
+
+    // "Recent Trend" (roadmap item 6) — the deck type played most often in
+    // this player's last 30 matches (within this same tier/history-
+    // preference scope as the rest of this row — mainDeck/secondDeck
+    // above are scoped the same way, so this stays consistent with them
+    // rather than silently reaching outside the filter the user picked).
+    // Sorted via compareRecordsRecentFirst (item 3's shared recency
+    // ranking) rather than assuming `recs` is already in any particular
+    // order.
+    const recentSorted = [...recs].sort(compareRecordsRecentFirst);
+    const last30 = recentSorted.slice(0, 30);
+    const last30DeckCounts = {};
+    last30.forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') last30DeckCounts[r.myDeck] = (last30DeckCounts[r.myDeck]||0)+1; });
+    const last30Sorted = Object.entries(last30DeckCounts).sort((a,b)=>b[1]-a[1]);
+    const recentTrendDeck = last30Sorted[0]?.[0] || null;
+
     const tr = document.createElement('tr');
     tr.style.cssText = 'border-bottom:1px solid var(--border)';
     tr.innerHTML = '<td style="padding:6px 8px;color:var(--text)">'+_escapeHtml(p.player||'')+(p.status==='Dropped'?' <span style="color:var(--dim);font-size:10px">(dropped)</span>':'')+'</td>'+
       '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+(pTotal?pw+'W – '+pl+'L':'—')+'</td>'+
       '<td style="padding:6px 8px;text-align:center;color:var(--muted)">'+(pTotal?Math.round(pw/pTotal*100)+'%':'—')+'</td>'+
       '<td style="padding:6px 8px;color:var(--text)">'+_escapeHtml(mainDeck)+'</td>'+
-      '<td style="padding:6px 8px;color:var(--muted)">'+_escapeHtml(secondDeck)+'</td>';
+      '<td style="padding:6px 8px;color:var(--muted)">'+_escapeHtml(secondDeck)+'</td>'+
+      '<td style="padding:6px 8px"></td>';
+    const trendTd = tr.lastElementChild;
+    if (recentTrendDeck && last30.length) {
+      const trendBtn = document.createElement('button');
+      trendBtn.textContent = recentTrendDeck;
+      trendBtn.title = 'See '+(p.player||'')+"'s deck breakdown over their last "+last30.length+' match'+(last30.length===1?'':'es');
+      trendBtn.style.cssText = 'background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 9px;border-radius:4px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis';
+      trendBtn.onclick = () => gfwlTPShowRecentTrend(p.player||'', last30);
+      trendTd.appendChild(trendBtn);
+    } else {
+      trendTd.innerHTML = '<span style="color:var(--dim)">—</span>';
+    }
     pBody.appendChild(tr);
   }
   perPlayerSec.appendChild(pTable);
 }
 
-// ── Decks tab: decklists only — player, event, deck type, and a View
-// button that opens the SAME card-grid popup used everywhere else in this
-// app (showDeckViewPopup), not just a bare link out. ───────────────────────
-function gfwlTPRenderDecks(container, records) {
+// ── Decks tab (roadmap item 4 — redesigned Dec 2026) ────────────────────────
+// Was an auto-fill grid of uneven-height cards (one per player with ANY
+// decklists — players with none didn't even get a card), which read as
+// messy with more than a couple of decklists per player: cards of wildly
+// different heights sitting side by side with no shared alignment. Replaced
+// with a single table — the same "plain rows, aligned columns" convention
+// already used by this tab's Overview (Per-Player Breakdown) and Matchups
+// tables, so the Decks tab now reads consistently with the rest of this
+// page instead of being the one card-grid exception. Every player with
+// EITHER a decklist on file OR match history gets a row (not just players
+// with decklists), decklists render as compact clickable pills instead of
+// one full-width row each, and Deck Scrapes (item 5) lives in its own
+// column next to the player's name.
+function gfwlTPRenderDecks(container, records, byPlayer) {
   const lbl = document.createElement('div');
   lbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.12em;margin-bottom:10px;font-weight:bold';
   lbl.textContent = 'DECKLISTS';
   container.appendChild(lbl);
-  // Responsive grid instead of one stacked full-width column — with 5+
-  // players each holding a handful of decklists, stacking everything
-  // vertically was just forcing a long scroll; side-by-side cards fit far
-  // more of the roster on screen at once.
-  const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;align-items:start';
-  container.appendChild(grid);
   const scopePlayers = _gfwlTP.scope === '__team__' ? _gfwlTP.roster.map(p=>p.player) : [_gfwlTP.roster.find(p=>(p.player||'').toLowerCase()===_gfwlTP.scope)?.player].filter(Boolean);
-  let anyDecks = false;
+
+  const rowsData = [];
   scopePlayers.forEach(playerName => {
     if (!playerName) return;
     // Decklists known for this player, filtered to the same history tier
@@ -8004,30 +8037,249 @@ function gfwlTPRenderDecks(container, records) {
       const code = (d.code||'').toUpperCase().trim();
       return code && gfwlTPRecordInTier({ eventLabel: code }, _gfwlTP.tier, _gfwlTP.seasonKey, _gfwlTP.prevSeasonKey);
     });
-    if (!decks.length) return;
-    anyDecks = true;
-    const block = document.createElement('div');
-    block.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px';
-    const nameEl = document.createElement('div');
-    nameEl.style.cssText = 'font-size:13px;font-weight:bold;color:var(--text);margin-bottom:6px';
-    nameEl.textContent = playerName;
-    block.appendChild(nameEl);
-    decks.forEach(d => {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:10px;font-size:12px;padding:4px 0;border-top:1px solid var(--border2)';
-      const label = document.createElement('div');
-      label.style.cssText = 'flex:1;color:var(--muted);min-width:0';
-      label.innerHTML = '<span style="color:var(--text)">'+_escapeHtml(d.code||'deck')+'</span> — '+_escapeHtml(d.deckTypeOverride||'Unknown');
-      const viewBtn = document.createElement('button');
-      viewBtn.textContent = '🔍 View';
-      viewBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer;flex-shrink:0';
-      viewBtn.onclick = () => showDeckViewPopup(d);
-      row.appendChild(label); row.appendChild(viewBtn);
-      block.appendChild(row);
-    });
-    grid.appendChild(block);
+    const playerMatches = (byPlayer && byPlayer[(playerName||'').toLowerCase().trim()]) || [];
+    if (!decks.length && !playerMatches.length) return; // nothing at all to show for this player
+    rowsData.push({ playerName, decks, playerMatches });
   });
-  if (!anyDecks) grid.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No decklists on record for this history preference.' }));
+
+  if (!rowsData.length) {
+    container.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No decklists or match history on record for this history preference.' }));
+    return;
+  }
+
+  const table = document.createElement('table');
+  table.style.cssText = 'width:100%;border-collapse:collapse;font-size:12px';
+  table.innerHTML = '<thead><tr style="border-bottom:1px solid var(--border)">'+
+    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">PLAYER</th>'+
+    '<th style="text-align:left;padding:6px 8px;color:var(--muted);font-weight:normal;font-size:10px;letter-spacing:.1em">DECKLISTS</th>'+
+    '<th></th>'+
+    '</tr></thead><tbody></tbody>';
+  const body = table.querySelector('tbody');
+
+  rowsData.forEach(({ playerName, decks, playerMatches }) => {
+    const tr = document.createElement('tr');
+    tr.style.cssText = 'border-bottom:1px solid var(--border)';
+
+    const nameTd = document.createElement('td');
+    nameTd.style.cssText = 'padding:8px;color:var(--text);font-weight:bold;white-space:nowrap;vertical-align:top';
+    nameTd.textContent = playerName;
+    tr.appendChild(nameTd);
+
+    const decksTd = document.createElement('td');
+    decksTd.style.cssText = 'padding:8px;vertical-align:top';
+    if (decks.length) {
+      const pillWrap = document.createElement('div');
+      pillWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+      decks.forEach(d => {
+        const pill = document.createElement('button');
+        pill.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:3px 9px;border-radius:12px;cursor:pointer;white-space:nowrap';
+        pill.innerHTML = '<span style="color:var(--text)">'+_escapeHtml(d.code||'deck')+'</span> — '+_escapeHtml(d.deckTypeOverride||'Unknown');
+        pill.title = 'View decklist';
+        pill.onmouseover = () => pill.style.borderColor = 'var(--amber)';
+        pill.onmouseout  = () => pill.style.borderColor = 'var(--border)';
+        pill.onclick = () => showDeckViewPopup(d);
+        pillWrap.appendChild(pill);
+      });
+      decksTd.appendChild(pillWrap);
+    } else {
+      decksTd.innerHTML = '<span style="color:var(--dim);font-size:11px">No decklists on record for this history preference.</span>';
+    }
+    tr.appendChild(decksTd);
+
+    const actionTd = document.createElement('td');
+    actionTd.style.cssText = 'padding:8px;text-align:right;vertical-align:top;white-space:nowrap';
+    // "Deck Scrapes" (roadmap item 5) — browse this player's own match
+    // history, most recent first (compareRecordsRecentFirst — same
+    // recency ranking as the Deck Viewer sidebar). Built as its own
+    // lightweight popup rather than reusing the real Deck Viewer's
+    // hardcoded #match-list/#deck-display rendering — that rendering is
+    // tied to fixed page DOM, not a reusable component, so refactoring it
+    // was judged too risky for what this needed (see the project roadmap
+    // doc's note on item 5).
+    if (playerMatches.length) {
+      const scrapesBtn = document.createElement('button');
+      scrapesBtn.textContent = '📼 Deck Scrapes';
+      scrapesBtn.title = 'Browse '+playerName+"'s match history, most recent first";
+      scrapesBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer';
+      scrapesBtn.onclick = () => gfwlTPShowDeckScrapes(playerName, playerMatches);
+      actionTd.appendChild(scrapesBtn);
+    }
+    tr.appendChild(actionTd);
+
+    body.appendChild(tr);
+  });
+
+  container.appendChild(table);
+}
+
+// ── "Deck Scrapes" popup (roadmap item 5) ───────────────────────────────────
+// Self-contained modal listing one player's own matches, most recent first
+// (compareRecordsRecentFirst — shared with the Deck Viewer sidebar's own
+// group ordering, see that function), each expandable to show the deck
+// seen on both sides (allMine/allOpp — already computed by parseMatch,
+// combined across all games of the match; no new parsing here). Reuses the
+// matchup drill-down modal's visual pattern (gfwlTPShowMatchupMatches)
+// rather than the real Deck Viewer's hardcoded #match-list/#deck-display —
+// see gfwlTPRenderDecks' comment on why that one was left alone.
+function gfwlTPShowDeckScrapes(playerName, matches) {
+  const existing = document.getElementById('gfwl-tp-scrapes-overlay');
+  if (existing) existing.remove();
+  const sorted = [...(matches||[])].sort(compareRecordsRecentFirst);
+
+  const overlay = document.createElement('div');
+  overlay.id = 'gfwl-tp-scrapes-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:720px;width:100%;max-height:85vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px';
+  overlay.appendChild(box);
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:10px;margin-bottom:4px;flex-wrap:wrap';
+  hdr.innerHTML = '<span style="font-family:monospace;font-weight:bold;font-size:14px;color:var(--text)">📼 Deck Scrapes — '+_escapeHtml(playerName)+'</span>'+
+    '<span style="font-family:monospace;font-size:11px;color:var(--muted)">'+sorted.length+' match'+(sorted.length===1?'':'es')+' — most recent first</span>';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '✕';
+  closeBtn.style.cssText = 'margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer';
+  closeBtn.onclick = () => overlay.remove();
+  hdr.appendChild(closeBtn);
+  box.appendChild(hdr);
+
+  if (!sorted.length) {
+    box.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px;padding:10px 0', textContent:'No matches on record for this player.' }));
+    document.body.appendChild(overlay);
+    return;
+  }
+
+  // _looksLikeRealCardName defends against already-cached legacy parsed
+  // data (from before that guard existed in parseMatch) still carrying a
+  // raw-log-text "card name" in allMine/allOpp — see parseMatch's own
+  // comment on this for the full story.
+  const fmtCardList = cards => {
+    const clean = (cards||[]).filter(c => c && _looksLikeRealCardName(c.name));
+    if (!clean.length) return '<span style="color:var(--dim)">— no card data —</span>';
+    return clean.map(c => _escapeHtml(c.name) + (c.raw && c.raw > 1 ? ' ×'+c.raw : '')).join(', ');
+  };
+
+  sorted.forEach(m => {
+    const row = document.createElement('div');
+    row.style.cssText = 'background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-family:monospace;font-size:11px';
+
+    const dateStr = getRecordSortDate(m) || '—';
+    const resultColor = m.matchWon ? 'var(--green)' : (m.matchLost ? 'var(--red)' : 'var(--muted)');
+    const resultText = m.matchWon ? 'W' : (m.matchLost ? 'L' : (m.result==='w'?'W':m.result==='l'?'L':'?'));
+    const myDeck = m.myDeck && m.myDeck!=='Unknown' ? m.myDeck : 'Unknown';
+    const oppDeck = m.oppDeck && m.oppDeck!=='Unknown' ? m.oppDeck : 'Unknown';
+
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;align-items:center;gap:8px;cursor:pointer;flex-wrap:wrap';
+    top.innerHTML = '<span style="color:var(--dim);min-width:76px">'+_escapeHtml(dateStr)+'</span>'+
+      '<span style="color:'+resultColor+';font-weight:bold">'+resultText+' '+_escapeHtml(m.score||'')+'</span>'+
+      '<span style="color:var(--text)">vs '+_escapeHtml(m.oppName||'Unknown')+'</span>'+
+      '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:3px;padding:0 5px">'+_escapeHtml(myDeck)+'</span>'+
+      '<span style="font-size:10px;color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0 5px">vs '+_escapeHtml(oppDeck)+'</span>'+
+      (m.eventLabel ? '<span style="font-size:10px;color:var(--purple,#a78bfa)">🏆 '+_escapeHtml(m.eventLabel)+'</span>' : '');
+    const expandHint = document.createElement('span');
+    expandHint.style.cssText = 'margin-left:auto;color:var(--dim);font-size:10px;flex-shrink:0';
+    expandHint.textContent = '▸ cards';
+    top.appendChild(expandHint);
+    row.appendChild(top);
+
+    const detail = document.createElement('div');
+    detail.style.cssText = 'display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border2);gap:6px;flex-direction:column';
+    const myLine = document.createElement('div');
+    myLine.style.cssText = 'color:var(--muted)';
+    myLine.innerHTML = '<span style="color:var(--green)">My Deck ('+_escapeHtml(myDeck)+'):</span> '+fmtCardList(m.allMine);
+    const oppLine = document.createElement('div');
+    oppLine.style.cssText = 'color:var(--muted)';
+    oppLine.innerHTML = '<span style="color:var(--text)">Opp Deck ('+_escapeHtml(oppDeck)+'):</span> '+fmtCardList(m.allOpp);
+    detail.appendChild(myLine); detail.appendChild(oppLine);
+    if (m.replayId) {
+      const watchA = document.createElement('a');
+      watchA.textContent = '▶ Watch Replay';
+      watchA.href = 'https://www.duelingbook.com/replay?id='+encodeURIComponent(m.replayId);
+      watchA.target = '_blank'; watchA.rel = 'noopener';
+      watchA.style.cssText = 'color:var(--blue);font-size:10px;text-decoration:none;align-self:flex-start;border:1px solid var(--border);border-radius:4px;padding:3px 8px;margin-top:2px';
+      detail.appendChild(watchA);
+    }
+    row.appendChild(detail);
+
+    let open = false;
+    top.onclick = () => {
+      open = !open;
+      detail.style.display = open ? 'flex' : 'none';
+      expandHint.textContent = open ? '▾ cards' : '▸ cards';
+    };
+    box.appendChild(row);
+  });
+
+  document.body.appendChild(overlay);
+}
+
+// ── "Recent Trend" popup (roadmap item 6) ───────────────────────────────────
+// Clicking a player's Recent Trend deck type (Per-Player Breakdown table,
+// Overview tab) opens this: a donut chart of their deck-type breakdown over
+// their last 30 matches (reuses buildDonutChartEl — the exact same chart
+// helper the Deck Usage pie chart on this same Overview tab already uses,
+// so this doesn't introduce a second charting approach), plus a button
+// straight into Deck Scrapes (item 5) scoped to those SAME last-30 matches
+// — "click to view deck scrapes and see the replays/eventIDs there as
+// well," per the original request — rather than re-deriving another match
+// list or another drill-down view from scratch.
+function gfwlTPShowRecentTrend(playerName, last30) {
+  const existing = document.getElementById('gfwl-tp-trend-overlay');
+  if (existing) existing.remove();
+  const matches = last30 || [];
+
+  const overlay = document.createElement('div');
+  overlay.id = 'gfwl-tp-trend-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:420px;width:100%;max-height:85vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px';
+  overlay.appendChild(box);
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:10px';
+  hdr.innerHTML = '<span style="font-family:monospace;font-weight:bold;font-size:14px;color:var(--text)">📈 Recent Trend — '+_escapeHtml(playerName)+'</span>';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '✕';
+  closeBtn.style.cssText = 'margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer';
+  closeBtn.onclick = () => overlay.remove();
+  hdr.appendChild(closeBtn);
+  box.appendChild(hdr);
+
+  const subhdr = document.createElement('div');
+  subhdr.style.cssText = 'font-family:monospace;font-size:11px;color:var(--muted)';
+  subhdr.textContent = 'Deck breakdown — last '+matches.length+' match'+(matches.length===1?'':'es');
+  box.appendChild(subhdr);
+
+  const deckCounts = {};
+  matches.forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') deckCounts[r.myDeck] = (deckCounts[r.myDeck]||0)+1; });
+  const entries = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
+
+  if (!entries.length) {
+    box.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px;padding:10px 0', textContent:'No classified decks in this window.' }));
+  } else {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:100%;max-height:220px';
+    const legend = document.createElement('div');
+    legend.style.cssText = 'margin-top:4px;display:flex;flex-direction:column;gap:3px';
+    box.appendChild(canvas);
+    box.appendChild(legend);
+    document.body.appendChild(overlay);
+    // buildDonutChartEl needs the canvas actually in the DOM to size
+    // itself correctly — append first, then render.
+    buildDonutChartEl(canvas, legend, entries, playerName+' — Last '+matches.length+' Matches');
+  }
+
+  const scrapesBtn = document.createElement('button');
+  scrapesBtn.textContent = '📼 View Deck Scrapes (replays / event IDs)';
+  scrapesBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:11px;padding:6px 10px;border-radius:4px;cursor:pointer;margin-top:4px';
+  scrapesBtn.onclick = () => { overlay.remove(); gfwlTPShowDeckScrapes(playerName, matches); };
+  box.appendChild(scrapesBtn);
+
+  if (!document.body.contains(overlay)) document.body.appendChild(overlay);
 }
 
 // ── Matchups tab: filter by My Deck and/or Opponent Deck Faced, see the
@@ -14548,7 +14800,7 @@ function renderMatchSidebar(query) {
       groups[key].sort((a,b) => gfwlWeekNum(a.m.eventLabel) - gfwlWeekNum(b.m.eventLabel));
     }
   }
-  const sortedKeys = sortEventKeys(Object.keys(groups));
+  const sortedKeys = sortEventKeysWithGroups(Object.keys(groups), groups);
 
   // Track which groups are collapsed (persist in window._matchGroupCollapsed)
   if (!window._matchGroupCollapsed) window._matchGroupCollapsed = {};
@@ -16246,6 +16498,29 @@ function isUsageActionLog(publicLog, privateLog) {
   return false;
 }
 
+// Guards against a real, observed DuelingBook data glitch: for certain
+// plays (seen on multi-action/chained-effect turns), the replay JSON's
+// `play.card` object has a non-null `id` but a `name` that isn't actually a
+// card name at all — it's a chunk of raw turn log text, e.g. `:12] Sent
+// Brain Control from hand (2/4) to GY [5:14] Sent Dark Magician of Chaos...`
+// (multiple "[mm:ss]"-style timestamps and action clauses glued together).
+// Before this guard, that string flowed straight through as a "card name"
+// into cardIdMap/cardStats/usageStats and from there into every card-stats
+// view in the app (Top Cards, Card Timing, Deck Viewer, Deck Scrapes) —
+// most visibly when Top Cards' Min Matches floor is set to 0%, since a
+// garbage "card" normally has too small a sample to clear any real floor.
+// No actual Yu-Gi-Oh! card name has ever contained square brackets, so
+// that alone is enough to catch every case seen so far without any risk of
+// rejecting a real card; the length cap is just a second line of defense
+// against the same class of glued-together text.
+function _looksLikeRealCardName(name) {
+  if (!name || typeof name !== 'string') return false;
+  const s = name.trim();
+  if (!s || s.length > 60) return false;
+  if (/[\[\]]/.test(s)) return false;
+  return true;
+}
+
 function parseMatch(replayId, plays, player, aliases, replayPlayer1, replayPlayer2) {
   if (!plays || !plays.length) return null;
   // Build set of all names this player goes by (lowercase)
@@ -16271,7 +16546,7 @@ function parseMatch(replayId, plays, player, aliases, replayPlayer1, replayPlaye
   for (const play of plays) {
     function registerCard(card) {
       if (!card || typeof card !== 'object') return;
-      if (card.name && card.id != null) {
+      if (card.name && card.id != null && _looksLikeRealCardName(card.name)) {
         cardIdMap[card.name] = {
           id: String(card.serial_number || card.id),
           serial_number: String(card.serial_number || ''),
@@ -16290,7 +16565,7 @@ function parseMatch(replayId, plays, player, aliases, replayPlayer1, replayPlaye
 
   function extractCardName(play, publicLog, privateLog) {
     // First: use play.card.name directly — fastest path
-    if (play.card && play.card.name) return play.card.name;
+    if (play.card && play.card.name && _looksLikeRealCardName(play.card.name)) return play.card.name;
     // Second: search logs for quoted strings, then verify against known card names
     // Use regex to find all quoted strings first (avoids O(cardNames) scan per log)
     for (const log of [privateLog, publicLog]) {
@@ -16498,6 +16773,13 @@ function parseMatch(replayId, plays, player, aliases, replayPlayer1, replayPlaye
     const cards = [];
     for (const [name, stat] of Object.entries(gCards[uKey])) {
       if (stat.max <= 0) continue;
+      // Defends against already-cached/legacy parsed data that predates the
+      // _looksLikeRealCardName guard above (a replay parsed before this fix
+      // shipped can still have a garbage log-text "card name" baked into its
+      // cached cardStats) — without this, re-opening an old match that was
+      // never re-parsed would still show the glitch here even though new
+      // imports can no longer produce it.
+      if (!_looksLikeRealCardName(name)) continue;
       const info = cardIdMap[name] || {};
       const lim  = banLimit(name);
       const displayCount = Math.min(stat.max, lim, 3);
@@ -19598,14 +19880,20 @@ function _cardObservationsForPhase(r, phase, metric) {
   if (phase === 'full') {
     if (!r.matchWon && !r.matchLost) return obs;
     const seen = new Set(r[matchField] || []);
-    seen.forEach(key => { if (key) obs.push({ key, win: r.matchWon }); });
+    // _looksLikeRealCardName guards against already-cached/legacy parsed
+    // data from before that check existed in parseMatch — a replay parsed
+    // before this fix shipped can still have a raw-log-text "card name"
+    // baked into its stored r.allMyCards/r.allMyUsageCards, which is
+    // exactly what showed up in Top Cards once Min Matches was lowered
+    // enough to stop filtering it out by sample size alone.
+    seen.forEach(key => { if (key && _looksLikeRealCardName(key)) obs.push({ key, win: r.matchWon }); });
     return obs;
   }
   const gameNums = phase === 'preside' ? [1] : [2, 3];
   (r.games||[]).forEach(g => {
     if (!gameNums.includes(g.gameNum) || !g.winner) return;
     const seen = new Set(g[gameField] || []);
-    seen.forEach(key => { if (key) obs.push({ key, win: !!g.myWon }); });
+    seen.forEach(key => { if (key && _looksLikeRealCardName(key)) obs.push({ key, win: !!g.myWon }); });
   });
   return obs;
 }
@@ -25615,6 +25903,90 @@ function _approxGfwlSeasonDate(code) {
   return entry.year + (entry.half === 1 ? '-03-15' : '-09-15');
 }
 
+// ── Recency sort (shared by Deck Viewer sidebar grouping, Deck Scrapes
+// popup, and the "Recent Trend" last-30-matches calc) ──────────────────────
+// Resolves the best "YYYY-MM-DD"-ish comparable date for a single match
+// record, for most-recent-first sorting. Priority mirrors getRecordYear/
+// eventHasKnownYear's "a known date always wins over a manually-typed one"
+// rule, just extended to full day precision instead of year-only:
+//   1. A GFWL season code — _approxGfwlSeasonDate's mid-point (there's no
+//      real per-match date for a season; week/round number breaks ties —
+//      see compareRecordsRecentFirst below).
+//   2. A real event code with a Format Library date (getEventDate).
+//   3. yearOverride — which, since the per-row pasted-date import (see
+//      parsePastedDate/_idDateMap), may already be a full ISO date rather
+//      than just a year; either way it's already lexically sortable.
+// Returns null when truly undated, which callers must sort to the bottom.
+function getRecordSortDate(rec) {
+  if (!rec) return null;
+  const code = eventGroupKey(rec.eventLabel||'');
+  if (code) {
+    if (isGFWLSeason(code)) {
+      const base = _approxGfwlSeasonDate(code);
+      if (base) return base;
+    } else {
+      const d = getEventDate(code);
+      if (d) return d;
+    }
+  }
+  if (rec.yearOverride) {
+    const ov = String(rec.yearOverride);
+    return ov.length >= 10 ? ov.slice(0,10) : (ov.slice(0,4)+'-01-01');
+  }
+  return null;
+}
+
+// Array.prototype.sort comparator: most-recent match first, undated matches
+// last (user-confirmed behavior). When two matches resolve to the exact
+// same date — overwhelmingly, two matches in the same GFWL season, since
+// that only has one approximate mid-point — break the tie with week/round
+// number (gfwlWeekNum) so a later week/round still outranks an earlier one
+// instead of being left in whatever order they happened to already be in.
+function compareRecordsRecentFirst(a, b) {
+  const da = getRecordSortDate(a), db = getRecordSortDate(b);
+  if (da && db) {
+    if (da !== db) return da > db ? -1 : 1;
+    const wa = gfwlWeekNum(a.eventLabel||''), wb = gfwlWeekNum(b.eventLabel||'');
+    if (wa !== wb) return wb - wa;
+    return 0;
+  }
+  if (da && !db) return -1;
+  if (!da && db) return 1;
+  return 0;
+}
+
+// Date-aware wrapper around sortEventKeys: when BOTH event groups being
+// compared have a resolvable representative date (the most-recent match
+// date found anywhere in that group, via getRecordSortDate), sort by that
+// date descending instead of falling through to sortEventKeys' own
+// FL-date-only logic. This is what lets a freshly-pasted, undated-in-the-
+// Format-Library event code (an academy-style label like "RA 203", dated
+// only via the per-row pasted date / yearOverride on its matches) slot into
+// the right place among GFWL seasons and FL-dated events, instead of
+// landing in sortEventKeys' alphabetical/trailing-number fallback. Any
+// group with NO resolvable date at all (e.g. "Untagged", or a real event
+// nobody has dated yet) falls straight back to sortEventKeys' existing
+// placement rules relative to other such groups, unchanged.
+function sortEventKeysWithGroups(keys, groups) {
+  const repDate = {};
+  keys.forEach(k => {
+    let best = null;
+    (groups[k]||[]).forEach(item => {
+      const d = getRecordSortDate(item.m || item);
+      if (d && (!best || d > best)) best = d;
+    });
+    repDate[k] = best;
+  });
+  const base = sortEventKeys(keys);
+  return [...keys].sort((a,b) => {
+    const da = repDate[a], db = repDate[b];
+    if (da && db) return da > db ? -1 : da < db ? 1 : 0;
+    if (da && !db) return -1;
+    if (!da && db) return 1;
+    return base.indexOf(a) - base.indexOf(b);
+  });
+}
+
 // Computes _playerActivityDates in the background and re-renders once done.
 // Deliberately NOT awaited by loadProfiles() — the grid paints immediately
 // off whatever's already cached (or a plain alphabetical fallback, the
@@ -26936,7 +27308,7 @@ async function openProfile(player, batches, records) {
           groups[key].sort((a,b) => gfwlWeekNum(a.eventLabel) - gfwlWeekNum(b.eventLabel));
         }
       }
-      const sortedKeys = sortEventKeys(Object.keys(groups));
+      const sortedKeys = sortEventKeysWithGroups(Object.keys(groups), groups);
 
       sortedKeys.forEach(key => {
         const recs = groups[key];
