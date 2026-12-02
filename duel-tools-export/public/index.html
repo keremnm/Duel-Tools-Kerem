@@ -2793,24 +2793,41 @@ function getEventDate(code) {
 // Sort event group keys: Seasons first (S9→S1), then by FL date desc, then ACAD/LADDER last
 // Extract week number from a GFWL event label for ascending sort within a season
 // e.g. "S9: WK 1" -> 1, "S9: WK 12" -> 12, "S9" -> 0
-// Resolves a match record's effective year for filtering/display. A
-// manually-assigned yearOverride — set via the Deck Viewer's "Set Year"
-// control, or at New Batch/Add to Existing Batch time, on a replay whose
-// event has no resolvable date at all (untagged paste, or an eventId the
-// dates catalog doesn't know — see getEventDate/inferEventYear's own
-// comments for the normal code→date resolution) — always wins over the
-// derived event-code date, since that's exactly what it exists to fill
-// in for. GFWL seasons are excluded either way: they have their own
-// season dropdown (S9, S8, ...) rather than a calendar-year one, so a
-// yearOverride on a GFWL replay (if one were ever set) isn't consulted
-// here on purpose.
+// Resolves a match record's effective year for filtering/display. A known
+// event-code date (getEventDate — the real dates catalog, FL-synced or
+// static) ALWAYS wins here. A manually-assigned yearOverride — set via the
+// Deck Viewer's "Set Year" control, or at New Batch/Add to Existing Batch
+// time — is only ever consulted as a fallback, for a replay whose event has
+// no resolvable date any other way (untagged paste, or an eventId the dates
+// catalog doesn't know). This order matters: the Year field is meant for
+// events the system can't already date, never to silently steamroll one it
+// already knows correctly (e.g. typing a year on a batch that also contains
+// real FLC40/PWCQ-style replays must not relabel those). GFWL seasons are
+// excluded either way: they have their own season dropdown (S9, S8, ...)
+// rather than a calendar-year one, so neither a known date nor a
+// yearOverride is consulted for them here.
 function getRecordYear(rec) {
   if (!rec) return null;
   const code = (rec.eventLabel||'').split(':')[0].trim().toUpperCase();
   if (isGFWLSeason(code)) return null;
-  if (rec.yearOverride) return String(rec.yearOverride).slice(0,4);
   const d = getEventDate(code);
-  return d ? d.slice(0,4) : null;
+  if (d) return d.slice(0,4);
+  if (rec.yearOverride) return String(rec.yearOverride).slice(0,4);
+  return null;
+}
+
+// Whether an event code already has its own resolvable year/classification —
+// a GFWL season (placed by its own season/week dropdown, never a calendar
+// year) or any eventId the dates catalog actually knows (getEventDate). When
+// true, a manually-typed Year (New Batch / Add to Existing Batch's Year
+// field, or Deck Viewer's "Set Year") must never be WRITTEN for that replay
+// either — see go()/addToBatch()'s own per-replay use of this — the system
+// already knows the right answer, so a stray manual entry should never even
+// end up stored where it could look like it's the thing deciding the year.
+function eventHasKnownYear(eventLabel) {
+  const code = (eventLabel||'').split(':')[0].trim().toUpperCase();
+  if (isGFWLSeason(code)) return true;
+  return !!getEventDate(code);
 }
 
 // Build year options from a records array — excludes GFWL seasons (S#: WK#)
@@ -8793,7 +8810,7 @@ async function go() {
   // "📅 Set Year" control for fixing this up later on a replay that
   // didn't get one here.
   const _batchYearRaw = (document.getElementById('batch-year-inp')?.value||'').trim();
-  const _batchYear = /^\d{4}$/.test(_batchYearRaw) ? _batchYearRaw+'-01-01' : null;
+  let _batchYear = /^\d{4}$/.test(_batchYearRaw) ? _batchYearRaw+'-01-01' : null;
 
   if (!player && _batchPanelMode !== 'temp') { st('Enter a player username.', 'var(--red)'); return; }
   if (!rawText) { st('Paste replay URLs.', 'var(--red)'); return; }
@@ -8810,6 +8827,27 @@ async function go() {
   // carry this per-replay; manual two/three-column pastes can too.
   const _idRoundMap = {};
   idEvents.forEach(x => { if (x.round) _idRoundMap[x.id] = x.round; });
+
+  // The Year field is left blank by default — it's only meant to fill a gap,
+  // never to relabel something the system already knows (see
+  // eventHasKnownYear's own comment). So if it WAS left blank and at least
+  // one replay in this paste resolves to an event with no known date and
+  // isn't a GFWL season, there's no other way for it to land under a
+  // calendar year anywhere in the app — ask once, right now, instead of
+  // silently saving it yearless and leaving it to be noticed and fixed
+  // later via Deck Viewer's own "Set Year" control.
+  if (!_batchYear) {
+    const _anyUnresolved = ids.some(id => !eventHasKnownYear(_idEventMap[id] || _batchEventLabel || ''));
+    if (_anyUnresolved) {
+      const _askedYear = prompt(
+        'One or more of these replays has no known event date (no recognized event ID, and not a GFWL season).\n\n'+
+        'What year are they from? Leave blank/Cancel to skip for now — you can still set it later, per-replay, in Deck Viewer.'
+      );
+      if (_askedYear && /^\d{4}$/.test(_askedYear.trim())) {
+        _batchYear = _askedYear.trim()+'-01-01';
+      }
+    }
+  }
 
   const aliasRaw = (document.getElementById('aliases-inp').value||'').trim();
   const aliases = aliasRaw ? aliasRaw.split(',').map(a=>a.trim()).filter(Boolean) : [];
@@ -9047,15 +9085,21 @@ async function go() {
       }
     }
 
-    const _timingInline = _tryComputeTimingInline(_plays, _activeBatch.player||'', _aliases, result.player1, result.player2, _parsedStore);
-    _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_batchYear||undefined });
+    // Only actually apply the batch-level Year to THIS replay if its own
+    // event doesn't already have a known date — see eventHasKnownYear's own
+    // comment. A single paste can mix known events (FLC40, a GFWL season)
+    // with unknown ones, and a typed Year must never relabel the known
+    // ones just because it was typed for the unknown ones in the same run.
+    const _yearForThis = (_batchYear && !eventHasKnownYear(_replayEventLabel)) ? _batchYear : undefined;
+    const _timingInline = _tryComputeTimingInline(_plays, _activeBatch.player||'', _aliases, result.player1, result.player2, _parsedStore, _replayEventLabel, _yearForThis);
+    _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_yearForThis });
     // Save to server — server handles duplicate detection + cross-linking
     if (!_activeBatch.isTemp) try {
       const targetBatchId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
       const saveRes = await fetch(`${API}/batches/${targetBatchId}/replay`, {
         method:'POST', headers: authHeaders(),
         body: JSON.stringify({ replayId:result.id, plays:_rpsPlays, allPlays:[],
-          timedOut:result.timedOut, oppName:_oppName, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_batchYear||undefined })
+          timedOut:result.timedOut, oppName:_oppName, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_yearForThis })
       });
       if (!saveRes.ok) {
         const errBody = await saveRes.json().catch(()=>({}));
@@ -9102,12 +9146,21 @@ async function go() {
         const _rp2 = (result.allPlays||result.plays||[]).filter(p=>p.play==='RPS').map(p=>({game:p.game||null,player1:p.player1||null,player2:p.player2||null,player1_choice:p.player1_choice||p.p1pick||null,player2_choice:p.player2_choice||p.p2pick||null,pick:p.pick||null}));
         const _pp2 = parseMatch(result.id, result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2);
         const _ps2 = _pp2 ? { games:_pp2.games, allMine:_pp2.allMine, allOpp:_pp2.allOpp, oppName:_pp2.oppName, myW:_pp2.myW, oppW:_pp2.oppW, draws:_pp2.draws, score:_pp2.score, result:_pp2.result } : null;
-        const _timing2 = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _ps2);
-        _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',cardTiming:_timing2||undefined});
+        // Same per-replay eventLabel/round/year resolution as Pass 1 above —
+        // this retry push used to omit all three entirely, so a replay that
+        // timed out on the first pass and only succeeded here on retry
+        // silently lost its event label, round, AND any year it should have
+        // gotten (and, before this fix, could never be eligible for inline
+        // Card Timing either, since eligibility is resolved from eventLabel).
+        const _replayEventLabel2 = _idEventMap[result.id] || _batchEventLabel || '';
+        const _replayRound2 = _idRoundMap[result.id] || '';
+        const _yearForThis2 = (_batchYear && !eventHasKnownYear(_replayEventLabel2)) ? _batchYear : undefined;
+        const _timing2 = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _ps2, _replayEventLabel2, _yearForThis2);
+        _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',eventLabel:_replayEventLabel2,round:_replayRound2,yearOverride:_yearForThis2,cardTiming:_timing2||undefined});
         try {
           await fetch(API+'/batches/'+_activeBatch.id+'/replay', {
             method:'POST', headers: authHeaders(),
-            body: JSON.stringify({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',cardTiming:_timing2||undefined})
+            body: JSON.stringify({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',eventLabel:_replayEventLabel2,round:_replayRound2,yearOverride:_yearForThis2,cardTiming:_timing2||undefined})
           });
         } catch(e) {}
         if (result.timedOut) stillFailing.push(remaining[i]);
@@ -9260,21 +9313,28 @@ function doStop() {
 let _batchPanelMode = 'new'; // 'new', 'add', or 'temp'
 let _tempBatches = []; // all in-memory-only temp batches created this session
 
-// Set (after an explicit yes/no confirm — see flConfirmImport) right before
-// a call to go() whose caller wants Card Timing computed inline for every
-// newly-fetched replay in that one run, then reset back to false right
-// after. Checked by go()'s own Pass 1/Pass 2 save loops below. This piggy-
-// backs on a fetch that's happening anyway (go() already calls loadReplay,
-// which pulls the full raw play-by-play needed to compute Card Timing) —
-// so turning this on costs no extra CapSolver charge, it just runs
-// buildCardTimingForMatch on data already in hand instead of leaving this
-// replay for a later "Backfill Card Timing Data" admin run to pick up.
-let _computeTimingOnImport = false;
 // Tries to compute Card Timing from a replay's raw plays without ever
 // letting a timing-specific failure take down the import itself — this is
-// a bonus computed alongside the real import, not a requirement of it.
-function _tryComputeTimingInline(plays, player, aliases, player1, player2, parsedStore) {
-  if (!_computeTimingOnImport) return null;
+// a bonus computed alongside the real import, not a requirement of it. This
+// piggybacks on a fetch that's happening anyway (go()/addToBatch() already
+// call loadReplay, which pulls the full raw play-by-play needed to compute
+// Card Timing) — so this costs no extra CapSolver charge, it just runs
+// buildCardTimingForMatch on data already in hand.
+//
+// Gated by isEventEligibleForParsedReplayData(eventLabel) — i.e. only for a
+// replay whose event resolves to 2025 or later (a real event-code date, or
+// a GFWL season mapped to 2025+ in GFWL_SEASON_YEAR_MAP). This used to be a
+// single yes/no confirm() asked once per import run (see flConfirmImport's
+// git history/old comment) — replaced with this automatic per-replay check
+// so every import path (manual New Batch, Format Library, goatworld,  Add
+// to Existing Batch) behaves the same way without asking: anything 2025+
+// gets Card Timing computed right now for free; anything older is left for
+// Admin Tools → Backfill Card Timing Data, same as always. An event whose
+// date is still unknown is not eligible either (same "don't guess" rule as
+// the rest of the Parsed Replay Data cutoff machinery) — it'll become
+// eligible for backfill once its date is learned.
+function _tryComputeTimingInline(plays, player, aliases, player1, player2, parsedStore, eventLabel, yearOverride) {
+  if (!isReplayEligibleForInlineCardTiming(eventLabel, yearOverride)) return null;
   try { return buildCardTimingForMatch(plays, player, aliases, player1, player2, parsedStore); }
   catch(e) { console.warn('[import] Inline Card Timing computation failed:', e.message); return null; }
 }
@@ -9892,18 +9952,12 @@ async function flConfirmImport() {
   closeFLImport();
 
   if (newReplays.length) {
-    // None of these have Card Timing data yet (they're brand new to this
-    // player). go() below is about to fetch each one's full raw play log
-    // anyway to parse the W/L/score, so computing Card Timing right now
-    // costs no extra fetch/money — same data, just also run through
-    // buildCardTimingForMatch before being saved. Declining just means
-    // Admin Tools → Backfill Card Timing Data picks these up later, also
-    // for free, from the same cache this import is about to populate.
-    _computeTimingOnImport = confirm(
-      newReplays.length+' new replay(s) will be fetched from Format Library for '+dtPlayer+'. None of them have Card Timing data cached yet.\n\n'+
-      'Compute Card Timing for each one now, using the same data this import is already fetching (no extra cost)?\n\n'+
-      'OK = yes, compute it now. Cancel = skip for now — can be backfilled for free later from Admin Tools.'
-    );
+    // Card Timing is no longer a yes/no prompt here — go() below computes it
+    // automatically, per replay, for whichever ones are actually eligible
+    // (isEventEligibleForParsedReplayData: 2025+ or a 2025+-mapped GFWL
+    // season — see that function's own comment). Anything older is left for
+    // Admin Tools → Backfill Card Timing Data, same as before, just decided
+    // per-replay now instead of an all-or-nothing choice for the whole run.
     document.getElementById('player-inp').value = dtPlayer;
     document.getElementById('aliases-inp').value = aliasRaw;
     const _eli = document.getElementById('batch-event-label-inp'); if (_eli) _eli.value = '';
@@ -9915,7 +9969,6 @@ async function flConfirmImport() {
     // the re-copy-and-retry-with-an-added-alias flow for Format Library name
     // mismatches, so no separate popup is needed here.
     await go();
-    _computeTimingOnImport = false; // reset — only meant to cover this one run
   }
 
   // Importing a player's replays also teaches the server the real event date
@@ -10224,21 +10277,14 @@ async function umConfirmImport() {
 
   if (!newReplays.length) return;
 
-  // Same "compute Card Timing now, for free, using the fetch go() is about
-  // to do anyway" prompt every other import path offers — see
-  // flConfirmImport's own comment for the reasoning.
-  _computeTimingOnImport = confirm(
-    newReplays.length+" new replay(s) will be fetched for "+dtPlayer+" from the DuelingBook links found on goatworld.community. None of them have Card Timing data cached yet.\n\n"+
-    'Compute Card Timing for each one now, using the same data this import is already fetching (no extra cost)?\n\n'+
-    'OK = yes, compute it now. Cancel = skip for now — can be backfilled for free later from Admin Tools.'
-  );
+  // Card Timing is computed automatically by go() below, per replay, for
+  // whichever ones are eligible — see flConfirmImport's own comment.
   document.getElementById('player-inp').value = dtPlayer;
   document.getElementById('aliases-inp').value = aliasRaw;
   const _eli = document.getElementById('batch-event-label-inp'); if (_eli) _eli.value = '';
   document.getElementById('urls-inp').value = newReplays.map(r => (r.eventId||'')+'\t'+r.replayLink+'\t'+(r.round||'')).join('\n');
   _batchPanelMode = 'new';
   await go();
-  _computeTimingOnImport = false; // reset — only meant to cover this one run
 
   // goatworld imports teach the server the real event date for each
   // computed UM- code (see upsertEventDateFromGoatworld on the server) —
@@ -12255,21 +12301,24 @@ async function retryOneReplay(r) {
 // whatever the user picked alone. Returns the filtered matches array.
 function applyDeckYearFilter(matches, yearSel, batchKey) {
   let curYear = yearSel.value;
-  // Collect years from event dates cache AND from match event labels —
-  // a manually-assigned yearOverride (Deck Viewer's own "Set Year"
-  // control, or set at New Batch/Add to Existing Batch time — see
-  // getRecordYear's comment) takes priority, since it exists specifically
-  // for matches whose event has no resolvable date any other way.
-  const yearsSet = new Set();
-  matches.forEach(m => {
-    if (m.yearOverride) { yearsSet.add(String(m.yearOverride).slice(0,4)); return; }
+  // Resolves one match's effective year, same priority order as
+  // getRecordYear: a known event-code date ALWAYS wins; a manually-assigned
+  // yearOverride (Deck Viewer's own "Set Year" control, or set at New
+  // Batch/Add to Existing Batch time) is only ever a fallback, for a match
+  // whose event has no resolvable date any other way. See getRecordYear's
+  // own comment for why that order matters — a typed Year must never
+  // relabel something the system already knows correctly. The bare
+  // "20XX-in-the-label" regex is a last-resort fallback below even that.
+  const _resolveYear = m => {
     const code = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
     const d = getEventDate(code);
-    if (d) yearsSet.add(d.slice(0,4));
-    // Also extract from label directly e.g. "ACAD 2/13/2026"
+    if (d) return d.slice(0,4);
+    if (m.yearOverride) return String(m.yearOverride).slice(0,4);
     const y = (m.eventLabel||'').match(/(20\d{2})/);
-    if (y) yearsSet.add(y[1]);
-  });
+    return y ? y[1] : null;
+  };
+  const yearsSet = new Set();
+  matches.forEach(m => { const y = _resolveYear(m); if (y) yearsSet.add(y); });
   const years = [...yearsSet].sort((a,b)=>b-a);
 
   // Also check GFWL seasons present so "Recent" (which spans both regular
@@ -12296,22 +12345,11 @@ function applyDeckYearFilter(matches, yearSel, batchKey) {
     return matches.filter(m => {
       const grpCode = eventGroupKey(m.eventLabel||'');
       if (grpCode && isGFWLSeason(grpCode)) return isRecentYearSeasonKey(grpCode);
-      if (m.yearOverride) return isRecentYearSeasonKey(String(m.yearOverride).slice(0,4));
-      const code = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
-      const d = getEventDate(code);
-      if (d) return isRecentYearSeasonKey(d.slice(0,4));
-      const y = (m.eventLabel||'').match(/(20\d{2})/);
-      return y ? isRecentYearSeasonKey(y[1]) : false;
+      const y = _resolveYear(m);
+      return y ? isRecentYearSeasonKey(y) : false;
     });
   } else if (filterYear) {
-    return matches.filter(m => {
-      if (m.yearOverride) return String(m.yearOverride).startsWith(filterYear);
-      const code = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
-      const d = getEventDate(code);
-      if (d) return d.startsWith(filterYear);
-      // Fallback: check label for year
-      return (m.eventLabel||'').includes(filterYear);
-    });
+    return matches.filter(m => _resolveYear(m) === filterYear);
   }
   return matches;
 }
@@ -15109,10 +15147,16 @@ async function renderMatchDisplay(m) {
   // usually knows roughly when it was actually played. GFWL replays are
   // excluded — they're placed by season (S9, S8, ...) via their own
   // eventLabel, not calendar year, so a year control here would be
-  // meaningless for them.
+  // meaningless for them. A known event-code date always wins over a
+  // stored yearOverride (see eventHasKnownYear/getRecordYear) — so the
+  // "manual" badge only shows when the override is actually the thing
+  // deciding the year; if this event turns out to have a real known date
+  // (e.g. the catalog later learns it), neither the badge nor the button
+  // shows at all, since there's nothing left for either to do.
   const _evtGroupCode = (m.eventLabel||'').split(':')[0].trim().toUpperCase();
   if (!isGFWLSeason(_evtGroupCode)) {
-    if (m.yearOverride) {
+    const _evtKnownDate = getEventDate(_evtGroupCode);
+    if (m.yearOverride && !_evtKnownDate) {
       const yrBadge = document.createElement('span');
       yrBadge.style.cssText = 'font-size:10px;color:var(--amber);font-family:monospace;border:1px solid var(--amber);border-radius:3px;padding:1px 6px;margin-left:6px';
       yrBadge.textContent = '📅 '+String(m.yearOverride).slice(0,4)+' (manual)';
@@ -16693,6 +16737,23 @@ function _parsedReplayDataEventDate(eventLabel) {
 function isEventEligibleForParsedReplayData(eventLabel) {
   const d = _parsedReplayDataEventDate(eventLabel);
   return !!d && d >= PARSED_REPLAY_DATA_CUTOFF;
+}
+// Same 2025+ cutoff, but also accepts a per-replay yearOverride (the
+// manually-typed Year from New Batch/Add to Existing Batch, or Deck
+// Viewer's "Set Year") as evidence on top of the real dates catalog — used
+// ONLY to decide whether to compute Card Timing inline at import time (see
+// _tryComputeTimingInline). Deliberately NOT folded into
+// isEventEligibleForParsedReplayData itself: that function also backs
+// isEventConfirmedPre2025, which the destructive "Purge Pre-2025 Replay
+// Cache" admin tool relies on to decide what's safe to delete — a
+// manually-typed year is exactly the kind of unverified input that function
+// must never treat as "confirmed." Inline Card Timing is a free bonus with
+// no destructive side if it's ever wrong, so it can afford to trust a
+// typed year; the purge tool can't, so it stays untouched.
+function isReplayEligibleForInlineCardTiming(eventLabel, yearOverride) {
+  if (isEventEligibleForParsedReplayData(eventLabel)) return true;
+  if (yearOverride) return String(yearOverride).slice(0,4) >= '2025';
+  return false;
 }
 // True only once this event's date is actually known AND resolves to
 // before the cutoff. An event whose date is still unknown is deliberately
@@ -21909,30 +21970,39 @@ async function addToBatch() {
     if (!proceed) { st('Cancelled — nothing added.', 'var(--muted)'); return; }
   }
 
-  // None of these newIds have Card Timing data yet (they're not saved
-  // anywhere for this player, so there's nothing to have computed it from
-  // before now) — ask whether to compute it right now as part of this same
-  // import. loadReplay() below is about to fetch each one's full raw play
-  // log anyway to parse the W/L/score, so this costs no extra fetch/money —
-  // it's the exact same data, just also run through buildCardTimingForMatch
-  // before being saved. Declining just means Admin Tools → Backfill Card
-  // Timing Data will pick these up later (for free, same reason).
-  _computeTimingOnImport = confirm(
-    newIds.length+' new replay(s) will be fetched for '+(_activeBatch.player||'this player')+'. None of them have Card Timing data cached yet.\n\n'+
-    'Compute Card Timing for each one now, using the same data this import is already fetching (no extra cost)?\n\n'+
-    'OK = yes, compute it now. Cancel = skip for now — can be backfilled for free later from Admin Tools.'
-  );
+  // Card Timing is no longer an all-or-nothing prompt — it's computed
+  // automatically below, per replay, for whichever ones are eligible (see
+  // isEventEligibleForParsedReplayData's own comment: 2025+ or a
+  // 2025+-mapped GFWL season). Anything older is left for Admin Tools →
+  // Backfill Card Timing Data, same as before.
+
+  const _batchEventLabel = (document.getElementById('batch-event-label-inp')?.value||'').trim().toUpperCase();
+  // Same yearOverride field as go()'s New Batch flow — see its own
+  // comment — applied to every replay added in this run, but only to
+  // whichever of them don't already have a known event date.
+  const _batchYearRawA = (document.getElementById('batch-year-inp')?.value||'').trim();
+  let _batchYearA = /^\d{4}$/.test(_batchYearRawA) ? _batchYearRawA+'-01-01' : null;
+  // Year field left blank — same ask as go()'s New Batch flow (see its own
+  // comment): if any of the newIds about to be added resolve to an event
+  // with no known date and isn't a GFWL season, ask now rather than saving
+  // them yearless and leaving it to be noticed and fixed later.
+  if (!_batchYearA) {
+    const _anyUnresolvedA = newIds.some(id => !eventHasKnownYear((_idEventMapA && _idEventMapA[id]) || _batchEventLabel || ''));
+    if (_anyUnresolvedA) {
+      const _askedYearA = prompt(
+        'One or more of these replays has no known event date (no recognized event ID, and not a GFWL season).\n\n'+
+        'What year are they from? Leave blank/Cancel to skip for now — you can still set it later, per-replay, in Deck Viewer.'
+      );
+      if (_askedYearA && /^\d{4}$/.test(_askedYearA.trim())) {
+        _batchYearA = _askedYearA.trim()+'-01-01';
+      }
+    }
+  }
 
   const btn = document.getElementById('gobtn');
   btn.disabled = true; btn.textContent = 'Adding...';
   st('Adding '+newIds.length+' replay(s) to '+(_activeBatch.name||_activeBatch.player)+'...', 'var(--amber)');
   if (!_activeBatch.replays) _activeBatch.replays = [];
-
-  const _batchEventLabel = (document.getElementById('batch-event-label-inp')?.value||'').trim().toUpperCase();
-  // Same yearOverride field as go()'s New Batch flow — see its own
-  // comment — applied to every replay added in this run.
-  const _batchYearRawA = (document.getElementById('batch-year-inp')?.value||'').trim();
-  const _batchYearA = /^\d{4}$/.test(_batchYearRawA) ? _batchYearRawA+'-01-01' : null;
 
   // Every replay that fails its server save gets tracked here. The local
   // in-memory push (right below) always happens regardless of whether the
@@ -21959,8 +22029,12 @@ async function addToBatch() {
     if (!_psA && !result.timedOut && (result.player1 || result.player2)) _mismatchCountAdd++;
     const _replayEventLabelA = (_idEventMapA && _idEventMapA[result.id]) || _batchEventLabel || '';
     const _replayRoundA = (_idRoundMapA && _idRoundMapA[result.id]) || '';
-    const _timingAdd = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _psA);
-    const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA, cardTiming:_timingAdd||undefined, yearOverride:_batchYearA||undefined };
+    // Only actually apply the batch-level Year to THIS replay if its own
+    // event doesn't already have a known date — see eventHasKnownYear's own
+    // comment and go()'s identical guard.
+    const _yearForThisA = (_batchYearA && !eventHasKnownYear(_replayEventLabelA)) ? _batchYearA : undefined;
+    const _timingAdd = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _psA, _replayEventLabelA, _yearForThisA);
+    const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA, cardTiming:_timingAdd||undefined, yearOverride:_yearForThisA };
     _activeBatch.replays.push(replayEntry);
     try {
       const _saveId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
@@ -21969,7 +22043,7 @@ async function addToBatch() {
         body: JSON.stringify({ replayId:result.id, plays:_rpsA, allPlays:[],
           timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null,
           oppName:_oppName, noCrossLink:true, eventLabel:_replayEventLabelA, round:_replayRoundA,
-          parsed:_psA, cardTiming:_timingAdd||undefined, yearOverride:_batchYearA||undefined })
+          parsed:_psA, cardTiming:_timingAdd||undefined, yearOverride:_yearForThisA })
       });
       if (!_saveRes.ok) {
         const _errBody = await _saveRes.json().catch(()=>({}));
@@ -21981,7 +22055,6 @@ async function addToBatch() {
     }
     if (i<newIds.length-1) await sleep(1200);
   }
-  _computeTimingOnImport = false; // reset — this flag is only ever meant to cover one run
 
   clearForm();
   closeBatchPanel();
