@@ -3264,44 +3264,106 @@ function extractIds(text) {
 }
 const replayUrl = id => `https://www.duelingbook.com/replay?id=${id}`;
 
-// Parses pasted text — handles both plain URLs and tab-separated (event_id \t replay_link)
-// Returns [{id, eventLabel}] — eventLabel is '' if not provided
+// Parses a pasted date value into ISO 'YYYY-MM-DD', or null if it doesn't
+// look like a date at all. Accepts 'M/D/YYYY' or 'M/D/YY' (the Academy/
+// rank-data paste format — see extractIdsWithEvents' own comment) and
+// plain 'YYYY-MM-DD'. A 2-digit year is expanded with the usual "under 50
+// is 20xx, else 19xx" heuristic — in practice this app's data never
+// actually needs the 19xx branch, but it's a safe fallback rather than a
+// silent wraparound.
+function parsePastedDate(str) {
+  const s = (str||'').trim();
+  if (!s) return null;
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (m) {
+    const mo = parseInt(m[2],10), d = parseInt(m[3],10);
+    if (mo<1||mo>12||d<1||d>31) return null;
+    return m[1]+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+  }
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s);
+  if (m) {
+    const mo = parseInt(m[1],10), d = parseInt(m[2],10);
+    let y = m[3];
+    if (y.length === 2) y = (parseInt(y,10) < 50 ? '20' : '19') + y;
+    if (mo<1||mo>12||d<1||d>31) return null;
+    return y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+  }
+  return null;
+}
+
+// Parses pasted text — handles plain URLs and two tab-separated shapes:
+//   OLD: event_label \t replay_url \t round        (Format Library/goatworld's
+//        own generated pastes — see flConfirmImport/umConfirmImport)
+//   NEW: replay_url \t date \t event_label         (manually pasted rank/
+//        Academy-style data with a real per-row play date, e.g.
+//        "...id=684793-48311140 \t 4/4/2023 \t Ra 203" — a label like
+//        "Ra 203"/"Obelisk 77"/"Slifer ##" is just free-text event-label
+//        content here, same as any other event label, not a special case)
+// Which shape a LINE uses is detected by CONTENT, not fixed column order:
+// if column 0 itself looks like a replay URL/id, it's the NEW shape — scan
+// the remaining columns for whichever one parses as a date (that's the
+// date) and treat any other non-empty remaining column as the event label.
+// Otherwise it's the OLD shape. This lets both coexist in the UI without
+// the user ever having to pick a mode, and never breaks the existing
+// machine-generated pastes (their column 0 is always a label, never a
+// URL, so they always fall through to the OLD branch).
+// Returns [{id, eventLabel, round, date}] — eventLabel/round are '' and
+// date is null when not provided/recognized.
 function extractIdsWithEvents(text) {
   const results = [], seen = new Set();
   const reUrl = /(?:https?:\/\/)?(?:www\.)?duelingbook\.com\/(?:replay|view-replay)\?(?:[^\s"<]*[&?])?id=([A-Za-z0-9_-]+)/;
   const reId  = /^([0-9]{4,9}-[0-9]{5,10})$/;
+  const extractUrlId = (token) => {
+    const t = (token||'').trim();
+    const mUrl = reUrl.exec(t);
+    if (mUrl) return mUrl[1];
+    const mId = reId.exec(t);
+    return mId ? mId[1] : null;
+  };
 
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  // Detect tab-separated: if any line has a tab, treat as event_id \t replay_link
+  // Detect tab-separated: if any line has a tab, treat as multi-column
   const hasTabFormat = lines.some(l => l.includes('\t'));
 
   if (hasTabFormat) {
     for (const line of lines) {
-      const parts = line.split('\t');
-      if (parts.length >= 2) {
-        // Tab-separated line: col A = event label, col B = URL, col C (optional) = round
-        const eventLabel = (parts[0]||'').trim().toUpperCase();
-        // Skip header row
-        if (eventLabel === 'EVENT_ID' || eventLabel === 'EVENTID' || eventLabel === 'EVENT ID') continue;
-        const urlOrId = (parts[1]||'').trim();
-        if (!urlOrId) continue; // blank URL column
-        const round = (parts[2]||'').trim();
-        const mUrl = reUrl.exec(urlOrId);
-        const mId  = reId.exec(urlOrId);
-        const id = mUrl ? mUrl[1] : mId ? mId[1] : null;
-        if (id && !seen.has(id)) { seen.add(id); results.push({ id, eventLabel: eventLabel || '', round }); }
-      } else {
+      const parts = line.split('\t').map(p => (p||'').trim());
+      if (parts.length < 2) {
         // No tab on this line — try to extract a plain URL/ID (no event label)
-        const mUrl = reUrl.exec(line);
-        const mId  = reId.exec(line);
-        const id = mUrl ? mUrl[1] : mId ? mId[1] : null;
-        if (id && !seen.has(id)) { seen.add(id); results.push({ id, eventLabel: '', round: '' }); }
+        const id = extractUrlId(line);
+        if (id && !seen.has(id)) { seen.add(id); results.push({ id, eventLabel: '', round: '', date: null }); }
+        continue;
       }
+
+      const idFromFirst = extractUrlId(parts[0]);
+      if (idFromFirst) {
+        // NEW shape: url \t date \t event_label (any order among the
+        // remaining columns, since the date is identified by content).
+        let date = null, eventLabel = '';
+        for (let i = 1; i < parts.length; i++) {
+          if (!parts[i]) continue;
+          const d = parsePastedDate(parts[i]);
+          if (d && !date) { date = d; continue; }
+          if (!eventLabel) eventLabel = parts[i].toUpperCase();
+        }
+        if (!seen.has(idFromFirst)) { seen.add(idFromFirst); results.push({ id: idFromFirst, eventLabel, round: '', date }); }
+        continue;
+      }
+
+      // OLD shape: event_label \t replay_url \t round
+      const eventLabel = (parts[0]||'').toUpperCase();
+      // Skip header row
+      if (eventLabel === 'EVENT_ID' || eventLabel === 'EVENTID' || eventLabel === 'EVENT ID') continue;
+      const urlOrId = parts[1] || '';
+      if (!urlOrId) continue; // blank URL column
+      const round = parts[2] || '';
+      const id = extractUrlId(urlOrId);
+      if (id && !seen.has(id)) { seen.add(id); results.push({ id, eventLabel: eventLabel || '', round, date: null }); }
     }
   } else {
     // Plain URL format — use existing extractIds logic
     const ids = extractIds(text);
-    ids.forEach(id => results.push({ id, eventLabel: '', round: '' }));
+    ids.forEach(id => results.push({ id, eventLabel: '', round: '', date: null }));
   }
   return results;
 }
@@ -8827,17 +8889,24 @@ async function go() {
   // carry this per-replay; manual two/three-column pastes can too.
   const _idRoundMap = {};
   idEvents.forEach(x => { if (x.round) _idRoundMap[x.id] = x.round; });
+  // Per-row pasted date (e.g. "url \t 4/4/2023 \t Ra 203" — see
+  // extractIdsWithEvents' own comment on how this format is detected).
+  // Takes priority over the batch-level Year field for whichever replay
+  // it's on, same "never overrides a known real event date" rule as
+  // everything else that feeds yearOverride.
+  const _idDateMap = {};
+  idEvents.forEach(x => { if (x.date) _idDateMap[x.id] = x.date; });
 
   // The Year field is left blank by default — it's only meant to fill a gap,
   // never to relabel something the system already knows (see
   // eventHasKnownYear's own comment). So if it WAS left blank and at least
   // one replay in this paste resolves to an event with no known date and
-  // isn't a GFWL season, there's no other way for it to land under a
-  // calendar year anywhere in the app — ask once, right now, instead of
-  // silently saving it yearless and leaving it to be noticed and fixed
-  // later via Deck Viewer's own "Set Year" control.
+  // isn't a GFWL season (and has no per-row date either), there's no other
+  // way for it to land under a calendar year anywhere in the app — ask
+  // once, right now, instead of silently saving it yearless and leaving it
+  // to be noticed and fixed later via Deck Viewer's own "Set Year" control.
   if (!_batchYear) {
-    const _anyUnresolved = ids.some(id => !eventHasKnownYear(_idEventMap[id] || _batchEventLabel || ''));
+    const _anyUnresolved = ids.some(id => !eventHasKnownYear(_idEventMap[id] || _batchEventLabel || '') && !_idDateMap[id]);
     if (_anyUnresolved) {
       const _askedYear = prompt(
         'One or more of these replays has no known event date (no recognized event ID, and not a GFWL season).\n\n'+
@@ -9090,7 +9159,7 @@ async function go() {
     // comment. A single paste can mix known events (FLC40, a GFWL season)
     // with unknown ones, and a typed Year must never relabel the known
     // ones just because it was typed for the unknown ones in the same run.
-    const _yearForThis = (_batchYear && !eventHasKnownYear(_replayEventLabel)) ? _batchYear : undefined;
+    const _yearForThis = !eventHasKnownYear(_replayEventLabel) ? (_idDateMap[result.id] || _batchYear || undefined) : undefined;
     const _timingInline = _tryComputeTimingInline(_plays, _activeBatch.player||'', _aliases, result.player1, result.player2, _parsedStore, _replayEventLabel, _yearForThis);
     _activeBatch.replays.push({ replayId:result.id, plays:_rpsPlays, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, parsed:_parsedStore, parsedP2:_parsedStoreP2||undefined, oppName:_oppName, eventLabel:_replayEventLabel, round:_replayRound, cardTiming:_timingInline||undefined, yearOverride:_yearForThis });
     // Save to server — server handles duplicate detection + cross-linking
@@ -9154,7 +9223,7 @@ async function go() {
         // Card Timing either, since eligibility is resolved from eventLabel).
         const _replayEventLabel2 = _idEventMap[result.id] || _batchEventLabel || '';
         const _replayRound2 = _idRoundMap[result.id] || '';
-        const _yearForThis2 = (_batchYear && !eventHasKnownYear(_replayEventLabel2)) ? _batchYear : undefined;
+        const _yearForThis2 = !eventHasKnownYear(_replayEventLabel2) ? (_idDateMap[result.id] || _batchYear || undefined) : undefined;
         const _timing2 = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _ps2, _replayEventLabel2, _yearForThis2);
         _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,parsed:_ps2,oppName:_pp2?_pp2.oppName:'',eventLabel:_replayEventLabel2,round:_replayRound2,yearOverride:_yearForThis2,cardTiming:_timing2||undefined});
         try {
@@ -21911,6 +21980,13 @@ async function addToBatch() {
   idEvents.forEach(x => { if (x.eventLabel) _idEventMapA[x.id] = x.eventLabel; });
   const _idRoundMapA = {};
   idEvents.forEach(x => { if (x.round) _idRoundMapA[x.id] = x.round; });
+  // Per-row pasted date (e.g. "url \t 4/4/2023 \t Ra 203") — see
+  // extractIdsWithEvents' own comment on how this format is detected. Takes
+  // priority over the batch-level Year field for whichever replay it's on,
+  // same "never overrides a known real event date" rule as everything else
+  // that feeds yearOverride.
+  const _idDateMapA = {};
+  idEvents.forEach(x => { if (x.date) _idDateMapA[x.id] = x.date; });
   // Learn the calendar date for any event code here we don't already know
   // — see learnUnknownEventDates above. (batch-event-label-inp may not be
   // filled yet this early, but addToBatch() re-reads and uses it below —
@@ -21932,6 +22008,12 @@ async function addToBatch() {
   // catches either — addReplayToBatchData's own dedup is scoped to one
   // batch too), double-counting that match in win/loss and deck stats.
   const existing = new Set((_activeBatch.replays||[]).map(r => r.replayId));
+  // Snapshot of what's already in THIS batch specifically, taken before the
+  // cross-batch additions below get merged into `existing` — needed to
+  // scope the "update eventLabel/date on an already-saved duplicate" path
+  // further down to replays this batch can actually PATCH directly, rather
+  // than reaching into some other batch of this player's.
+  const existingInThisBatch = new Set(existing);
   try {
     const playerNorm = (_activeBatch.player||'').trim().toLowerCase();
     const aliasNorms = (_activeBatch.aliases||[]).map(a => (a||'').trim().toLowerCase());
@@ -21955,19 +22037,31 @@ async function addToBatch() {
   } catch(e) { console.warn('[addToBatch] Cross-batch duplicate check failed, falling back to this batch only:', e.message); }
   const dupIds = ids.filter(id => existing.has(id));
   const newIds = ids.filter(id => !existing.has(id));
-  if (!newIds.length) {
+  // A duplicate that's (a) already in THIS batch (not some other batch of
+  // this player's — see existingInThisBatch's own comment) and (b) carries
+  // a new eventLabel and/or date in THIS paste gets its eventLabel/date
+  // UPDATED in place instead of just being skipped — the explicit "if the
+  // replays here are already on a profile they are being added to, add the
+  // replay data and change the eventID" request: re-pasting rank/date data
+  // (Ra/Obelisk/Slifer-style labels, or any per-row date) for replays
+  // already saved is how those get corrected/filled in after the fact.
+  const dupUpdates = dupIds.filter(id => existingInThisBatch.has(id) && (_idEventMapA[id] || _idDateMapA[id]));
+  const dupIdsNoUpdate = dupIds.filter(id => !dupUpdates.includes(id));
+  if (!newIds.length && !dupUpdates.length) {
     // Every return point below updates the status pill — it was left
     // showing "Loading batch..." forever on this specific path (the other
     // early-return paths above already call st() themselves), which looked
     // exactly like a hang even though the duplicate check had already
     // finished and correctly found nothing new to add.
-    st('All '+ids.length+' replay(s) already saved — nothing new to add.', 'var(--green)');
-    alert('All '+ids.length+' replay(s) are already in '+(_activeBatch.player||'this player')+'\'s saved replays.');
+    st('All '+ids.length+' replay(s) already saved, with nothing new to update either.', 'var(--green)');
+    alert('All '+ids.length+' replay(s) are already in '+(_activeBatch.player||'this player')+'\'s saved replays, and none of them have a new event label or date in this paste to update.');
     return;
   }
-  if (dupIds.length > 0) {
-    const proceed = confirm(dupIds.length+' replay(s) are already saved for '+(_activeBatch.player||'this player')+' (possibly in a different batch of theirs). They\'ll be skipped. Add the '+newIds.length+' new replay(s)?');
-    if (!proceed) { st('Cancelled — nothing added.', 'var(--muted)'); return; }
+  if (dupIdsNoUpdate.length > 0) {
+    const proceed = confirm(dupIdsNoUpdate.length+' replay(s) are already saved for '+(_activeBatch.player||'this player')+' (possibly in a different batch of theirs) with nothing new to update. They\'ll be skipped.'+
+      (newIds.length ? ' Add the '+newIds.length+' new replay(s)' : '')+
+      (newIds.length && dupUpdates.length ? ' and update the '+dupUpdates.length+' that have a new label/date' : (dupUpdates.length ? 'Update the '+dupUpdates.length+' that have a new label/date' : ''))+'?');
+    if (!proceed) { st('Cancelled — nothing added or updated.', 'var(--muted)'); return; }
   }
 
   // Card Timing is no longer an all-or-nothing prompt — it's computed
@@ -21987,7 +22081,7 @@ async function addToBatch() {
   // with no known date and isn't a GFWL season, ask now rather than saving
   // them yearless and leaving it to be noticed and fixed later.
   if (!_batchYearA) {
-    const _anyUnresolvedA = newIds.some(id => !eventHasKnownYear((_idEventMapA && _idEventMapA[id]) || _batchEventLabel || ''));
+    const _anyUnresolvedA = newIds.some(id => !eventHasKnownYear((_idEventMapA && _idEventMapA[id]) || _batchEventLabel || '') && !_idDateMapA[id]);
     if (_anyUnresolvedA) {
       const _askedYearA = prompt(
         'One or more of these replays has no known event date (no recognized event ID, and not a GFWL season).\n\n'+
@@ -22001,7 +22095,7 @@ async function addToBatch() {
 
   const btn = document.getElementById('gobtn');
   btn.disabled = true; btn.textContent = 'Adding...';
-  st('Adding '+newIds.length+' replay(s) to '+(_activeBatch.name||_activeBatch.player)+'...', 'var(--amber)');
+  st((newIds.length ? 'Adding '+newIds.length+' replay(s)' : 'Updating '+dupUpdates.length+' replay(s)')+' for '+(_activeBatch.name||_activeBatch.player)+'...', 'var(--amber)');
   if (!_activeBatch.replays) _activeBatch.replays = [];
 
   // Every replay that fails its server save gets tracked here. The local
@@ -22029,10 +22123,11 @@ async function addToBatch() {
     if (!_psA && !result.timedOut && (result.player1 || result.player2)) _mismatchCountAdd++;
     const _replayEventLabelA = (_idEventMapA && _idEventMapA[result.id]) || _batchEventLabel || '';
     const _replayRoundA = (_idRoundMapA && _idRoundMapA[result.id]) || '';
-    // Only actually apply the batch-level Year to THIS replay if its own
-    // event doesn't already have a known date — see eventHasKnownYear's own
-    // comment and go()'s identical guard.
-    const _yearForThisA = (_batchYearA && !eventHasKnownYear(_replayEventLabelA)) ? _batchYearA : undefined;
+    // Only actually apply a year to THIS replay if its own event doesn't
+    // already have a known date — see eventHasKnownYear's own comment and
+    // go()'s identical guard. A per-row pasted date (_idDateMapA) takes
+    // priority over the batch-level Year field — it's more specific.
+    const _yearForThisA = !eventHasKnownYear(_replayEventLabelA) ? (_idDateMapA[result.id] || _batchYearA || undefined) : undefined;
     const _timingAdd = _tryComputeTimingInline(result.allPlays||result.plays||[], _activeBatch.player||'', _activeBatch.aliases||[], result.player1, result.player2, _psA, _replayEventLabelA, _yearForThisA);
     const replayEntry = { replayId:result.id, plays:_rpsA, allPlays:[], timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psA, eventLabel:_replayEventLabelA, round:_replayRoundA, cardTiming:_timingAdd||undefined, yearOverride:_yearForThisA };
     _activeBatch.replays.push(replayEntry);
@@ -22056,9 +22151,57 @@ async function addToBatch() {
     if (i<newIds.length-1) await sleep(1200);
   }
 
+  // Apply updates to duplicates that carried a new eventLabel and/or date
+  // in this paste (see dupUpdates' own comment above) — this is the "if
+  // the replays here are already on a profile, add the replay data and
+  // change the eventID" behavior: re-pasting rank/date data for replays
+  // already saved corrects/fills in their label and date instead of being
+  // silently skipped like an ordinary no-op duplicate. Label goes through
+  // the lightweight per-batch /label route (same one Deck Viewer's own
+  // inline event-label edit uses); date goes through the global override
+  // registry via applyYearOverride (same mechanism Deck Viewer's "Set
+  // Year" uses) so it applies consistently everywhere this replay shows
+  // up, not just in this one batch.
+  const _failedUpdates = [];
+  for (let u=0; u<dupUpdates.length; u++) {
+    const id = dupUpdates[u];
+    st('Updating '+(u+1)+'/'+dupUpdates.length+' — '+id, 'var(--muted)');
+    const rep = _activeBatch.replays.find(r => r.replayId === id);
+    if (!rep) continue;
+    const newLabel = _idEventMapA[id];
+    const newDate = _idDateMapA[id];
+    try {
+      if (newLabel && newLabel !== rep.eventLabel) {
+        rep.eventLabel = newLabel;
+        const _labelRes = await fetch(API+'/batches/'+_activeBatch.id+'/replay/'+encodeURIComponent(id)+'/label', {
+          method:'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: newLabel })
+        });
+        if (!_labelRes.ok) throw new Error('label update HTTP '+_labelRes.status);
+      }
+      // Same "never override a known real date" guard as everywhere else —
+      // skip if this replay's (possibly just-updated) event already
+      // resolves to a real date on its own.
+      if (newDate && !eventHasKnownYear(rep.eventLabel)) {
+        await applyYearOverride({ replayId: id, player: _activeBatch.player }, newDate);
+      }
+    } catch(e) {
+      console.error('Failed to update replay', id, e);
+      _failedUpdates.push({ id, error: e.message });
+    }
+    if (u<dupUpdates.length-1) await sleep(600);
+  }
+
   clearForm();
   closeBatchPanel();
   btn.disabled = false; btn.textContent = '▶ Analyze';
+
+  if (_failedUpdates.length) {
+    alert(
+      '⚠ ' + _failedUpdates.length + ' of ' + dupUpdates.length + ' already-saved replay(s) FAILED to update with their new event label/date:\n\n' +
+      _failedUpdates.map(f => '• ' + f.id + ' — ' + f.error).join('\n') +
+      '\n\nRe-paste just those ID(s) with their date/label and try again.'
+    );
+  }
 
   if (_failedSaves.length) {
     // Don't let these silently vanish — a save error here means the replay
@@ -22074,7 +22217,7 @@ async function addToBatch() {
     );
     st((_activeBatch.name||_activeBatch.player)+' — '+_failedSaves.length+' of '+newIds.length+' FAILED to save (see popup)', 'var(--red)');
   } else {
-    st((_activeBatch.name||_activeBatch.player)+' — '+_activeBatch.replays.length+' replays total', 'var(--green)');
+    st((_activeBatch.name||_activeBatch.player)+' — '+_activeBatch.replays.length+' replays total'+(dupUpdates.length?' ('+dupUpdates.length+' updated)':''), 'var(--green)');
   }
   // Same staleness hazard as go() above — this "Add to existing batch"
   // path changed _activeBatch.id's saved replays too, so the shared
