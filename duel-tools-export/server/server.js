@@ -2377,6 +2377,12 @@ function crossLinkReplay(replayData, opponentUsername, originalBatchPlayer) {
           myDeckOverride: finalMyDeckOverride,
           oppDeckOverride: finalOppDeckOverride,
           eventLabel: existing.eventLabel || replayData.eventLabel || '',
+          // "the replay, the date, event id should get added to that
+          // profile" — eventLabel was already carried across above;
+          // yearOverride (the date) wasn't. Same "existing value first"
+          // rule as every other field here: a date already set directly
+          // on B's placeholder wins over whatever mirrors from A.
+          yearOverride: existing.yearOverride || replayData.yearOverride || undefined,
           resultOverride: finalResultOverride,
           scoreOverride:  finalScoreOverride,
           overrideNote:   finalOverrideNote,
@@ -2422,6 +2428,11 @@ function crossLinkReplay(replayData, opponentUsername, originalBatchPlayer) {
     parsed:      mirroredParsed,
     timedOut:    !!replayData.timedOut,
     eventLabel:  replayData.eventLabel || '',
+    // Same date as A's own copy — the client only ever sends yearOverride
+    // when the event doesn't already resolve to a known date (see
+    // eventHasKnownYear's callers in index.html), so nothing further needs
+    // checking here; just carry across whatever A was actually given.
+    yearOverride: replayData.yearOverride || undefined,
     oppName:     originalBatchPlayer || replayData.oppName || '',
     myDeckOverride:  replayData.oppDeckOverride || null,  // A's opp deck = B's my deck
     oppDeckOverride: replayData.myDeckOverride  || null,

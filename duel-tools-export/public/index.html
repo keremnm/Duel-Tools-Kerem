@@ -8069,11 +8069,14 @@ function gfwlTPRenderDecks(container, records, byPlayer) {
     decksTd.style.cssText = 'padding:8px;vertical-align:top';
     if (decks.length) {
       const pillWrap = document.createElement('div');
-      pillWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+      pillWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px';
       decks.forEach(d => {
         const pill = document.createElement('button');
-        pill.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:3px 9px;border-radius:12px;cursor:pointer;white-space:nowrap';
-        pill.innerHTML = '<span style="color:var(--text)">'+_escapeHtml(d.code||'deck')+'</span> — '+_escapeHtml(d.deckTypeOverride||'Unknown');
+        pill.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 14px;border-radius:14px;cursor:pointer;white-space:nowrap';
+        // Deck type leads (what it actually IS, at a glance) with the event
+        // code as secondary context — was event-code-first, which read
+        // backwards for scanning a row of several decks at once.
+        pill.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(d.deckTypeOverride||'Unknown')+'</span> <span style="color:var(--dim)">— '+_escapeHtml(d.code||'deck')+'</span>';
         pill.title = 'View decklist';
         pill.onmouseover = () => pill.style.borderColor = 'var(--amber)';
         pill.onmouseout  = () => pill.style.borderColor = 'var(--border)';
@@ -8101,7 +8104,7 @@ function gfwlTPRenderDecks(container, records, byPlayer) {
       scrapesBtn.textContent = '📼 Deck Scrapes';
       scrapesBtn.title = 'Browse '+playerName+"'s match history, most recent first";
       scrapesBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer';
-      scrapesBtn.onclick = () => gfwlTPShowDeckScrapes(playerName, playerMatches);
+      scrapesBtn.onclick = () => gfwlTPShowDeckScrapes(playerName);
       actionTd.appendChild(scrapesBtn);
     }
     tr.appendChild(actionTd);
@@ -8121,99 +8124,81 @@ function gfwlTPRenderDecks(container, records, byPlayer) {
 // matchup drill-down modal's visual pattern (gfwlTPShowMatchupMatches)
 // rather than the real Deck Viewer's hardcoded #match-list/#deck-display —
 // see gfwlTPRenderDecks' comment on why that one was left alone.
-function gfwlTPShowDeckScrapes(playerName, matches) {
-  const existing = document.getElementById('gfwl-tp-scrapes-overlay');
-  if (existing) existing.remove();
-  const sorted = [...(matches||[])].sort(compareRecordsRecentFirst);
-
-  const overlay = document.createElement('div');
-  overlay.id = 'gfwl-tp-scrapes-overlay';
-  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px';
-  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
-  const box = document.createElement('div');
-  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:720px;width:100%;max-height:85vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px';
-  overlay.appendChild(box);
-
-  const hdr = document.createElement('div');
-  hdr.style.cssText = 'display:flex;align-items:center;gap:10px;margin-bottom:4px;flex-wrap:wrap';
-  hdr.innerHTML = '<span style="font-family:monospace;font-weight:bold;font-size:14px;color:var(--text)">📼 Deck Scrapes — '+_escapeHtml(playerName)+'</span>'+
-    '<span style="font-family:monospace;font-size:11px;color:var(--muted)">'+sorted.length+' match'+(sorted.length===1?'':'es')+' — most recent first</span>';
-  const closeBtn = document.createElement('button');
-  closeBtn.textContent = '✕';
-  closeBtn.style.cssText = 'margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer';
-  closeBtn.onclick = () => overlay.remove();
-  hdr.appendChild(closeBtn);
-  box.appendChild(hdr);
-
-  if (!sorted.length) {
-    box.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px;padding:10px 0', textContent:'No matches on record for this player.' }));
-    document.body.appendChild(overlay);
+// Switches the app over to the REAL Deck Viewer page/tab, loaded with a
+// synthetic, read-only batch — rather than reimplementing card tiles, YDK
+// download, and event-grouped sorting a second time in a hand-built modal
+// (the first version of this did exactly that, and still looked/behaved
+// differently from the real thing). Reusing buildDeck()/
+// renderMatchSidebar()/selectMatch()/renderMatchDisplay() wholesale means
+// Deck Scrapes gets card tiles, the "↓ YDK"/"↓ All YDK" downloads, and the
+// event-ID-sorted sidebar (sortEventKeysWithGroups — see item 3) for free,
+// and can never drift from how the real Deck Viewer looks or behaves,
+// because it IS the real Deck Viewer.
+//
+// Data safety: the synthetic batch has isTemp:true — the SAME flag
+// dualParse temp batches already use throughout this file to suppress
+// every mutating control (Override Result, cache-migrate writes,
+// cleanup/retry saves, Edit, etc. — grep isTemp for the full list of
+// guards). A batch built by merging replays pulled from POSSIBLY SEVERAL
+// of this player's real batches must never let one of those controls fire
+// a save against the wrong batch id, and isTemp already prevents exactly
+// that everywhere in this file without any further changes needed here.
+//
+// onlyReplayIds (optional Set<string>): scopes the synthetic batch down to
+// just those replay ids — used by the Recent Trend popup (item 6) to open
+// Deck Scrapes pre-filtered to its own last-30-matches window instead of
+// this player's entire history.
+async function gfwlTPShowDeckScrapes(playerName, onlyReplayIds) {
+  if (!playerName) return;
+  st('Loading '+playerName+"'s match history...", 'var(--amber)');
+  const reg = window._playerRegistry && window._playerRegistry[playerName.toLowerCase().trim()];
+  const aliases = reg ? (reg.aliases||[]) : [];
+  let batches;
+  try {
+    batches = await getBatchesByPlayer([playerName, ...aliases]);
+  } catch(e) {
+    st('Failed to load match history: '+e.message, 'var(--red)');
+    return;
+  }
+  // Merge every replay from every one of this player's batches, deduping
+  // by replay id (the same replay can be cross-linked into more than one
+  // of their batches) — pickBetterReplayCopy is the same "don't let a
+  // plain untouched duplicate silently win over a copy someone corrected
+  // with an override or a merge" tiebreaker go()'s own cross-batch merge
+  // already uses.
+  const byId = {};
+  batches.forEach(b => (b.replays||[]).forEach(r => {
+    byId[r.replayId] = byId[r.replayId] ? pickBetterReplayCopy(byId[r.replayId], r) : r;
+  }));
+  let allReplays = Object.values(byId);
+  if (onlyReplayIds && onlyReplayIds.size) allReplays = allReplays.filter(r => onlyReplayIds.has(r.replayId));
+  if (!allReplays.length) {
+    st('No matches found for '+playerName, 'var(--amber)');
+    alert('No matches found for '+playerName+'.');
     return;
   }
 
-  // _looksLikeRealCardName defends against already-cached legacy parsed
-  // data (from before that guard existed in parseMatch) still carrying a
-  // raw-log-text "card name" in allMine/allOpp — see parseMatch's own
-  // comment on this for the full story.
-  const fmtCardList = cards => {
-    const clean = (cards||[]).filter(c => c && _looksLikeRealCardName(c.name));
-    if (!clean.length) return '<span style="color:var(--dim)">— no card data —</span>';
-    return clean.map(c => _escapeHtml(c.name) + (c.raw && c.raw > 1 ? ' ×'+c.raw : '')).join(', ');
+  _activeBatch = {
+    // Player-specific id (not a bare constant) so the year-filter's
+    // "don't re-default once already set for this batch" tracking
+    // (_recencyDefaultedFor, keyed by _batchIdentityKey) doesn't treat
+    // every player's Deck Scrapes view as the same batch.
+    id: '__deckscrapes__:'+playerName.toLowerCase().trim(), isTemp: true,
+    name: 'Deck Scrapes — '+playerName,
+    player: playerName, aliases, replays: allReplays,
   };
-
-  sorted.forEach(m => {
-    const row = document.createElement('div');
-    row.style.cssText = 'background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-family:monospace;font-size:11px';
-
-    const dateStr = getRecordSortDate(m) || '—';
-    const resultColor = m.matchWon ? 'var(--green)' : (m.matchLost ? 'var(--red)' : 'var(--muted)');
-    const resultText = m.matchWon ? 'W' : (m.matchLost ? 'L' : (m.result==='w'?'W':m.result==='l'?'L':'?'));
-    const myDeck = m.myDeck && m.myDeck!=='Unknown' ? m.myDeck : 'Unknown';
-    const oppDeck = m.oppDeck && m.oppDeck!=='Unknown' ? m.oppDeck : 'Unknown';
-
-    const top = document.createElement('div');
-    top.style.cssText = 'display:flex;align-items:center;gap:8px;cursor:pointer;flex-wrap:wrap';
-    top.innerHTML = '<span style="color:var(--dim);min-width:76px">'+_escapeHtml(dateStr)+'</span>'+
-      '<span style="color:'+resultColor+';font-weight:bold">'+resultText+' '+_escapeHtml(m.score||'')+'</span>'+
-      '<span style="color:var(--text)">vs '+_escapeHtml(m.oppName||'Unknown')+'</span>'+
-      '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:3px;padding:0 5px">'+_escapeHtml(myDeck)+'</span>'+
-      '<span style="font-size:10px;color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0 5px">vs '+_escapeHtml(oppDeck)+'</span>'+
-      (m.eventLabel ? '<span style="font-size:10px;color:var(--purple,#a78bfa)">🏆 '+_escapeHtml(m.eventLabel)+'</span>' : '');
-    const expandHint = document.createElement('span');
-    expandHint.style.cssText = 'margin-left:auto;color:var(--dim);font-size:10px;flex-shrink:0';
-    expandHint.textContent = '▸ cards';
-    top.appendChild(expandHint);
-    row.appendChild(top);
-
-    const detail = document.createElement('div');
-    detail.style.cssText = 'display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border2);gap:6px;flex-direction:column';
-    const myLine = document.createElement('div');
-    myLine.style.cssText = 'color:var(--muted)';
-    myLine.innerHTML = '<span style="color:var(--green)">My Deck ('+_escapeHtml(myDeck)+'):</span> '+fmtCardList(m.allMine);
-    const oppLine = document.createElement('div');
-    oppLine.style.cssText = 'color:var(--muted)';
-    oppLine.innerHTML = '<span style="color:var(--text)">Opp Deck ('+_escapeHtml(oppDeck)+'):</span> '+fmtCardList(m.allOpp);
-    detail.appendChild(myLine); detail.appendChild(oppLine);
-    if (m.replayId) {
-      const watchA = document.createElement('a');
-      watchA.textContent = '▶ Watch Replay';
-      watchA.href = 'https://www.duelingbook.com/replay?id='+encodeURIComponent(m.replayId);
-      watchA.target = '_blank'; watchA.rel = 'noopener';
-      watchA.style.cssText = 'color:var(--blue);font-size:10px;text-decoration:none;align-self:flex-start;border:1px solid var(--border);border-radius:4px;padding:3px 8px;margin-top:2px';
-      detail.appendChild(watchA);
-    }
-    row.appendChild(detail);
-
-    let open = false;
-    top.onclick = () => {
-      open = !open;
-      detail.style.display = open ? 'flex' : 'none';
-      expandHint.textContent = open ? '▾ cards' : '▸ cards';
-    };
-    box.appendChild(row);
-  });
-
-  document.body.appendChild(overlay);
+  _batchLocalEdits = false;
+  loadBatches();
+  buildDeck();
+  // Switch to the Deck Viewer tab — same logic selectMatch() already uses
+  // to jump there when a match is clicked from elsewhere.
+  if (!document.getElementById('pg-deck').classList.contains('on')) {
+    const deckBtn = document.querySelector('.ntab[onclick*="deck"]');
+    if (deckBtn) { deckBtn.classList.add('on'); document.querySelectorAll('.ntab').forEach(b=>{if(b!==deckBtn)b.classList.remove('on')}); }
+    document.querySelectorAll('.page').forEach(p=>p.classList.remove('on'));
+    document.getElementById('pg-deck').classList.add('on');
+  }
+  st('📼 Deck Scrapes — '+playerName+' ('+allReplays.length+' match'+(allReplays.length===1?'':'es')+')', 'var(--green)');
 }
 
 // ── "Recent Trend" popup (roadmap item 6) ───────────────────────────────────
@@ -8276,7 +8261,7 @@ function gfwlTPShowRecentTrend(playerName, last30) {
   const scrapesBtn = document.createElement('button');
   scrapesBtn.textContent = '📼 View Deck Scrapes (replays / event IDs)';
   scrapesBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:11px;padding:6px 10px;border-radius:4px;cursor:pointer;margin-top:4px';
-  scrapesBtn.onclick = () => { overlay.remove(); gfwlTPShowDeckScrapes(playerName, matches); };
+  scrapesBtn.onclick = () => { overlay.remove(); gfwlTPShowDeckScrapes(playerName, new Set(matches.map(r=>r.replayId).filter(Boolean))); };
   box.appendChild(scrapesBtn);
 
   if (!document.body.contains(overlay)) document.body.appendChild(overlay);
@@ -9321,8 +9306,55 @@ async function go() {
   const _skippedMismatch = [];
 
   // Pass 1
+  let _alreadySavedSkipped = 0, _alreadySavedUpdated = 0;
   for (let i=0; i<ids.length; i++) {
     if (_stopping) break;
+    const _idNow = ids[i];
+    // "New Batch" can land here via the merge-into-existing-batch path
+    // above (this player already has a batch, so these pasted ids can
+    // include ones ALREADY saved on it) — before this check, every single
+    // one of them got blindly re-fetched from DuelingBook and re-parsed
+    // from scratch regardless, which (a) wasted a full network+parse pass
+    // on data that was already fine, and worse, (b) line 9331 below wiped
+    // the existing entry and replaced it with a fresh one built only from
+    // THIS paste's own columns — so a replay that already had a correct
+    // eventLabel/yearOverride/cardTiming, pasted again on a row with a
+    // blank label/date column, would have that data silently DISCARDED.
+    // If it's already saved and still usable (replayNeedsRetry says no —
+    // same "is this actually broken" check the NEEDS RETRY panel uses),
+    // skip the fetch/parse entirely and just patch in eventLabel/date if
+    // this paste actually has something NEW for it — never touching
+    // its already-computed cardTiming/parsed data at all. Mirrors
+    // addToBatch()'s own dupUpdates path (see its comment there).
+    const _existingEntry = (_activeBatch.replays||[]).find(r => r.replayId === _idNow);
+    if (_existingEntry && !replayNeedsRetry(_existingEntry)) {
+      const _newLabel = _idEventMap[_idNow];
+      const _newDate  = _idDateMap[_idNow];
+      let _didUpdate = false;
+      if (_newLabel && _newLabel !== _existingEntry.eventLabel) {
+        _existingEntry.eventLabel = _newLabel;
+        _didUpdate = true;
+        try {
+          const _saveId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
+          const _lblRes = await fetch(API+'/batches/'+_saveId+'/replay/'+encodeURIComponent(_idNow)+'/label', {
+            method:'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: _newLabel })
+          });
+          if (!_lblRes.ok) console.warn('[go] label update HTTP', _lblRes.status, 'for', _idNow);
+        } catch(e) { console.warn('[go] Failed to update label for already-saved replay', _idNow, e.message); }
+      }
+      // Same "never override a known real date" guard as everywhere else.
+      if (_newDate && _newDate !== _existingEntry.yearOverride && !eventHasKnownYear(_existingEntry.eventLabel)) {
+        _didUpdate = true;
+        try { await applyYearOverride({ replayId: _idNow, player: _activeBatch.player }, _newDate); _existingEntry.yearOverride = _newDate; }
+        catch(e) { console.warn('[go] Failed to update date for already-saved replay', _idNow, e.message); }
+      }
+      if (_didUpdate) _alreadySavedUpdated++; else _alreadySavedSkipped++;
+      st(`Skipping already-saved ${i+1}/${ids.length} — ${_idNow}`, 'var(--muted)');
+      qi(`Pass 1 of 2 &nbsp;·&nbsp; <b>${i+1}/${ids.length}</b>`);
+      pb(Math.round(((i+1)/ids.length)*50));
+      continue;
+    }
+
     st(`Loading ${i+1}/${ids.length} — ${ids[i]}`, 'var(--muted)');
     qi(`Pass 1 of 2 &nbsp;·&nbsp; <b>${i+1}/${ids.length}</b>`);
     const result = await loadReplay(ids[i]);
@@ -22333,7 +22365,32 @@ async function addToBatch() {
   // replay data and change the eventID" request: re-pasting rank/date data
   // (Ra/Obelisk/Slifer-style labels, or any per-row date) for replays
   // already saved is how those get corrected/filled in after the fact.
-  const dupUpdates = dupIds.filter(id => existingInThisBatch.has(id) && (_idEventMapA[id] || _idDateMapA[id]));
+  // Must compare against what's ALREADY stored, not just check whether
+  // this paste happens to carry a label/date at all — a re-paste of the
+  // exact same label/date (nothing actually new) was incorrectly landing
+  // here before, which meant dupIdsNoUpdate could end up empty and the
+  // "N duplicate(s) will be skipped" confirm below never appeared at all,
+  // even though nothing was really changing. A real no-op duplicate must
+  // still fall into dupIdsNoUpdate so that confirm shows up.
+  const dupUpdates = dupIds.filter(id => {
+    if (!existingInThisBatch.has(id)) return false;
+    const rep = _activeBatch.replays.find(r => r.replayId === id);
+    if (!rep) return false;
+    const newLabel = _idEventMapA[id];
+    const newDate  = _idDateMapA[id];
+    const labelChanged = !!newLabel && newLabel !== rep.eventLabel;
+    // "it needs to check the year. if it already has an eventID then no
+    // need to check it" — check against the EFFECTIVE label (the new one
+    // about to be applied, if any, else what's already on the replay),
+    // same as the real update loop below already does once the label's
+    // been mutated in place (see its own "never override a known real
+    // date" comment) and the same guard go()'s Pass 1 skip-branch uses.
+    // Without this, a replay whose label paste just resolved it to a real
+    // known date would still get flagged here as needing a year check.
+    const effectiveLabel = newLabel || rep.eventLabel;
+    const dateChanged  = !!newDate && newDate !== rep.yearOverride && !eventHasKnownYear(effectiveLabel);
+    return labelChanged || dateChanged;
+  });
   const dupIdsNoUpdate = dupIds.filter(id => !dupUpdates.includes(id));
   if (!newIds.length && !dupUpdates.length) {
     // Every return point below updates the status pill — it was left
@@ -22345,10 +22402,20 @@ async function addToBatch() {
     alert('All '+ids.length+' replay(s) are already in '+(_activeBatch.player||'this player')+'\'s saved replays, and none of them have a new event label or date in this paste to update.');
     return;
   }
-  if (dupIdsNoUpdate.length > 0) {
-    const proceed = confirm(dupIdsNoUpdate.length+' replay(s) are already saved for '+(_activeBatch.player||'this player')+' (possibly in a different batch of theirs) with nothing new to update. They\'ll be skipped.'+
+  // "duplicate popup should still pop up, it should just say how many if
+  // any need to be updated (eventID or Year)" — this must show whenever
+  // there ARE duplicates in this paste at all, not just when some of them
+  // need nothing (dupIdsNoUpdate used to be the sole gate, so a paste where
+  // every single duplicate happened to need an update skipped this
+  // confirmation entirely and just went ahead silently).
+  if (dupIds.length > 0) {
+    const proceed = confirm(
+      dupIds.length+' of the pasted replay(s) are already saved for '+(_activeBatch.player||'this player')+' (possibly in a different batch of theirs). '+
+      (dupUpdates.length ? dupUpdates.length+' need'+(dupUpdates.length===1?'s':'')+' to be updated (eventID or Year)' : 'None need any update')+
+      (dupIdsNoUpdate.length ? ', and '+dupIdsNoUpdate.length+' will be skipped as-is (already correct).' : '.')+
       (newIds.length ? ' Add the '+newIds.length+' new replay(s)' : '')+
-      (newIds.length && dupUpdates.length ? ' and update the '+dupUpdates.length+' that have a new label/date' : (dupUpdates.length ? 'Update the '+dupUpdates.length+' that have a new label/date' : ''))+'?');
+      (newIds.length && dupUpdates.length ? ' and update the '+dupUpdates.length+' duplicate(s) that need it' : (dupUpdates.length ? ' Update the '+dupUpdates.length+' duplicate(s) that need it' : ''))+'?'
+    );
     if (!proceed) { st('Cancelled — nothing added or updated.', 'var(--muted)'); return; }
   }
 
@@ -22424,8 +22491,19 @@ async function addToBatch() {
       const _saveRes = await fetch(API+'/batches/'+_saveId+'/replay', {
         method:'POST', headers: authHeaders(),
         body: JSON.stringify({ replayId:result.id, plays:_rpsA, allPlays:[],
+          // Cross-linking (mirroring this replay, with its date/event ID,
+          // onto a matching opponent profile/alias) used to be explicitly
+          // disabled here via noCrossLink:true — "Add to Existing Batch"
+          // was the one import path that never got it, unlike go()'s New
+          // Batch flow. Per the explicit ask ("when a replay is added ...
+          // one of the db usernames is a player profile or alias of a
+          // player profile, the replay, the date, event id should get
+          // added to that profile"), this now goes through the exact same
+          // server-side crossLinkReplay() path go() already uses — it's
+          // already gated server-side to only fire for a genuinely NEW
+          // replay (never a duplicate), so this can't double up.
           timedOut:result.timedOut, player1:result.player1||null, player2:result.player2||null,
-          oppName:_oppName, noCrossLink:true, eventLabel:_replayEventLabelA, round:_replayRoundA,
+          oppName:_oppName, eventLabel:_replayEventLabelA, round:_replayRoundA,
           parsed:_psA, cardTiming:_timingAdd||undefined, yearOverride:_yearForThisA })
       });
       if (!_saveRes.ok) {
