@@ -3436,6 +3436,33 @@ function fetchWithTimeout(url, opts, timeoutMs) {
   return fetch(url, { ...(opts||{}), signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
+// Retries a JSON fetch once (after a short pause) before giving up — "load
+// batch" requests ("sometimes it fails to load batch") would otherwise get
+// exactly one shot at the server: a single dropped connection, a slow cold
+// response, or one bad beat and the whole call failed outright even though
+// the exact same request would plainly have worked a moment later. Used
+// only on the handful of core "load a batch" fetches below (the Profiles
+// grid list, opening one profile, Add to Existing Batch's target-batch
+// load) rather than blanket-wrapping every fetch() in this file — a
+// genuinely broken request (bad id, 404, real server error) still fails on
+// the retry too, it just isn't punished for a single transient hiccup.
+async function fetchJsonWithRetry(url, opts, retries, delayMs) {
+  retries = retries == null ? 1 : retries;
+  delayMs = delayMs == null ? 900 : delayMs;
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, opts);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
+    } catch(e) {
+      lastErr = e;
+      if (attempt < retries) await new Promise(r => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 // ══════════════════════════════════════════════════════════════════════
 // BATCH MANAGEMENT
 // ══════════════════════════════════════════════════════════════════════
@@ -7768,6 +7795,13 @@ async function gfwlTPLoadData() {
   const wantedNames = [...new Set(Object.keys(rosterAliasMap))];
   try {
     const bList = await getBatchesByPlayer(wantedNames);
+    // Same main-thread-yielding guard as openProfile()'s own record-building
+    // loop (see its comment) — a whole roster's combined replay count can
+    // run into the thousands, and building every one of them in one
+    // uninterrupted synchronous pass can block the tab long enough to look
+    // like it's hung or crashed.
+    const _yieldEvery = 150;
+    let _tpRecCount = 0;
     for (const b of bList) {
       const pLower = (b.player||'').toLowerCase().trim();
       const rEntry = rosterAliasMap[pLower];
@@ -7778,6 +7812,7 @@ async function gfwlTPLoadData() {
       for (const r of (b.replays||[])) {
         const rec = buildMatchRecord(r, rEntry.player, []);
         if (rec) _gfwlTP.recordsByPlayer[canon].push(rec);
+        if (++_tpRecCount % _yieldEvery === 0) await new Promise(res => setTimeout(res, 0));
       }
     }
   } catch(e) {
@@ -18326,8 +18361,7 @@ async function getBatchesByPlayer(names) {
   const list = (names||[]).map(n => (n||'').trim()).filter(Boolean);
   if (!list.length) return [];
   try {
-    const res = await fetch(API+'/batches/by-player?names='+encodeURIComponent(list.join(',')));
-    const data = await res.json();
+    const data = await fetchJsonWithRetry(API+'/batches/by-player?names='+encodeURIComponent(list.join(',')));
     return Array.isArray(data) ? data : [];
   } catch(e) {
     console.warn('[getBatchesByPlayer] load failed:', e.message);
@@ -18509,11 +18543,10 @@ async function getBatchesByIds(ids) {
   }
   if (!missing.length) return out;
   try {
-    const res = await fetch(API+'/batches/bulk', {
+    const list = await fetchJsonWithRetry(API+'/batches/bulk', {
       method: 'POST', headers: authHeaders(),
       body: JSON.stringify({ ids: missing }),
     });
-    const list = await res.json();
     if (Array.isArray(list)) out.push(...list);
   } catch(e) {
     console.warn('[BatchesByIds] load failed:', e.message);
@@ -22267,10 +22300,11 @@ async function addToBatch() {
   if (memBatch && memBatch.replays) {
     targetBatch = memBatch;
   } else {
-    // Fetch full batch from server
+    // Fetch full batch from server — retried once on a transient failure
+    // (see fetchJsonWithRetry's own comment), so one dropped connection
+    // doesn't fail this outright when a moment later it would have worked.
     try {
-      const r = await fetch(API+'/batches/'+selectedBatchId);
-      targetBatch = await r.json();
+      targetBatch = await fetchJsonWithRetry(API+'/batches/'+selectedBatchId);
     } catch(e) { st('Could not load batch from server: '+e.message, 'var(--red)'); return; }
   }
   if (!targetBatch || !targetBatch.id) { st('Batch not found.', 'var(--red)'); return; }
@@ -25899,8 +25933,10 @@ async function loadProfiles() {
   grid.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:20px">Loading profiles...</div>';
 
   try {
-    const res = await fetch(API + '/batches');
-    const serverList = await res.json();
+    // Retried once on a transient failure — see fetchJsonWithRetry's own
+    // comment — so a single dropped connection doesn't land the whole
+    // Profiles grid on an error state when a moment later it would load.
+    const serverList = await fetchJsonWithRetry(API + '/batches');
 
     if (!serverList.length && !_activeBatch) {
       grid.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px">No profiles yet. Analyze or import a batch first.</div>';
@@ -27072,6 +27108,32 @@ Adding new ones will retroactively scan all saved replays.`,
 }
 
 async function openProfile(player, batches, records) {
+  // Flip to the profile view and show a loading state IMMEDIATELY, before
+  // any network fetch or per-replay record-building below — a click here
+  // used to leave the browser grid sitting there with zero visible change
+  // until the ENTIRE async load (network round trip + parsing every one of
+  // this player's replays into a record) finished, which for a data-heavy
+  // veteran player's profile can take a couple of seconds and looks exactly
+  // like the click didn't register at all ("clicking on a profile doesn't
+  // open it right away"). Flipping the view first, then yielding one frame
+  // so the browser actually paints it before the heavy work starts, makes
+  // the open feel instant even when the underlying load still takes a
+  // moment — same "paint first, then work" fix as a normal website's own
+  // loading skeleton.
+  const _pvBrowserEarly = document.getElementById('profile-browser');
+  const _pvViewEarly    = document.getElementById('profile-view');
+  if (_pvBrowserEarly) _pvBrowserEarly.style.display = 'none';
+  if (_pvViewEarly)    _pvViewEarly.style.display    = 'flex';
+  const _pvNameEarly = document.getElementById('profile-view-name');
+  if (_pvNameEarly) _pvNameEarly.textContent = player;
+  const _pvMetaEarly = document.getElementById('profile-view-meta');
+  if (_pvMetaEarly) _pvMetaEarly.textContent = 'Loading…';
+  const _pvUpdEarly = document.getElementById('profile-view-updated');
+  if (_pvUpdEarly) _pvUpdEarly.textContent = '';
+  const _pvMatchesEarly = document.getElementById('profile-all-matches');
+  if (_pvMatchesEarly) _pvMatchesEarly.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:20px">Loading '+_escapeHtml(player)+'\'s matches…</div>';
+  await new Promise(res => requestAnimationFrame(res));
+
   // Use _matches directly if this is the active player — fastest and most accurate
   if (_matches && _matches.length && _activeBatch && _activeBatch.player === player) {
     records = _matches.map(m => ({
@@ -27113,6 +27175,20 @@ async function openProfile(player, batches, records) {
       return (window._playerRegistry && window._playerRegistry[key])
         ? (window._playerRegistry[key].aliases||[]) : [];
     })();
+    // Yielded every _yieldEvery replays below — a veteran player with a
+    // long history can have thousands of replays here, and buildMatchRecord
+    // isn't free (it can self-heal legacy raw data, classify decks, etc.).
+    // Running that whole loop in one uninterrupted synchronous block used
+    // to freeze the tab for the entire duration with nothing on screen but
+    // the "Loading…" text painted above — long enough, on a big enough
+    // profile, to look indistinguishable from the tab having crashed, and a
+    // long enough main-thread block is exactly the kind of thing that makes
+    // Chrome's own memory/responsiveness watchdogs more likely to actually
+    // kill the tab. A short `setTimeout(0)` yield periodically hands control
+    // back to the browser (paint, GC, input) without changing anything
+    // about what gets built or in what order.
+    const _yieldEvery = 150;
+    let _recBuiltCount = 0;
     for (const batch of batches) {
       for (const r of (batch.replays||[])) {
         // Pass the batch so any still-legacy (raw allPlays, un-migrated)
@@ -27122,6 +27198,7 @@ async function openProfile(player, batches, records) {
         // by every user, forever.
         const m = buildMatchRecord(r, player, _openAliases, batch);
         if (m) records.push(m);
+        if (++_recBuiltCount % _yieldEvery === 0) await new Promise(res => setTimeout(res, 0));
       }
     }
   }
