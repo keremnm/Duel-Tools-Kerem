@@ -23678,10 +23678,58 @@ async function showEventIssuesModal(ev) {
   }
 
   const countEl = document.createElement('div');
-  countEl.style.cssText = 'font-size:11px;color:var(--muted);font-family:monospace;flex-shrink:0';
-  countEl.textContent = issueRows.length+' player'+(issueRows.length!==1?'s':'')+' with an issue:';
+  countEl.style.cssText = 'font-size:11px;color:var(--muted);font-family:monospace;flex-shrink:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+  const countTextEl = document.createElement('span');
+  countTextEl.textContent = issueRows.length+' player'+(issueRows.length!==1?'s':'')+' with an issue:';
+  countEl.appendChild(countTextEl);
   bodyEl.innerHTML = '';
   bodyEl.appendChild(countEl);
+
+  // "Check All Missing Decklists" — the per-row Check → button for a
+  // "Missing decklist" issue just opens that deck's own view
+  // (eventsShowDeck), whose GET /api/events/:code/deck/:deckId route
+  // lazy-fetches + caches the YDK from Format Library the first time
+  // anyone opens it (see that route's own comment) — which is the actual
+  // mechanism that "clears" a missing-decklist flag, not anything special
+  // about viewing it. Doing that one deck at a time for every flagged
+  // player was the explicit ask to fix: this does the exact same
+  // lazy-fetch call, in sequence, for every "Missing decklist" row here,
+  // then reopens this modal fresh (server truth) so whatever actually got
+  // found drops off the list. Gated to miner+ since only a miner's request
+  // triggers the server's lazy fetch at all (see isMiner(req) there) — a
+  // non-miner account clicking this would just get "0 found" for every row.
+  const missingDecklistRows = issueRows.filter(({ issues }) => issues.some(i => i.label === 'Missing decklist'));
+  if (missingDecklistRows.length && isMinerRole(_userRole)) {
+    const checkAllBtn = document.createElement('button');
+    checkAllBtn.textContent = '⟳ Check All Missing Decklists ('+missingDecklistRows.length+')';
+    checkAllBtn.title = 'Opens each of these players\' deck data one at a time (same as clicking Check → on each) so any decklist already cached on Format Library gets pulled in, without doing it one by one.';
+    checkAllBtn.style.cssText = 'background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;font-weight:bold;padding:5px 10px;border-radius:5px;cursor:pointer;white-space:nowrap';
+    checkAllBtn.onclick = async () => {
+      checkAllBtn.disabled = true;
+      let found = 0, stillMissing = 0;
+      for (let i = 0; i < missingDecklistRows.length; i++) {
+        const { deck: d } = missingDecklistRows[i];
+        const who = d.trackedPlayer || d.builderName || 'player';
+        checkAllBtn.textContent = '⟳ Checking '+(i+1)+'/'+missingDecklistRows.length+' — '+who+'…';
+        try {
+          const r = await fetch(API+'/events/'+encodeURIComponent(ev.code)+'/deck/'+encodeURIComponent(d.deckId), { headers: authHeaders() });
+          const dd = await r.json().catch(()=>({}));
+          if (r.ok && dd.deck && dd.deck.ydkData) found++; else stillMissing++;
+        } catch(e) { stillMissing++; }
+        // Paced the same way every other Format Library-backed bulk loop in
+        // this app is (go()'s FL replay fetches, FL event imports, etc.) —
+        // one request at a time with a short gap, not a burst.
+        if (i < missingDecklistRows.length - 1) await new Promise(res => setTimeout(res, 500));
+      }
+      // Reopen this exact modal fresh instead of hand-patching rows here —
+      // every row reflects real server state either way (resolved ones
+      // drop off, anything still missing stays, exactly like a manual
+      // re-check would show).
+      await showEventIssuesModal(ev);
+      st(found+' decklist(s) found'+(stillMissing?', '+stillMissing+' still not on Format Library yet':'')+' for '+ev.code+'.', found ? 'var(--green)' : 'var(--amber)');
+    };
+    countEl.appendChild(checkAllBtn);
+  }
 
   issueRows.forEach(({ deck: d, issues }) => {
     const row = document.createElement('div');
