@@ -18325,15 +18325,29 @@ async function getAllBatchesFull(force) {
   if (_allBatchesFullLoading && !force) return _allBatchesFullLoading;
   _allBatchesFullLoading = (async () => {
     try {
-      const res = await fetch(API+'/batches/all-full');
-      const list = await res.json();
+      // Retried once on a transient failure (fetchJsonWithRetry) — this one
+      // request covers EVERY batch system-wide (500+MB and still growing),
+      // so it's the single most likely "load batch" fetch in this app to
+      // hit a dropped connection or a slow cold response.
+      const list = await fetchJsonWithRetry(API+'/batches/all-full');
       _allBatchesFullCache = Array.isArray(list) ? list : [];
     } catch(e) {
+      // A failed load must NOT get cached as "the system has zero
+      // batches" — leaving _allBatchesFullCache untouched here (still null
+      // on a first attempt, or still whatever it held before) is the whole
+      // fix: it means the NEXT call genuinely retries instead of trusting
+      // this one failure for the rest of the session. The bug this is
+      // fixing: `_allBatchesFullCache = _allBatchesFullCache || []` used to
+      // run here, which on a first-ever failure set the cache to a real,
+      // truthy `[]` — and since `if (_allBatchesFullCache && !force)` above
+      // treats any truthy value (including an empty array) as "already
+      // loaded," every later caller in this same session (Export, GFWL
+      // Season Stats, etc.) got silently handed "zero batches" forever
+      // after just one hiccup, with nothing on screen ever saying why.
       console.warn('[AllBatchesFull] load failed:', e.message);
-      _allBatchesFullCache = _allBatchesFullCache || [];
     }
     _allBatchesFullLoading = null;
-    return _allBatchesFullCache;
+    return _allBatchesFullCache || [];
   })();
   return _allBatchesFullLoading;
 }
@@ -23992,6 +24006,19 @@ async function exportEventReplaysXLSX(code) {
     // one request per tracked player (a 54-entrant event would otherwise
     // mean 54 separate fetches just to build this one file).
     const allFull = await getAllBatchesFull().catch(() => []);
+    // An empty result here almost always means the fetch itself failed
+    // (see getAllBatchesFull's own comment on why a load failure no longer
+    // gets cached as "zero batches") rather than every tracked player in
+    // this event genuinely having no replays on record anywhere — the
+    // Players tab's own ✓/✗ Replays column is computed server-side per
+    // event and would already be showing ✗ for everyone if that were
+    // really true. Report it as a load failure, worth just retrying,
+    // instead of silently falling through to the misleading "no replays
+    // on record for any tracked player" message at the end of this loop.
+    if (!allFull.length) {
+      st('Could not load the replay dataset from the server — try clicking Export again in a moment.', 'var(--red)');
+      return;
+    }
 
     const wb = XLSX.utils.book_new();
     const usedNames = new Set();
