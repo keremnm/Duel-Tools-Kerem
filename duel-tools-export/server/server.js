@@ -158,6 +158,58 @@ const KNOWN_EVENT_DATES = {
   'GER-POTRS 3':         { date: '2025-09-01', name: 'Pot Racing Series 03',        replays: 17  },
   'GER-POTRS 2':         { date: '2025-08-01', name: 'Pot Racing Series 02',        replays: 11  },
   'GER-POTRS 1':         { date: '2025-07-01', name: 'Pot Racing Series 01',        replays: 17  },
+
+  // ── Added 2026-12-07 from user-supplied EventID/Date table ────────────────
+  // GGN2026 is the FormatLibrary-imported code for German Goat Nationals 2026
+  // (already sitting in the Events tab from that FL import — this entry is
+  // just the catalog/self-heal record, it does NOT touch or recreate that
+  // Events tab entry). Same tournament, same date, as the already-registered
+  // 'GER-NATS26' above — that's presumably the literal eventID tag used
+  // inside the replay-level CSV data, a different string from the FL code.
+  'GGN2026':             { date: '2026-11-01', name: 'German Goat Nationals 2026' },
+
+  // The user's list spelled the GLITCH and single-digit POTRS codes
+  // differently than what was already registered above (prefixed
+  // 'GER-GLITCH NN' here vs bare 'GLITCH NN' above; zero-padded
+  // 'GER-POTRS 0N' here vs 'GER-POTRS N' above) but with IDENTICAL dates for
+  // every one that overlaps — so these look like the same events, just
+  // written with different literal spelling/padding in this message than
+  // whatever the actual replay-CSV eventID tag uses. Rather than guess which
+  // spelling is the one that'll actually show up on import, both are kept
+  // side by side (purely additive, nothing above was changed or removed) so
+  // a match lands either way.
+  'GER-GLITCH 16':       { date: '2026-11-01', name: 'GLITCH 16',                   replays: 12  },
+  'GER-GLITCH 15':       { date: '2026-10-01', name: 'GLITCH 15',                   replays: 10  },
+  'GER-GLITCH 14':       { date: '2026-10-01', name: 'GLITCH 14',                   replays: 16  },
+  'GER-GLITCH 13':       { date: '2026-10-01', name: 'GLITCH 13',                   replays: 15  },
+  'GER-GLITCH 12':       { date: '2026-09-01', name: 'GLITCH 12',                   replays: 12  },
+  'GER-GLITCH 11':       { date: '2026-09-01', name: 'GLITCH 11',                   replays: 11  },
+  'GER-GLITCH 10':       { date: '2026-09-01', name: 'GLITCH 10',                   replays: 5   },
+  'GER-GLITCH 09':       { date: '2026-09-01', name: 'GLITCH 09',                   replays: 10  },
+  'GER-GLITCH 08':       { date: '2026-09-01', name: 'GLITCH 08',                   replays: 15  },
+  'GER-GLITCH 07':       { date: '2026-08-01', name: 'GLITCH 07',                   replays: 15  },
+  // New code not seen before — kept exactly as given (possibly a combined/
+  // aliased id for two merged event numbers); expected replay count unknown.
+  'GER-GLITCH 06,66':    { date: '2026-08-01', name: 'GLITCH 06,66' },
+  'GER-GLITCH 06':       { date: '2026-08-01', name: 'GLITCH 06',                   replays: 16  },
+  'GER-GLITCH 05':       { date: '2026-08-01', name: 'GLITCH 05',                   replays: 6   },
+  'GER-GLITCH 04':       { date: '2026-07-01', name: 'GLITCH 04',                   replays: 12  },
+  'GER-GLITCH 03':       { date: '2026-07-01', name: 'GLITCH 03',                   replays: 13  },
+  'GER-GLITCH 02':       { date: '2026-07-01', name: 'GLITCH 02',                   replays: 8   },
+  'GER-GLITCH 01':       { date: '2026-07-01', name: 'GLITCH 01',                   replays: 6   },
+
+  'GER-POTRS 09':        { date: '2026-04-01', name: 'Pot Racing Series 09',        replays: 45  },
+  'GER-POTRS 08':        { date: '2026-03-01', name: 'Pot Racing Series 08',        replays: 40  },
+  'GER-POTRS 07':        { date: '2026-02-01', name: 'Pot Racing Series 07',        replays: 45  },
+  'GER-POTRS 06':        { date: '2026-01-01', name: 'Pot Racing Series 06',        replays: 51  },
+  'GER-POTRS 05':        { date: '2025-12-01', name: 'Pot Racing Series 05',        replays: 20  },
+  'GER-POTRS 04':        { date: '2025-11-01', name: 'Pot Racing Series 04',        replays: 18  },
+  'GER-POTRS 03':        { date: '2025-09-01', name: 'Pot Racing Series 03',        replays: 17  },
+  'GER-POTRS 02':        { date: '2025-08-01', name: 'Pot Racing Series 02',        replays: 11  },
+  'GER-POTRS 01':        { date: '2025-07-01', name: 'Pot Racing Series 01',        replays: 17  },
+  // GER-LCQ 3/2/1 and GER-POTRS 15 (3v3)/14/13/12/11/10 from the user's list
+  // matched an already-registered entry above exactly (same spelling, same
+  // date) — nothing to add for those.
 };
 
 // Self-heal pass for KNOWN_EVENT_DATES — run once at startup (see initDB())
@@ -4457,6 +4509,20 @@ const server = http.createServer(async (req, res) => {
         // see PATCH /api/events/:code/ignore-decklists and the
         // 'replay_only' status branch in computeEventStatus above.
         ignoreDecklists: !!ev.ignoreDecklists,
+        // Whether ANYTHING is actually tagged to this event code anywhere
+        // in the system — a real decklist bracket (deckCount>0) or at
+        // least one player's replay (buildEventReplayCoverageIndex). Lets
+        // the client tell a genuinely empty stub apart from a real,
+        // 'error'-status event that just hasn't been marked
+        // replay-data-only yet (see eventsRenderList's own hide-empty
+        // filter). POST /api/events/:code/ensure (Add Event Data CSV)
+        // registers every distinct event-ID string it finds in an imported
+        // file the moment the file is read — including a stray/garbled
+        // value that was never really a tournament code — so a stub with
+        // zero decks AND zero replay coverage is never a real event
+        // "found on Format Library or imported from a CSV" with any actual
+        // content behind it; it's just that side effect.
+        hasAnyData: (ev.decks||[]).length > 0 || !!(replayCoverageIndex[ev.code] && replayCoverageIndex[ev.code].hasReplay.size),
       };
     });
     return json(res, 200, { events: list, total: list.length });
@@ -4496,6 +4562,21 @@ const server = http.createServer(async (req, res) => {
     // (computeEventStatus) now shares this exact same coverage data instead
     // of drawing its own separate, looser "does a profile exist" conclusion.
     const replayCoverage = buildEventReplayCoverageIndex()[code] || { hasReplay: new Set(), needsReview: new Set(), aliasError: new Set() };
+    // Built once per request (not per deck) — same "one pass over
+    // db.batches instead of N" shape as replayCoverageIndex above. Backs
+    // each deck's trackedPlayerBatchIds below, which is what lets the
+    // client's Export button fetch exactly the batches this event's own
+    // tracked players actually own (via POST /api/batches/bulk /
+    // getBatchesByIds) instead of GET /api/batches/all-full — pulling the
+    // ENTIRE system's replay data (500+MB and still growing) just to
+    // build one event's export, which is slow/fragile enough on a big
+    // enough dataset to fail outright.
+    const batchIdsByName = {};
+    for (const b of Object.values(db.batches)) {
+      const bn = (b.player||'').toLowerCase();
+      if (!bn) continue;
+      (batchIdsByName[bn] || (batchIdsByName[bn] = [])).push(b.id);
+    }
     const decks = (ev.decks||[]).map(d => {
       const playerEntry = findPlayerByBuilderName(d.builderName);
       // hasReplays: does this player (alias-aware) have at least one saved
@@ -4532,6 +4613,12 @@ const server = http.createServer(async (req, res) => {
         needsReview = coverageNeedsReview.has(raw) || coverageNeedsReview.has(rawAlt);
         aliasError = coverageAliasError.has(raw) || coverageAliasError.has(rawAlt);
       }
+      let trackedPlayerBatchIds = [];
+      if (playerEntry) {
+        const ids = new Set();
+        for (const n of playerNames(playerEntry)) for (const id of (batchIdsByName[n]||[])) ids.add(id);
+        trackedPlayerBatchIds = [...ids];
+      }
       return {
         deckId: d.deckId,
         builderName: d.builderName,
@@ -4543,6 +4630,7 @@ const server = http.createServer(async (req, res) => {
         needsReview,
         aliasError,
         trackedPlayer: playerEntry ? playerEntry.name : null,
+        trackedPlayerBatchIds,
       };
     }).sort((a,b) => {
       const an = (a.placeNum==null) ? Infinity : a.placeNum, bn = (b.placeNum==null) ? Infinity : b.placeNum;
@@ -5500,7 +5588,19 @@ const server = http.createServer(async (req, res) => {
               } else {
                 eventId = prefix + '-' + year;
                 if (typeof row.roundNumber === 'number') round = 'Round ' + row.roundNumber;
-                if (upsertEventDateFromGoatworld(eventId, year + '-01-01')) eventDatesChanged = true;
+                // Guard against a row with no usable date at all: `year`
+                // falls back to the literal string 'unknown' above when
+                // isoDate is empty, which without this check would teach
+                // the catalog a bogus "unknown-01-01" entry for
+                // "<prefix>-unknown" — a non-date string masquerading as a
+                // real one, and the opposite of what this whole mechanism
+                // exists for ("so Year filtering still buckets each match
+                // under its real calendar year"). Only teach a date when
+                // there actually is one; a dateless row still imports (it
+                // just has no resolvable year, same as any other
+                // dateless/uncataloged replay elsewhere in this app, until
+                // someone sets one manually).
+                if (isoDate && upsertEventDateFromGoatworld(eventId, year + '-01-01')) eventDatesChanged = true;
               }
               perMode[mode] = (perMode[mode] || 0) + 1;
               replays.push({ eventId, replayLink: row.replay, round, date: isoDate, mode });
