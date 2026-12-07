@@ -4460,8 +4460,25 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── GET /api/event-dates — get cached event dates ───────────────────────────
+  // Merges in KNOWN_EVENT_DATES (the hand-confirmed German Goat event
+  // catalog — see its own comment up top) on top of db.eventDates, so a
+  // code registered there resolves a year immediately via getEventDate()/
+  // eventHasKnownYear() on the client — e.g. in the New Batch / Add to
+  // Existing Batch "what year are these from?" prompt — the moment a replay
+  // tagged with it is pasted in, WITHOUT needing a CSV/FL import to have
+  // ever run first (applyKnownEventDatesAtStartup()/POST /:code/ensure only
+  // touch db.events/db.eventDates for an event that already has a record —
+  // this is the one place that also covers an event that doesn't have one
+  // yet, same as the comment on KNOWN_EVENT_DATES says it should: always
+  // wins, hand-confirmed ground truth, not just a fallback). Does NOT write
+  // anything to db.eventDates or db.events — still doesn't create an Events
+  // tab entry on its own.
   if (parts[0]==='event-dates' && method==='GET') {
-    return json(res, 200, db.eventDates || {});
+    const merged = Object.assign({}, db.eventDates || {});
+    for (const [code, known] of Object.entries(KNOWN_EVENT_DATES)) {
+      merged[code] = { date: known.date, name: known.name };
+    }
+    return json(res, 200, merged);
   }
 
   // ── POST /api/event-dates/refresh — scrape formatlibrary.com ─────────────
