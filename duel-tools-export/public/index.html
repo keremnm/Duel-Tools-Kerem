@@ -1292,6 +1292,7 @@ select{cursor:pointer}
                   <button class="dd-tab on" id="profile-tab-matchups" onclick="profileSubTab('matchups',this)">Deck Matchups</button>
                   <button class="dd-tab" id="profile-tab-gfwl" onclick="profileSubTab('gfwl',this)">GFWL History</button>
                   <button class="dd-tab" id="profile-tab-topcards" onclick="profileSubTab('topcards',this)">Top Cards</button>
+                  <button class="dd-tab" id="profile-tab-study" onclick="profileSubTab('study',this)">📖 Study</button>
                   <button class="dd-tab" id="profile-tab-cardwr" onclick="profileSubTab('cardwr',this)" style="display:none">Card Win Rate</button>
                 </div>
                 <!-- Matchup table -->
@@ -1341,6 +1342,14 @@ select{cursor:pointer}
                     </div>
                   </div>
                   <div id="profile-tc-output"><div class="dd-empty">Pick a deck above.</div></div>
+                </div>
+                <!-- Study panel — scouting view: recent deck trend, recent
+                     saved decklists, an "expected decklist" reconstructed
+                     from this player's own data for one of their top 4
+                     most-played decks, and a Tech Cards callout for
+                     unusually rare inclusions they've run recently. -->
+                <div id="profile-study-panel" style="display:none">
+                  <div id="profile-study-output"><div class="dd-empty">Loading…</div></div>
                 </div>
                 <!-- Card Win Rate panel -->
                 <div id="profile-cardwr-panel" style="display:none">
@@ -3391,52 +3400,6 @@ function switchTab(name, btn, skipPushState) {
 // call's already-rendered result with stale/empty data once it finally
 // finishes.
 let _homeLoadGen = 0;
-
-// ── Instant-load cache ───────────────────────────────────────────────────
-// "I don't want someone to login and the Home page is loading information" —
-// GFWL S10 Coverage and Format Snapshot both depend on fetching + computing
-// over potentially thousands of replays, which can take a visible moment.
-// Each caches its own last-rendered HTML in localStorage (survives across
-// logins/reloads, unlike a plain JS variable) and paints that INSTANTLY,
-// synchronously, before any network call — then the real computation runs
-// in the background as before and silently refreshes the section (and the
-// cache) once it resolves. First-ever visit on a given browser (no cache
-// yet) still shows a brief "Loading…" — unavoidable with nothing to show
-// yet — but every visit after that paints immediately.
-const HOME_CACHE_PREFIX = 'dt_home_cache_';
-function _homeCacheGet(key) {
-  try { const raw = localStorage.getItem(HOME_CACHE_PREFIX + key); return raw ? JSON.parse(raw) : null; } catch(e) { return null; }
-}
-function _homeCacheSet(key, value) {
-  try { localStorage.setItem(HOME_CACHE_PREFIX + key, JSON.stringify(value)); } catch(e) {}
-}
-// Canvas elements (the Latest Event donut chart) don't survive innerHTML
-// serialization — a cloned/reinserted <canvas> is just blank, nothing was
-// ever drawn to it. Swap any canvas for a static <img> snapshot
-// (toDataURL) of the LIVE canvas before caching, so the cached HTML still
-// shows the chart instantly; the real <canvas> + live Chart.js instance
-// replaces it again once the background refresh completes.
-function _homeCacheableHtml(sourceEl, outer) {
-  const clone = sourceEl.cloneNode(true);
-  clone.querySelectorAll('canvas').forEach(c => {
-    const live = document.getElementById(c.id);
-    let dataUrl = null;
-    try { if (live && live.toDataURL) dataUrl = live.toDataURL('image/png'); } catch(e) {}
-    const img = document.createElement('img');
-    if (dataUrl) img.src = dataUrl;
-    img.alt = '';
-    img.style.cssText = c.getAttribute('style') || '';
-    c.replaceWith(img);
-  });
-  return outer ? clone.outerHTML : clone.innerHTML;
-}
-function _homeHtmlToNode(html) {
-  if (!html) return null;
-  const d = document.createElement('div');
-  d.innerHTML = html;
-  return d.firstElementChild;
-}
-
 async function loadHomePage() {
   const gen = ++_homeLoadGen;
   homeRenderS10Coverage(gen);
@@ -3460,18 +3423,7 @@ async function homeRenderS10Coverage(gen) {
   const titleEl = document.getElementById('home-s10-coverage-title');
   if (!el) return;
 
-  // Instant paint from cache (if any) BEFORE the network/compute work below —
-  // this is what makes the tile show real content immediately on login
-  // instead of a "Loading…" flash. The real computation still runs right
-  // after and silently replaces this (and refreshes the cache) once ready.
-  const cached = _homeCacheGet('s10coverage');
-  if (cached) {
-    if (titleEl && cached.title) titleEl.textContent = cached.title;
-    el.innerHTML = cached.html;
-  } else {
-    el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading S10 coverage…</div>';
-  }
-
+  el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading S10 coverage…</div>';
   if (!_globalRecords.length) await loadGlobalRecords();
   await gfwlEnsureDataLoaded();
   if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
@@ -3479,12 +3431,8 @@ async function homeRenderS10Coverage(gen) {
   const isS10 = r => (r.eventLabel||'').split(':')[0].trim().toUpperCase() === 'S10';
   const s10Records = (_globalRecords||[]).filter(isS10);
   if (!s10Records.length) {
-    // No real data found. If we already painted a cached snapshot, leave it
-    // showing (stale beats an empty flash) rather than wiping it out.
-    if (!cached) {
-      if (titleEl) titleEl.textContent = 'GFWL Season 10 Coverage';
-      el.innerHTML = '<div style="color:var(--muted);font-size:12px">No S10 replays tracked yet.</div>';
-    }
+    if (titleEl) titleEl.textContent = 'GFWL Season 10 Coverage';
+    el.innerHTML = '<div style="color:var(--muted);font-size:12px">No S10 replays tracked yet.</div>';
     return;
   }
 
@@ -3543,10 +3491,6 @@ async function homeRenderS10Coverage(gen) {
   note.style.cssText = 'font-size:10px;color:var(--dim);margin-top:8px';
   note.textContent = 'Ordered by batch creation time, then position within that batch — there\'s no per-replay "added" timestamp on record, so this is the closest available proxy for "most recently added."';
   el.appendChild(note);
-
-  // Cache this freshly-rendered snapshot so the NEXT login/reload paints it
-  // instantly, before this same real computation has a chance to re-run.
-  _homeCacheSet('s10coverage', { title: titleEl ? titleEl.textContent : '', html: el.innerHTML, savedAt: Date.now() });
 }
 
 // ── Latest Event ─────────────────────────────────────────────────────────
@@ -3744,6 +3688,10 @@ const HOME_SNAPSHOT_PANELS = [
 let _homeStatTimer = null;
 let _homeSnapshotIdx = 0;
 let _homeSnapshotNodes = [];
+// Per-index in-flight capture promises — lets homeRenderSnapshotPanel() and
+// the background prefetch loop both call homeEnsureSnapshotPanel() for the
+// same index without kicking off two duplicate (and both heavy) captures.
+let _homeSnapshotPending = [];
 // Guards against a race when Home is (re-)entered quickly (e.g. clicking the
 // Home nav tab again while a previous visit's captures are still in
 // flight): each call stamps a generation token, and only the LATEST call is
@@ -3752,12 +3700,20 @@ let _homeSnapshotNodes = [];
 // second, uncancelled setInterval, doubling the cycle speed.
 let _homeSnapshotGen = 0;
 
-// Serialize the 4 captured panel nodes to cache. Defensive canvas handling
-// (via _homeCacheableHtml) even though none of these 4 panels currently
-// draw to a <canvas> — cheap insurance if one ever does.
-function _homeCacheSnapshotPanels(nodes) {
-  const htmls = nodes.map(n => n ? _homeCacheableHtml(n, true) : null);
-  _homeCacheSet('formatsnapshot', { htmls: htmls, savedAt: Date.now() });
+// Captures panel `idx` if it hasn't been already (or is already in flight),
+// caching the result in _homeSnapshotNodes so repeat visits during the same
+// cycle are free. `gen` guards against stashing a result from a Home visit
+// that's since been superseded.
+function homeEnsureSnapshotPanel(idx, gen) {
+  if (_homeSnapshotNodes[idx]) return Promise.resolve(_homeSnapshotNodes[idx]);
+  if (_homeSnapshotPending[idx]) return _homeSnapshotPending[idx];
+  const panel = HOME_SNAPSHOT_PANELS[idx];
+  const p = panel.capture().then(node => {
+    if (gen === _homeSnapshotGen) _homeSnapshotNodes[idx] = node;
+    return node;
+  });
+  _homeSnapshotPending[idx] = p;
+  return p;
 }
 
 async function homeStartFormatSnapshotCycle() {
@@ -3765,46 +3721,38 @@ async function homeStartFormatSnapshotCycle() {
   if (!el) return;
   const myGen = ++_homeSnapshotGen;
   if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
-
-  // Instant paint from cache: rebuild the 4 panel nodes from last-cached
-  // HTML and start cycling through them right away — no "Loading format
-  // data…" flash — while the real (potentially slow) capture runs below.
-  // Skip this if we already have live nodes from a previous call in this
-  // same page session (e.g. re-entering Home) — no need to regress to cache.
-  const coldStart = _homeSnapshotNodes.length === 0;
-  let paintedFromCache = false;
-  if (coldStart) {
-    const cached = _homeCacheGet('formatsnapshot');
-    if (cached && cached.htmls && cached.htmls.some(h => h)) {
-      _homeSnapshotNodes = cached.htmls.map(h => _homeHtmlToNode(h));
-      _homeSnapshotIdx = 0;
-      homeRenderSnapshotPanel();
-      _homeStatTimer = setInterval(() => {
-        _homeSnapshotIdx = (_homeSnapshotIdx + 1) % HOME_SNAPSHOT_PANELS.length;
-        homeRenderSnapshotPanel();
-      }, 5000);
-      paintedFromCache = true;
-    } else {
-      el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading format data…</div>';
-    }
-  }
-
+  _homeSnapshotNodes = [];
+  _homeSnapshotPending = [];
   if (!_globalRecords.length) await loadGlobalRecords();
-  const nodes = await Promise.all(HOME_SNAPSHOT_PANELS.map(p => p.capture()));
-  if (myGen !== _homeSnapshotGen) return; // superseded by a newer call — abandon
-  _homeSnapshotNodes = nodes;
-  _homeCacheSnapshotPanels(nodes);
-  if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; } // belt-and-suspenders
-  // Only reset to panel 0 on a true cold start (nothing was cycling yet) —
-  // if we were already cycling from a cached snapshot, keep the current
-  // position so swapping in live data doesn't jerk the view back to the
-  // first panel mid-cycle.
-  if (!paintedFromCache) _homeSnapshotIdx = 0;
+  if (myGen !== _homeSnapshotGen) return; // superseded while awaiting records
+  el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading format data…</div>';
+  // Only capture the FIRST panel synchronously here so Home shows something
+  // real as fast as possible. Each of the 4 panels is a full format-wide
+  // render (Power Rankings, Leaderboard, Top Cards, Matchups) — running all
+  // 4 back-to-back via Promise.all() used to freeze the main thread on every
+  // single Home load, since each capture's render() call is synchronous and
+  // happens before its own first await. Now panel 0 renders immediately and
+  // the other 3 populate lazily in the background below, one at a time with
+  // a yield in between, so by the time the 5s cycle reaches each one it's
+  // usually already there — and if it isn't yet, homeRenderSnapshotPanel()
+  // shows a lightweight placeholder instead of blocking on it.
+  await homeEnsureSnapshotPanel(0, myGen);
+  if (myGen !== _homeSnapshotGen) return;
+  _homeSnapshotIdx = 0;
   homeRenderSnapshotPanel();
   _homeStatTimer = setInterval(() => {
     _homeSnapshotIdx = (_homeSnapshotIdx + 1) % HOME_SNAPSHOT_PANELS.length;
     homeRenderSnapshotPanel();
   }, 5000);
+  for (let i = 1; i < HOME_SNAPSHOT_PANELS.length; i++) {
+    await new Promise(r => setTimeout(r, 0)); // yield to the browser before each heavy capture
+    if (myGen !== _homeSnapshotGen) return;
+    await homeEnsureSnapshotPanel(i, myGen);
+    if (myGen !== _homeSnapshotGen) return;
+    // If the cycle already landed on this panel while it was being captured
+    // in the background, refresh the (previously placeholder) view now.
+    if (_homeSnapshotIdx === i) homeRenderSnapshotPanel();
+  }
 }
 function homeRenderSnapshotPanel() {
   const el = document.getElementById('home-format-snapshot');
@@ -3812,6 +3760,7 @@ function homeRenderSnapshotPanel() {
   const descEl = document.getElementById('home-format-snapshot-desc');
   if (!el) return;
   const idx = _homeSnapshotIdx;
+  const myGen = _homeSnapshotGen;
   const panel = HOME_SNAPSHOT_PANELS[idx];
   if (titleEl) titleEl.textContent = panel.label;
   if (descEl) descEl.textContent = panel.desc;
@@ -3827,7 +3776,16 @@ function homeRenderSnapshotPanel() {
     holder.appendChild(node);
     el.appendChild(holder);
   } else {
-    el.innerHTML = '<div style="color:var(--muted);font-size:12px">No data yet.</div>';
+    // Not captured yet — either still loading in the background prefetch
+    // loop, or (rarely) this very call just kicked it off. Show a light
+    // placeholder now and repaint the moment it resolves, without blocking
+    // the cycle timer or the main thread.
+    el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading ' + panel.label + '…</div>';
+    homeEnsureSnapshotPanel(idx, myGen).then(() => {
+      if (myGen !== _homeSnapshotGen) return; // this Home visit was superseded
+      if (_homeSnapshotIdx !== idx) return; // cycle already moved past this panel
+      homeRenderSnapshotPanel();
+    });
   }
   const dots = document.createElement('div');
   dots.style.cssText = 'position:absolute;left:0;right:0;bottom:0;z-index:1;display:flex;justify-content:center;gap:5px;background:var(--card)';
@@ -4618,6 +4576,19 @@ let _lastBatchListCache = [];
 // session only it should put the last profile you visited at the top with
 // a gold glow." Reset naturally on page reload since it's just a JS var.
 let _lastVisitedProfileName = null;
+
+// Re-renders the sidebar batch/player directory from whatever loadBatches()
+// already fetched (_lastBatchListCache) — no network round trip. Used
+// wherever something CLIENT-SIDE (not the batch list itself) changed and
+// only the directory's rendering needs to catch up — e.g. _gfwlData
+// finishing its own load, which affects which S10 roster names show up in
+// the directory but has nothing to do with the batch list on the server.
+// Calling loadBatches() again for that would just re-fetch the exact same
+// /api/batches response a second (really: third) time on every single
+// login for no reason — see gateLogin()/initAuth()'s own comments on this.
+function rerenderBatchList() {
+  renderBatchList(_lastBatchListCache, (document.getElementById('player-search')||{}).value||'');
+}
 
 async function loadBatches() {
   try {
@@ -7835,6 +7806,22 @@ async function gfwlOpenTeam(season, teamName, team, opts) {
   }
 }
 
+// Jumps straight to a player's real Profile page with its Study sub-tab
+// already open — used by the "📖 Study" buttons in the GFWL Archive (both
+// the individual player page's header and the Team Profile Decks tab row).
+// Self-contained rather than reusing either page's own locally-scoped
+// gotoPlayerProfile() helper (each one is a nested function private to its
+// own enclosing render function, not callable from here).
+async function gfwlGotoPlayerStudy(playerName) {
+  const profilesTab = document.querySelector('.ntab[onclick*="profiles"]');
+  if (profilesTab) switchTab('profiles', profilesTab);
+  await loadProfiles();
+  const playerBatches = (_allProfileBatches||[]).filter(b => (b.player||'').toLowerCase() === playerName.toLowerCase());
+  await openProfile(playerName, playerBatches, []);
+  const btn = document.getElementById('profile-tab-study');
+  if (btn) profileSubTab('study', btn);
+}
+
 // ── GFWL Individual Player Profile ──────────────────────────────────────────
 async function gfwlOpenPlayerProfile(season, teamName, playerName, seasonReplays) {
   const main = document.getElementById('gfwl-main');
@@ -7868,6 +7855,19 @@ async function gfwlOpenPlayerProfile(season, teamName, playerName, seasonReplays
   viewProfileBtn.style.cssText = 'background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:4px 12px;border-radius:4px;cursor:pointer';
   viewProfileBtn.onclick = () => gotoPlayerProfile(playerName);
   hdr.appendChild(viewProfileBtn);
+
+  // "📖 Study" — opens the same scouting view as Profile's own Study tab
+  // (renderProfileStudy), jumped to directly from here. S10-only per
+  // explicit request (this whole player-profile page is itself scoped to
+  // one season's roster, so the gate is just "is this season S10").
+  if ((season||'').toUpperCase() === 'S10') {
+    const studyBtn = document.createElement('button');
+    studyBtn.textContent = '📖 Study';
+    studyBtn.title = "Open "+playerName+"'s scouting/study view";
+    studyBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-weight:bold;font-size:11px;padding:4px 12px;border-radius:4px;cursor:pointer';
+    studyBtn.onclick = () => gfwlGotoPlayerStudy(playerName);
+    hdr.appendChild(studyBtn);
+  }
 
   main.appendChild(hdr);
 
@@ -9377,9 +9377,20 @@ function gfwlTPRenderDecks(container, records, byPlayer) {
       const scrapesBtn = document.createElement('button');
       scrapesBtn.textContent = '📼 Deck Scrapes';
       scrapesBtn.title = 'Browse '+playerName+"'s match history, most recent first";
-      scrapesBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer';
+      scrapesBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer;margin-right:6px';
       scrapesBtn.onclick = () => gfwlTPShowDeckScrapes(playerName);
       actionTd.appendChild(scrapesBtn);
+    }
+    // "📖 Study" — same scouting view as Profile's own Study tab, S10 only
+    // (this page can be opened for any past season via the season switcher,
+    // but the Study request was explicitly scoped to S10).
+    if (_gfwlTP.seasonKey === 'S10') {
+      const studyBtn = document.createElement('button');
+      studyBtn.textContent = '📖 Study';
+      studyBtn.title = "Open "+playerName+"'s scouting/study view";
+      studyBtn.style.cssText = 'background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer';
+      studyBtn.onclick = () => gfwlGotoPlayerStudy(playerName);
+      actionTd.appendChild(studyBtn);
     }
     tr.appendChild(actionTd);
 
@@ -22790,16 +22801,552 @@ function profileGotoRPS() {
   switchTab('rps', document.getElementById('ntab-rps'));
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// STUDY TOOL — scouting view for GFWL opponent prep
+// ══════════════════════════════════════════════════════════════════════
+// Per explicit request: a "Study" view reachable both from a player's own
+// Profile (new sub-tab, see profile-tab-study above) and from looking at
+// an individual player on a GFWL Archive team roster (S10 only, see
+// gfwlOpenPlayerProfile/gfwlTPRenderDecks) — same underlying render
+// function either way (renderProfileStudy, run against whatever profile is
+// currently open), so there's exactly one implementation to keep correct
+// rather than two UIs that can drift apart.
+//
+// Shows: their current/last GFWL team, a deck-type pie over their last N
+// matches (count + year/season adjustable), their most recent saved
+// decklists, a reconstructed "expected decklist" (40 main/15 side) for
+// whichever of their top 4 most-played decks is selected — built from BOTH
+// their saved decklists AND inferred from replay data where no decklist
+// exists — and a Tech Cards callout flagging cards they've run recently
+// that see unusually little play in that deck type format-wide (e.g. a
+// Ceasefire in Chaos Turbo).
+//
+// Deliberately reuses existing infra rather than reimplementing it:
+// compareRecordsRecentFirst (item 3's shared recency sort),
+// isRecentYearSeasonKey (the exact "this year + next year, backfill older"
+// rule Profile's other panels already default "recent" to — currently
+// 2026-2027, matching the request verbatim), mergeCardsFromMatches (max-
+// copies-seen merge, already used by Download YDK / Generate Image),
+// getEventDecks/showDeckViewPopup (saved decklists), gfwlSeasonNum (season
+// sorting), buildDonutChartEl (the one chart helper used everywhere else).
+
+const STUDY_DEFAULT_WINDOW = 30;
+const STUDY_MAIN_TARGET = 40;
+const STUDY_SIDE_TARGET = 15;
+const STUDY_TECH_RECENT_WINDOW = 10; // "recently" for Tech Cards = their last 10 matches of that deck
+// A card run in under this share of a deck type's format-wide DECIDED
+// matches is flagged as a notable tech choice (e.g. Ceasefire in Chaos
+// Turbo). A judgment call, not a derived constant — adjust freely.
+const STUDY_TECH_THRESHOLD = 0.20;
+
+let _studyState = { player: null, windowCount: STUDY_DEFAULT_WINDOW, yearFilter: '', deckRank: 0 };
+
+// ── Team lookup: "Current (S10) or Last Team" ───────────────────────────
+// Prefers the player registry's own gfwlTeams log (explicit {season,team}
+// pairs recorded via Add Team on the profile) — sorted by season NUMBER
+// (gfwlSeasonNum, not string sort — "S10" must outrank "S9") so the most
+// recent entry wins regardless of insertion order. Falls back to deriving
+// it from the live S10 roster data if gfwlTeams has nothing on file yet.
+function studyPlayerTeamInfo(playerName) {
+  const reg = window._playerRegistry && window._playerRegistry[(playerName||'').toLowerCase().trim()];
+  const gfwlTeams = (reg && reg.gfwlTeams) || [];
+  if (gfwlTeams.length) {
+    const sorted = [...gfwlTeams].filter(t => t.season && t.team).sort((a,b) => gfwlSeasonNum(b.season) - gfwlSeasonNum(a.season));
+    if (sorted.length) {
+      const best = sorted[0];
+      return { team: best.team, season: best.season.toUpperCase(), isCurrent: best.season.toUpperCase() === 'S10' };
+    }
+  }
+  const s10Map = gfwlSeasonPlayerTeamMap('S10');
+  const team = s10Map[(playerName||'').toLowerCase().trim()];
+  if (team) return { team, season: 'S10', isCurrent: true };
+  return null;
+}
+
+// ── Recency window for the deck-usage pie ───────────────────────────────
+function studyWindowedRecords(records, windowCount, yearFilter) {
+  let base = records || [];
+  if (yearFilter) {
+    base = base.filter(r => {
+      const code = eventGroupKey(r.eventLabel||'');
+      if (!code) return false;
+      if (isGFWLSeason(code)) return code === yearFilter;
+      const d = getEventDate(code);
+      return d ? d.slice(0,4) === yearFilter : false;
+    });
+  }
+  const sorted = [...base].sort(compareRecordsRecentFirst);
+  const n = Math.max(1, parseInt(windowCount, 10) || STUDY_DEFAULT_WINDOW);
+  return sorted.slice(0, n);
+}
+
+// Distinct year/season keys present anywhere in this player's records, most
+// recent first — options for the window's Year/Season filter dropdown.
+function studyAvailableYearSeasonKeys(records) {
+  const keys = new Set();
+  (records||[]).forEach(r => {
+    const code = eventGroupKey(r.eventLabel||'');
+    if (!code) return;
+    if (isGFWLSeason(code)) keys.add(code);
+    else { const d = getEventDate(code); if (d) keys.add(d.slice(0,4)); }
+  });
+  return [...keys].sort((a,b) => {
+    if (isGFWLSeason(a) && isGFWLSeason(b)) return gfwlSeasonNum(b) - gfwlSeasonNum(a);
+    if (isGFWLSeason(a)) return -1;
+    if (isGFWLSeason(b)) return 1;
+    return b.localeCompare(a);
+  });
+}
+
+function studyDeckCounts(records) {
+  const counts = {};
+  (records||[]).forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') counts[r.myDeck] = (counts[r.myDeck]||0) + 1; });
+  return Object.entries(counts).sort((a,b) => b[1]-a[1]);
+}
+
+// ── Recent saved decklists: last 6 events in "recent" years (currently
+// 2026-2027, via the SAME isRecentYearSeasonKey rule Profile's other
+// panels already default to), backfilling from older events if fewer than
+// 6 recent ones exist. ───────────────────────────────────────────────────
+function studyPickRecentEventDecklists(evDecks) {
+  const withDecks = (evDecks||[]).filter(d => d && d.code && (d.ydkData || d.deckUrl || d.deckId));
+  const sorted = [...withDecks].sort((a,b) => compareRecordsRecentFirst({eventLabel:a.code}, {eventLabel:b.code}));
+  const isRecent = d => isRecentYearSeasonKey(eventGroupKey(d.code||''));
+  const recent = sorted.filter(isRecent);
+  let picked = recent.slice(0, 6);
+  if (picked.length < 6) {
+    const older = sorted.filter(d => !isRecent(d));
+    picked = picked.concat(older.slice(0, 6 - picked.length));
+  }
+  return picked;
+}
+
+// ── YDK section parsing (main vs side) ──────────────────────────────────
+// Separate from showDeckViewPopup's inline version (not pulled out to a
+// shared function there to avoid touching working code) — same parsing
+// rules: #main / #extra (ignored) / !side.
+function studyParseYdkSections(ydkData) {
+  const main = [], side = [];
+  if (!ydkData) return { main, side };
+  let text;
+  try { text = decodeURIComponent(escape(atob(ydkData))); } catch(e) { try { text = atob(ydkData); } catch(e2) { return { main, side }; } }
+  let sec = null;
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t === '#main') { sec = 'main'; continue; }
+    if (t === '#extra') { sec = 'extra'; continue; }
+    if (t === '!side') { sec = 'side'; continue; }
+    if (t.startsWith('#') || t.startsWith('!')) { sec = null; continue; }
+    if (/^\d+$/.test(t)) {
+      const p = parseInt(t, 10);
+      if (sec === 'main') main.push(p);
+      else if (sec === 'side') side.push(p);
+    }
+  }
+  return { main, side };
+}
+
+// Which game number(s) a card was observed in, pooled across a set of
+// already-built match records (buildMatchRecord's `games` shape —
+// {gameNum, myCards:[lowercase names], ...}). NOT the same shape
+// cardGameSeenLabel expects (that one reads raw games' .mine/.opp
+// id-bearing arrays from the Deck Viewer's own live _matches, which
+// buildMatchRecord's processed output doesn't carry) — written fresh
+// against the shape Profile records actually have, rather than reusing
+// cardGameSeenLabel against data it wasn't built for.
+function studyCardGameNums(cardNameLower, matches) {
+  const seenIn = new Set();
+  (matches||[]).forEach(m => (m.games||[]).forEach(g => {
+    if (g.myCards && g.myCards.includes(cardNameLower)) seenIn.add(g.gameNum);
+  }));
+  return seenIn;
+}
+
+// ── Expected decklist builder ────────────────────────────────────────────
+// Combines two kinds of evidence for one specific deck type this player is
+// expected to bring:
+//   1. Their own SAVED decklists already classified as this deck type —
+//      ground truth, weighted highest.
+//   2. Everything inferred from their REPLAYS of this deck type — merged
+//      via mergeCardsFromMatches (same max-copies-seen logic already used
+//      elsewhere), with Main vs Side guessed from whether a card ever
+//      showed up in Game 1 of any of those matches (never-in-G1 == only
+//      ever sided in == Side candidate; appears in G1 at least once, or
+//      never shows a sided-tell at all == Main candidate).
+// A card found in both buckets keeps whichever side scored higher, so it
+// never gets double-listed. This is a best-effort RECONSTRUCTION, not a
+// confirmed decklist — the result always discloses exactly how many of the
+// 40/15 slots it could actually fill from real data, per the "always flag
+// it when something's built from incomplete data" rule.
+async function studyBuildExpectedDecklist(playerName, deckType, records) {
+  const matches = (records||[]).filter(r => (r.myDeck||'Unknown') === deckType);
+  const evDecks = getEventDecks(playerName).filter(d => (d.deckTypeOverride||'') === deckType && d.ydkData);
+
+  const cand = {}; // lowercase name -> { name, id, mainScore, sideScore, qty }
+  function touch(key, name, id) {
+    if (!cand[key]) cand[key] = { name, id: id||null, mainScore: 0, sideScore: 0, qty: 1 };
+    if (!cand[key].id && id) cand[key].id = id;
+    return cand[key];
+  }
+
+  // Evidence #1: saved decklists for this exact deck type.
+  if (evDecks.length) {
+    const allPasscodes = new Set();
+    const parsedDecks = evDecks.map(d => { const s = studyParseYdkSections(d.ydkData); s.main.forEach(p=>allPasscodes.add(p)); s.side.forEach(p=>allPasscodes.add(p)); return s; });
+    if (allPasscodes.size) { try { await lookupPasscodeNames([...allPasscodes]); } catch(e) {} }
+    parsedDecks.forEach(s => {
+      const mainCounts = {}; s.main.forEach(p => mainCounts[p] = (mainCounts[p]||0)+1);
+      Object.entries(mainCounts).forEach(([p, qty]) => {
+        const cd = window._cardDataCache[p];
+        const key = (cd ? cd.name : String(p)).toLowerCase();
+        const c = touch(key, cd ? cd.name : String(p), parseInt(p,10));
+        c.mainScore += 1;
+        c.qty = Math.max(c.qty, qty);
+      });
+      const sideCounts = {}; s.side.forEach(p => sideCounts[p] = (sideCounts[p]||0)+1);
+      Object.entries(sideCounts).forEach(([p, qty]) => {
+        const cd = window._cardDataCache[p];
+        const key = (cd ? cd.name : String(p)).toLowerCase();
+        const c = touch(key, cd ? cd.name : String(p), parseInt(p,10));
+        c.sideScore += 1;
+        c.qty = Math.max(c.qty, qty);
+      });
+    });
+  }
+
+  // Evidence #2: inferred from their own replays of this deck type.
+  let uniqueCards = [];
+  if (matches.length) { try { uniqueCards = await mergeCardsFromMatches(matches); } catch(e) { uniqueCards = []; } }
+  uniqueCards.forEach(c => {
+    const key = (c.name||'').toLowerCase();
+    if (!key) return;
+    const matchesWithCard = matches.filter(m => (m.allMyCards||[]).includes(key));
+    const inclusionRate = matches.length ? matchesWithCard.length / matches.length : 0;
+    const gameNums = studyCardGameNums(key, matchesWithCard);
+    const everInG1 = gameNums.has(1);
+    const entry = touch(key, c.name, c.id);
+    entry.qty = Math.max(entry.qty, c.qty || 1);
+    if (everInG1 || !gameNums.size) entry.mainScore += inclusionRate;
+    else entry.sideScore += inclusionRate;
+  });
+
+  const all = Object.values(cand);
+  const mainSorted = all.filter(c => c.mainScore >= c.sideScore).sort((a,b) => b.mainScore - a.mainScore);
+  const sideSorted = all.filter(c => c.sideScore > c.mainScore).sort((a,b) => b.sideScore - a.sideScore);
+
+  function fill(list, target) {
+    const picked = []; let total = 0;
+    for (const c of list) {
+      if (total >= target) break;
+      const qty = Math.max(1, Math.min(c.qty || 1, banLimit(c.name), target - total));
+      if (qty <= 0) continue;
+      picked.push({ name: c.name, id: c.id, qty });
+      total += qty;
+    }
+    return { picked, total };
+  }
+
+  const mainFill = fill(mainSorted, STUDY_MAIN_TARGET);
+  const sideFill = fill(sideSorted, STUDY_SIDE_TARGET);
+
+  // Resolve any remaining ids (cards that only ever came from replay data
+  // without a passcode lookup hit) so the generated image can show art.
+  const needIds = [...mainFill.picked, ...sideFill.picked].filter(c => !c.id);
+  if (needIds.length) {
+    try {
+      const r = await fetch('https://db.ygoprodeck.com/api/v7/cardinfo.php?name='+needIds.slice(0,50).map(c=>encodeURIComponent(c.name)).join('%7C'));
+      const d = await r.json();
+      (d.data||[]).forEach(cd => { const entry = needIds.find(x => x.name.toLowerCase() === cd.name.toLowerCase()); if (entry) entry.id = cd.id; });
+    } catch(e) {}
+  }
+
+  return {
+    main: sortCardsByTypeThenName(mainFill.picked, c => c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : ''),
+    side: sortCardsByTypeThenName(sideFill.picked, c => c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : ''),
+    mainTotal: mainFill.total, sideTotal: sideFill.total,
+    sourceMatchCount: matches.length, sourceDecklistCount: evDecks.length,
+  };
+}
+
+// ── Tech Cards ───────────────────────────────────────────────────────────
+// Format-wide inclusion rate for a card within one deck type (across EVERY
+// player's decided matches tracked for that deck, not just this player's)
+// — same full-phase/"matches" metric Top Cards' own stats already use
+// (_cardObservationsForPhase with phase='full'), just aggregated down to a
+// plain inclusion rate instead of a win-rate table.
+function studyFormatCardRatesForDeck(deckType) {
+  const records = (_globalRecords||[]).filter(r => !r.incomplete && !r.omitted && (r.myDeck||'Unknown') === deckType && (r.matchWon || r.matchLost));
+  const total = records.length;
+  const counts = {};
+  records.forEach(r => { new Set(r.allMyCards||[]).forEach(k => { if (k && _looksLikeRealCardName(k)) counts[k] = (counts[k]||0) + 1; }); });
+  return { total, rateOf: key => total ? (counts[key]||0) / total : 0 };
+}
+
+async function studyComputeTechCards(deckType, matches) {
+  if (!_globalRecords.length) await loadGlobalRecords();
+  const fmt = studyFormatCardRatesForDeck(deckType);
+  if (fmt.total < 5) return { insufficientFormatSample: true, formatTotal: fmt.total };
+
+  const recent = [...matches].sort(compareRecordsRecentFirst).slice(0, STUDY_TECH_RECENT_WINDOW);
+  const seen = {}; // lowercase name -> { name, id, count }
+  recent.forEach(r => {
+    new Set(r.allMyCards||[]).forEach(key => {
+      if (!key || !_looksLikeRealCardName(key)) return;
+      if (!seen[key]) {
+        const card = (r.allMine||[]).find(c => (c.name||'').toLowerCase() === key);
+        seen[key] = { key, name: card ? card.name : key, id: card ? (card.id||null) : null, count: 0 };
+      }
+      seen[key].count++;
+    });
+  });
+
+  const flagged = Object.values(seen)
+    .map(c => ({ ...c, formatRate: fmt.rateOf(c.key) }))
+    .filter(c => c.formatRate < STUDY_TECH_THRESHOLD)
+    .sort((a,b) => a.formatRate - b.formatRate);
+
+  return { flagged, recentTotal: recent.length, formatTotal: fmt.total };
+}
+
+// ── Main render ──────────────────────────────────────────────────────────
+async function renderProfileStudy() {
+  const out = document.getElementById('profile-study-output');
+  if (!out || !_activeProfile) return;
+  const player = _activeProfile.player;
+  if (_studyState.player !== player) {
+    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, yearFilter: '', deckRank: 0 };
+  }
+  const records = _activeProfile.records || [];
+
+  if (!records.length) {
+    out.innerHTML = '<div class="dd-empty">No match history found for '+_escapeHtml(player)+'.</div>';
+    return;
+  }
+
+  out.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading study data…</div>';
+  await gfwlEnsureDataLoaded();
+  out.innerHTML = '';
+
+  // Header: team chip
+  const teamInfo = studyPlayerTeamInfo(player);
+  const teamRow = document.createElement('div');
+  teamRow.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap';
+  const chip = document.createElement('span');
+  if (teamInfo) {
+    chip.style.cssText = 'font-size:11px;color:var(--amber);border:1px solid var(--amber);padding:3px 10px;border-radius:5px;font-family:monospace';
+    chip.textContent = (teamInfo.isCurrent ? '🏳 Current Team: ' : '🏳 Last Team ('+teamInfo.season+'): ') + teamInfo.team;
+  } else {
+    chip.style.cssText = 'font-size:11px;color:var(--dim);border:1px solid var(--border);padding:3px 10px;border-radius:5px;font-family:monospace';
+    chip.textContent = 'No GFWL team on record';
+  }
+  teamRow.appendChild(chip);
+  out.appendChild(teamRow);
+
+  // ── Deck usage window controls + pie ──
+  const sec1 = gfwlMakeSection('DECK USAGE — RECENT WINDOW');
+  out.appendChild(sec1);
+  const yearKeys = studyAvailableYearSeasonKeys(records);
+  const controls = document.createElement('div');
+  controls.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:11px;color:var(--muted)';
+  controls.innerHTML =
+    'Last <input id="study-window-count" type="text" inputmode="numeric" value="'+_studyState.windowCount+'" style="width:44px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:2px 6px;border-radius:4px;outline:none;text-align:center"/> matches' +
+    '<select id="study-year-filter" style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:2px 8px;border-radius:4px;outline:none">' +
+      '<option value="">All Years/Seasons</option>' +
+      yearKeys.map(k => '<option value="'+_escapeHtml(k)+'"'+(k===_studyState.yearFilter?' selected':'')+'>'+_escapeHtml(k)+'</option>').join('') +
+    '</select>';
+  sec1.appendChild(controls);
+  controls.querySelector('#study-window-count').onchange = function() { _studyState.windowCount = parseInt(this.value,10)||STUDY_DEFAULT_WINDOW; renderProfileStudy(); };
+  controls.querySelector('#study-year-filter').onchange = function() { _studyState.yearFilter = this.value; renderProfileStudy(); };
+
+  const windowed = studyWindowedRecords(records, _studyState.windowCount, _studyState.yearFilter);
+  const deckCounts = studyDeckCounts(windowed);
+
+  if (!deckCounts.length) {
+    sec1.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No classified decks in this window.' }));
+  } else {
+    const chartWrap = document.createElement('div');
+    chartWrap.style.cssText = 'display:grid;grid-template-columns:220px 1fr;gap:16px;align-items:start';
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:100%;max-height:200px';
+    const legend = document.createElement('div');
+    legend.style.cssText = 'display:flex;flex-direction:column;gap:3px';
+    const canvasCol = document.createElement('div'); canvasCol.appendChild(canvas);
+    chartWrap.appendChild(canvasCol); chartWrap.appendChild(legend);
+    sec1.appendChild(chartWrap);
+    buildDonutChartEl(canvas, legend, deckCounts, player+' — Last '+windowed.length+' Matches');
+
+    const expected = document.createElement('div');
+    expected.style.cssText = 'margin-top:10px;font-size:12px;color:var(--text)';
+    expected.innerHTML = '<span style="color:var(--muted)">Expected Deck Type:</span> <span style="color:var(--green);font-weight:bold">'+_escapeHtml(deckCounts[0][0])+'</span> <span style="color:var(--dim)">('+deckCounts[0][1]+' of '+windowed.length+' recent matches)</span>';
+    sec1.appendChild(expected);
+  }
+
+  // ── Recent saved decklists ──
+  const sec2 = gfwlMakeSection('RECENT DECKLISTS');
+  out.appendChild(sec2);
+  const evDecks = getEventDecks(player);
+  const recentDecks = studyPickRecentEventDecklists(evDecks);
+  if (!recentDecks.length) {
+    sec2.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No saved decklists on record for this player.' }));
+  } else {
+    const pillWrap = document.createElement('div');
+    pillWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px';
+    recentDecks.forEach(d => {
+      const pill = document.createElement('button');
+      pill.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 14px;border-radius:14px;cursor:pointer;white-space:nowrap';
+      pill.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(d.deckTypeOverride||'Unknown')+'</span> <span style="color:var(--dim)">— '+_escapeHtml(d.code||'deck')+'</span>';
+      pill.onclick = () => showDeckViewPopup(d);
+      pillWrap.appendChild(pill);
+    });
+    sec2.appendChild(pillWrap);
+  }
+
+  // ── Expected decklist builder + Tech Cards (scoped to selected deck rank) ──
+  const sec3 = gfwlMakeSection('EXPECTED DECKLIST');
+  out.appendChild(sec3);
+  const top4 = deckCounts.slice(0, 4);
+  if (!top4.length) {
+    sec3.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'Not enough recent data to suggest a deck.' }));
+    return;
+  }
+
+  const rankRow = document.createElement('div');
+  rankRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px';
+  const ordinals = ['1st','2nd','3rd','4th'];
+  const activeIdx = Math.min(_studyState.deckRank, top4.length-1);
+  top4.forEach(([deck, count], idx) => {
+    const btn = document.createElement('button');
+    const active = idx === activeIdx;
+    btn.textContent = ordinals[idx]+': '+deck+' ('+count+')';
+    btn.style.cssText = 'background:'+(active?'var(--green)':'none')+';color:'+(active?'#050508':'var(--muted)')+';border:1px solid '+(active?'var(--green)':'var(--border)')+';font-family:monospace;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:5px;cursor:pointer';
+    btn.onclick = () => { _studyState.deckRank = idx; renderProfileStudy(); };
+    rankRow.appendChild(btn);
+  });
+  sec3.appendChild(rankRow);
+
+  const selectedDeck = top4[activeIdx][0];
+  const builderOut = document.createElement('div');
+  builderOut.innerHTML = '<div style="color:var(--muted);font-size:11px">Building expected decklist for '+_escapeHtml(selectedDeck)+'…</div>';
+  sec3.appendChild(builderOut);
+
+  const sec4 = gfwlMakeSection('TECH CARDS');
+  out.appendChild(sec4);
+  const techOut = document.createElement('div');
+  techOut.innerHTML = '<div style="color:var(--muted);font-size:11px">Scanning recent '+_escapeHtml(selectedDeck)+' matches…</div>';
+  sec4.appendChild(techOut);
+
+  const deckMatches = records.filter(r => (r.myDeck||'Unknown') === selectedDeck);
+
+  studyBuildExpectedDecklist(player, selectedDeck, records).then(built => {
+    builderOut.innerHTML = '';
+    const summary = document.createElement('div');
+    summary.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:8px';
+    summary.innerHTML = 'Main: <span style="color:'+(built.mainTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.mainTotal+' / '+STUDY_MAIN_TARGET+'</span> &nbsp; Side: <span style="color:'+(built.sideTotal>=STUDY_SIDE_TARGET?'var(--green)':'var(--amber)')+'">'+built.sideTotal+' / '+STUDY_SIDE_TARGET+'</span> — reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) for '+_escapeHtml(selectedDeck)+'.' +
+      ((built.mainTotal<STUDY_MAIN_TARGET||built.sideTotal<STUDY_SIDE_TARGET) ? '<br><span style="color:var(--amber)">⚠ Incomplete — not enough tracked data to fill every slot. More replays or a saved decklist for this deck would improve it.</span>' : '');
+    builderOut.appendChild(summary);
+    if (!built.main.length && !built.side.length) {
+      builderOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No card data available to reconstruct a decklist for this deck type.' }));
+    } else {
+      const genBtn = document.createElement('button');
+      genBtn.textContent = '🖼 Generate Expected Decklist Image';
+      genBtn.style.cssText = 'background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:6px 14px;border-radius:6px;cursor:pointer';
+      genBtn.onclick = () => studyRenderExpectedDecklistWindow(player, selectedDeck, built);
+      builderOut.appendChild(genBtn);
+    }
+  });
+
+  studyComputeTechCards(selectedDeck, deckMatches).then(result => {
+    techOut.innerHTML = '';
+    if (result.insufficientFormatSample) {
+      techOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'Not enough format-wide '+selectedDeck+' data on record yet ('+result.formatTotal+' match(es)) to establish a reliable baseline play rate.' }));
+      return;
+    }
+    if (!result.flagged.length) {
+      techOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No notable low-usage tech cards detected in their last '+result.recentTotal+' '+selectedDeck+' match(es).' }));
+      return;
+    }
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:10px;color:var(--dim);margin-bottom:8px';
+    note.textContent = 'Cards below run in under '+Math.round(STUDY_TECH_THRESHOLD*100)+'% of '+selectedDeck+' matches format-wide ('+result.formatTotal+' tracked), but appear in this player\'s last '+result.recentTotal+' match(es) of that deck.';
+    techOut.appendChild(note);
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+    result.flagged.forEach(c => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--amber);border-radius:6px;padding:6px 10px;font-size:12px';
+      row.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(c.name)+'</span>'+
+        '<span style="color:var(--amber);margin-left:auto;font-family:monospace">'+Math.round(c.formatRate*100)+'% format play</span>'+
+        '<span style="color:var(--dim);font-family:monospace">· seen in '+c.count+'/'+result.recentTotal+'</span>';
+      list.appendChild(row);
+    });
+    techOut.appendChild(list);
+  });
+}
+
+// Opens the reconstructed Main/Side decklist as a printable image page —
+// same pattern as generateEventDecklistImage (new window, dark background,
+// card tiles grouped by Monsters/Spells/Traps, Print/Save button) — just
+// split into two labeled sections (Main/Side) instead of one merged list,
+// since this one's whole point is showing what's expected to be sided vs
+// mained, and carrying an explicit disclosure note when the reconstruction
+// couldn't fill every slot from real data.
+function studyRenderExpectedDecklistWindow(playerName, deckType, built) {
+  const SECTION_NAMES = ['MONSTERS', 'SPELLS', 'TRAPS', 'OTHER'];
+  function sectionHtml(cards) {
+    const bySection = [[], [], [], []];
+    cards.forEach(c => {
+      const cardType = c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : '';
+      bySection[cardTypeSortOrder(cardType)].push(c);
+    });
+    let html = '';
+    SECTION_NAMES.forEach((label, i) => {
+      const sec = bySection[i];
+      if (!sec.length) return;
+      const count = sec.reduce((a,c)=>a+c.qty,0);
+      const exp = []; sec.forEach(c => { for (let k=0;k<c.qty;k++) exp.push(c); });
+      const tiles = exp.map(c => {
+        const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
+        return imgId
+          ? '<img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover;margin:2px;vertical-align:top"/>'
+          : '<div style="width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box">'+_escapeHtml(c.name)+'</div>';
+      }).join('');
+      html += '<div style="margin-bottom:16px"><div style="font-size:13px;font-weight:700;color:#00e596;letter-spacing:2px;margin-bottom:6px">'+label+' ('+count+')</div><div style="line-height:0">'+tiles+'</div></div>';
+    });
+    return html || '<div style="color:#666;font-size:11px">None reconstructed.</div>';
+  }
+
+  const win = window.open('', '_blank', 'width=900,height=800');
+  if (!win) { st('Allow popups', 'var(--amber)'); return; }
+  const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
+  const disclosure = (built.mainTotal<STUDY_MAIN_TARGET||built.sideTotal<STUDY_SIDE_TARGET)
+    ? '<div style="color:#f5a623;font-size:11px;margin-bottom:12px">⚠ Incomplete reconstruction — Main '+built.mainTotal+'/'+STUDY_MAIN_TARGET+', Side '+built.sideTotal+'/'+STUDY_SIDE_TARGET+'. Based on '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s); not a confirmed decklist.</div>'
+    : '<div style="color:#8a8a9a;font-size:11px;margin-bottom:12px">Reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) — a best-effort estimate, not a confirmed decklist.</div>';
+  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+_escapeHtml(playerName)+' — Expected '+_escapeHtml(deckType)+'</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:8px}@media print{.btn{display:none}body{padding:0}}</style></head><body>'+
+    '<div class="hdr">📖 '+_escapeHtml(playerName)+' — Expected '+_escapeHtml(deckType)+'</div>'+
+    disclosure+
+    '<button class="btn" onclick="window.print()">Print / Save as Image</button>'+
+    '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')</div>'+
+    sectionHtml(built.main)+
+    '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin:18px 0 8px;border-bottom:1px solid #333;padding-bottom:4px">SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')</div>'+
+    sectionHtml(built.side)+
+    '<script>'+fallbackScript+'<\/script></body></html>');
+  win.document.close();
+}
+
 function profileSubTab(tab, btn) {
-  document.querySelectorAll('#profile-tab-matchups,#profile-tab-gfwl,#profile-tab-topcards,#profile-tab-cardwr').forEach(b => b.classList.remove('on'));
+  document.querySelectorAll('#profile-tab-matchups,#profile-tab-gfwl,#profile-tab-topcards,#profile-tab-study,#profile-tab-cardwr').forEach(b => b.classList.remove('on'));
   btn.classList.add('on');
   document.getElementById('profile-matchup-panel').style.display  = tab==='matchups'  ? 'block' : 'none';
   document.getElementById('profile-gfwl-panel').style.display     = tab==='gfwl'      ? 'block' : 'none';
   document.getElementById('profile-topcards-panel').style.display = tab==='topcards'  ? 'block' : 'none';
+  document.getElementById('profile-study-panel').style.display    = tab==='study'     ? 'block' : 'none';
   document.getElementById('profile-cardwr-panel').style.display   = tab==='cardwr'    ? 'block' : 'none';
   if (tab === 'topcards') {
     populateProfileTopCardsFilters();
     renderProfileTopCards();
+  }
+  if (tab === 'study') {
+    renderProfileStudy();
   }
   if (tab === 'cardwr') {
     profileCardWRQuickPicks();
@@ -32768,9 +33315,11 @@ async function gateLogin() {
     // player directory and Home page both need — without this they'd sit
     // empty/incomplete until the user happened to open GFWL Archive first.
     // Not force:true — happy to reuse whatever's cached by the time either
-    // of those actually renders. loadBatches() re-render picks up the
-    // roster names once this resolves.
-    gfwlEnsureDataLoaded().then(() => loadBatches());
+    // of those actually renders. Just a client-side re-render once this
+    // resolves (rerenderBatchList, NOT loadBatches) — the batch list itself
+    // hasn't changed, only which S10 roster names are now known, so there's
+    // no reason to hit GET /api/batches a third time on every single login.
+    gfwlEnsureDataLoaded().then(rerenderBatchList);
   } catch(e) { gateMsg('Network error'); btn.textContent='Sign In'; btn.disabled=false; }
 }
 
@@ -35602,7 +36151,7 @@ async function initAuth() {
         loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin)
         checkPendingDtImport();
         loadGlobalRecords(); // eager, non-blocking background load — see the matching call in gateLogin() for why
-        gfwlEnsureDataLoaded().then(() => loadBatches()); // ditto, for the S10 roster sidebar/Home data
+        gfwlEnsureDataLoaded().then(rerenderBatchList); // ditto, for the S10 roster sidebar/Home data — re-render only, no re-fetch (see gateLogin)
         return;
       }
     } catch(e) {}
