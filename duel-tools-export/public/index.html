@@ -3391,6 +3391,52 @@ function switchTab(name, btn, skipPushState) {
 // call's already-rendered result with stale/empty data once it finally
 // finishes.
 let _homeLoadGen = 0;
+
+// ── Instant-load cache ───────────────────────────────────────────────────
+// "I don't want someone to login and the Home page is loading information" —
+// GFWL S10 Coverage and Format Snapshot both depend on fetching + computing
+// over potentially thousands of replays, which can take a visible moment.
+// Each caches its own last-rendered HTML in localStorage (survives across
+// logins/reloads, unlike a plain JS variable) and paints that INSTANTLY,
+// synchronously, before any network call — then the real computation runs
+// in the background as before and silently refreshes the section (and the
+// cache) once it resolves. First-ever visit on a given browser (no cache
+// yet) still shows a brief "Loading…" — unavoidable with nothing to show
+// yet — but every visit after that paints immediately.
+const HOME_CACHE_PREFIX = 'dt_home_cache_';
+function _homeCacheGet(key) {
+  try { const raw = localStorage.getItem(HOME_CACHE_PREFIX + key); return raw ? JSON.parse(raw) : null; } catch(e) { return null; }
+}
+function _homeCacheSet(key, value) {
+  try { localStorage.setItem(HOME_CACHE_PREFIX + key, JSON.stringify(value)); } catch(e) {}
+}
+// Canvas elements (the Latest Event donut chart) don't survive innerHTML
+// serialization — a cloned/reinserted <canvas> is just blank, nothing was
+// ever drawn to it. Swap any canvas for a static <img> snapshot
+// (toDataURL) of the LIVE canvas before caching, so the cached HTML still
+// shows the chart instantly; the real <canvas> + live Chart.js instance
+// replaces it again once the background refresh completes.
+function _homeCacheableHtml(sourceEl, outer) {
+  const clone = sourceEl.cloneNode(true);
+  clone.querySelectorAll('canvas').forEach(c => {
+    const live = document.getElementById(c.id);
+    let dataUrl = null;
+    try { if (live && live.toDataURL) dataUrl = live.toDataURL('image/png'); } catch(e) {}
+    const img = document.createElement('img');
+    if (dataUrl) img.src = dataUrl;
+    img.alt = '';
+    img.style.cssText = c.getAttribute('style') || '';
+    c.replaceWith(img);
+  });
+  return outer ? clone.outerHTML : clone.innerHTML;
+}
+function _homeHtmlToNode(html) {
+  if (!html) return null;
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  return d.firstElementChild;
+}
+
 async function loadHomePage() {
   const gen = ++_homeLoadGen;
   homeRenderS10Coverage(gen);
@@ -3413,7 +3459,19 @@ async function homeRenderS10Coverage(gen) {
   const el = document.getElementById('home-s10-coverage');
   const titleEl = document.getElementById('home-s10-coverage-title');
   if (!el) return;
-  el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading S10 coverage…</div>';
+
+  // Instant paint from cache (if any) BEFORE the network/compute work below —
+  // this is what makes the tile show real content immediately on login
+  // instead of a "Loading…" flash. The real computation still runs right
+  // after and silently replaces this (and refreshes the cache) once ready.
+  const cached = _homeCacheGet('s10coverage');
+  if (cached) {
+    if (titleEl && cached.title) titleEl.textContent = cached.title;
+    el.innerHTML = cached.html;
+  } else {
+    el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading S10 coverage…</div>';
+  }
+
   if (!_globalRecords.length) await loadGlobalRecords();
   await gfwlEnsureDataLoaded();
   if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
@@ -3421,8 +3479,12 @@ async function homeRenderS10Coverage(gen) {
   const isS10 = r => (r.eventLabel||'').split(':')[0].trim().toUpperCase() === 'S10';
   const s10Records = (_globalRecords||[]).filter(isS10);
   if (!s10Records.length) {
-    if (titleEl) titleEl.textContent = 'GFWL Season 10 Coverage';
-    el.innerHTML = '<div style="color:var(--muted);font-size:12px">No S10 replays tracked yet.</div>';
+    // No real data found. If we already painted a cached snapshot, leave it
+    // showing (stale beats an empty flash) rather than wiping it out.
+    if (!cached) {
+      if (titleEl) titleEl.textContent = 'GFWL Season 10 Coverage';
+      el.innerHTML = '<div style="color:var(--muted);font-size:12px">No S10 replays tracked yet.</div>';
+    }
     return;
   }
 
@@ -3481,6 +3543,10 @@ async function homeRenderS10Coverage(gen) {
   note.style.cssText = 'font-size:10px;color:var(--dim);margin-top:8px';
   note.textContent = 'Ordered by batch creation time, then position within that batch — there\'s no per-replay "added" timestamp on record, so this is the closest available proxy for "most recently added."';
   el.appendChild(note);
+
+  // Cache this freshly-rendered snapshot so the NEXT login/reload paints it
+  // instantly, before this same real computation has a chance to re-run.
+  _homeCacheSet('s10coverage', { title: titleEl ? titleEl.textContent : '', html: el.innerHTML, savedAt: Date.now() });
 }
 
 // ── Latest Event ─────────────────────────────────────────────────────────
@@ -3685,18 +3751,55 @@ let _homeSnapshotNodes = [];
 // async captures finish after a newer call already started could set a
 // second, uncancelled setInterval, doubling the cycle speed.
 let _homeSnapshotGen = 0;
+
+// Serialize the 4 captured panel nodes to cache. Defensive canvas handling
+// (via _homeCacheableHtml) even though none of these 4 panels currently
+// draw to a <canvas> — cheap insurance if one ever does.
+function _homeCacheSnapshotPanels(nodes) {
+  const htmls = nodes.map(n => n ? _homeCacheableHtml(n, true) : null);
+  _homeCacheSet('formatsnapshot', { htmls: htmls, savedAt: Date.now() });
+}
+
 async function homeStartFormatSnapshotCycle() {
   const el = document.getElementById('home-format-snapshot');
   if (!el) return;
   const myGen = ++_homeSnapshotGen;
   if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
+
+  // Instant paint from cache: rebuild the 4 panel nodes from last-cached
+  // HTML and start cycling through them right away — no "Loading format
+  // data…" flash — while the real (potentially slow) capture runs below.
+  // Skip this if we already have live nodes from a previous call in this
+  // same page session (e.g. re-entering Home) — no need to regress to cache.
+  const coldStart = _homeSnapshotNodes.length === 0;
+  let paintedFromCache = false;
+  if (coldStart) {
+    const cached = _homeCacheGet('formatsnapshot');
+    if (cached && cached.htmls && cached.htmls.some(h => h)) {
+      _homeSnapshotNodes = cached.htmls.map(h => _homeHtmlToNode(h));
+      _homeSnapshotIdx = 0;
+      homeRenderSnapshotPanel();
+      _homeStatTimer = setInterval(() => {
+        _homeSnapshotIdx = (_homeSnapshotIdx + 1) % HOME_SNAPSHOT_PANELS.length;
+        homeRenderSnapshotPanel();
+      }, 5000);
+      paintedFromCache = true;
+    } else {
+      el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading format data…</div>';
+    }
+  }
+
   if (!_globalRecords.length) await loadGlobalRecords();
-  el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading format data…</div>';
   const nodes = await Promise.all(HOME_SNAPSHOT_PANELS.map(p => p.capture()));
   if (myGen !== _homeSnapshotGen) return; // superseded by a newer call — abandon
   _homeSnapshotNodes = nodes;
+  _homeCacheSnapshotPanels(nodes);
   if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; } // belt-and-suspenders
-  _homeSnapshotIdx = 0;
+  // Only reset to panel 0 on a true cold start (nothing was cycling yet) —
+  // if we were already cycling from a cached snapshot, keep the current
+  // position so swapping in live data doesn't jerk the view back to the
+  // first panel mid-cycle.
+  if (!paintedFromCache) _homeSnapshotIdx = 0;
   homeRenderSnapshotPanel();
   _homeStatTimer = setInterval(() => {
     _homeSnapshotIdx = (_homeSnapshotIdx + 1) % HOME_SNAPSHOT_PANELS.length;
