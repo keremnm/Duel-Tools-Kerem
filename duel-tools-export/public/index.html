@@ -624,8 +624,17 @@ select{cursor:pointer}
     <div class="nav-tabs" id="nav-tabs-desktop">
       <button class="ntab" id="ntab-scraper" onclick="switchTab('scraper',this)">🔍 Replay Scraper</button>
       <button class="ntab on" id="ntab-profiles" onclick="switchTab('profiles',this)">Profiles</button>
-      <button class="ntab" id="ntab-deck" onclick="switchTab('deck',this)">Deck Viewer</button>
-      <button class="ntab" id="ntab-rps" onclick="switchTab('rps',this)">RPS Analysis</button>
+      <!-- Hidden from the top nav by default (same pattern as Top Cards/
+           Leaderboard/Power Rankings below — still real tabs, still fully
+           reachable, just not cluttering the main bar). A player's deck/RPS
+           data is already loaded the moment you're viewing their Profile, so
+           the "Deck Viewer"/"RPS Analysis" large buttons on the Profile
+           detail page (see profile-quick-nav) are the normal way in now.
+           Limited-role accounts are the one exception — they have no
+           Profile page to reach Deck Viewer from, so applyRoleUI() forces
+           ntab-deck back on for them specifically. -->
+      <button class="ntab" id="ntab-deck" onclick="switchTab('deck',this)" style="display:none">Deck Viewer</button>
+      <button class="ntab" id="ntab-rps" onclick="switchTab('rps',this)" style="display:none">RPS Analysis</button>
       <div class="ntab-dropdown">
         <button class="ntab" id="ntab-formatdata" onclick="switchTab('formatdata',this)">Format Data</button>
         <div class="ntab-submenu">
@@ -1191,8 +1200,30 @@ select{cursor:pointer}
           <!-- LEFT: stats + matches -->
           <div style="flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:18px;min-width:0">
 
-            <!-- Stat chips row -->
-            <div id="profile-stat-chips" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+            <!-- Stat chips row + quick-nav into Deck Viewer/RPS Analysis for
+                 THIS player. Deck Viewer and RPS Analysis are no longer
+                 top-level nav tabs (see ntab-deck/ntab-rps's own comment) —
+                 this player's data is already loaded the moment you're
+                 looking at their profile, so these two buttons are now the
+                 normal way in, not a detour through a separate nav tab. Kept
+                 as a static sibling of #profile-stat-chips (not inside it)
+                 since more than one function rebuilds that div's innerHTML
+                 on its own (GFWL-season filter changes, etc.) — putting the
+                 buttons there too would make them vanish on the next filter
+                 change. -->
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:stretch">
+              <div id="profile-stat-chips" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+              <div id="profile-quick-nav" style="display:flex;gap:10px;margin-left:auto;flex-wrap:wrap">
+                <button onclick="profileGotoDeckViewer()" style="background:var(--card);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
+                  <span>📼 Deck Viewer</span>
+                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">This player's decks</span>
+                </button>
+                <button onclick="profileGotoRPS()" style="background:var(--card);border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
+                  <span>✊ RPS Analysis</span>
+                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">This player's RPS picks</span>
+                </button>
+              </div>
+            </div>
 
             <!-- Deck chart + analysis tabs -->
             <div style="display:grid;grid-template-columns:260px 1fr;gap:16px">
@@ -3487,6 +3518,13 @@ async function scraperParse() {
     // purpose (see addToBatch()/go()'s own per-replay parseMatch calls).
     const parsed1 = (!result.timedOut && p1 && result.allPlays.length) ? parseMatch(id, result.allPlays, p1, [], p1, p2) : null;
     const parsed2 = (!result.timedOut && p2 && result.allPlays.length) ? parseMatch(id, result.allPlays, p2, [], p1, p2) : null;
+    // Resolve real ygoprodeck imageIds (alt-art passcodes differ from the raw
+    // id the replay itself carries — see lookupPasscodeNames' own comment)
+    // for every card about to be shown as a thumbnail, BEFORE rendering, so
+    // the very first paint already has correct art instead of flashing
+    // fallback boxes and silently never correcting itself.
+    const _thumbIds = [...new Set([...(parsed1?parsed1.allMine:[]), ...(parsed2?parsed2.allMine:[])].map(c=>c.id).filter(Boolean))];
+    if (_thumbIds.length) { try { await lookupPasscodeNames(_thumbIds); } catch(e) {} }
     const entry = {
       id, player1: p1, player2: p2, timedOut: result.timedOut, error: result._error || null,
       plays: result.plays || [], parsed1, parsed2,
@@ -3526,12 +3564,30 @@ function scraperComputeRpsAggregate() {
   return Object.values(agg).sort((a,b) => (b.w+b.l+b.t) - (a.w+a.l+a.t));
 }
 
+// Thumbnails, by default — same 71x103 card-tile convention and onerror→
+// labeled-fallback-box pattern already used by generateEventDecklistImage's
+// print view and the Deck Viewer's own card grid, so a card ygoprodeck can't
+// resolve degrades to a readable name tag instead of a broken-image icon.
+function _scraperCardTileHtml(c) {
+  const cached = c.id ? window._cardDataCache[c.id] : null;
+  const imgId = cached ? (cached.imageId || c.id) : c.id;
+  const fallbackStyle = 'width:52px;height:76px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:7px;line-height:1.25;color:#999;padding:2px;box-sizing:border-box';
+  return imgId
+    ? '<div style="position:relative;width:52px;height:76px;overflow:hidden;display:inline-block;vertical-align:top;margin:2px"><img src="https://images.ygoprodeck.com/images/cards/' + imgId + '.jpg" data-name="' + _escapeHtml(c.name) + '" style="width:100%;height:100%;object-fit:cover" onerror="this.outerHTML=\'<div style=&quot;' + fallbackStyle.replace(/"/g,'&quot;') + '&quot;>' + _escapeHtml(c.name).replace(/'/g,"\\'") + '</div>\'"/></div>'
+    : '<div style="' + fallbackStyle + '">' + _escapeHtml(c.name) + '</div>';
+}
+
 function _scraperDeckListHtml(cards, label) {
   if (!cards || !cards.length) {
     return '<div style="font-size:11px"><div style="color:var(--muted);font-weight:bold;margin-bottom:3px">' + _escapeHtml(label) + '</div><div style="color:var(--muted)">No deck data (player didn\'t post/reveal cards, or wasn\'t matched)</div></div>';
   }
-  return '<div style="font-size:11px"><div style="color:var(--muted);font-weight:bold;margin-bottom:3px">' + _escapeHtml(label) + ' (' + cards.length + ')</div>' +
-    cards.map(c => '<div style="padding:1px 0;color:var(--text)">' + _escapeHtml(c.name) + '</div>').join('') + '</div>';
+  const tiles = cards.map(c => {
+    const n = Math.max(1, c.displayCount || 1);
+    let out = '';
+    for (let i = 0; i < n; i++) out += _scraperCardTileHtml(c);
+    return out;
+  }).join('');
+  return '<div style="font-size:11px"><div style="color:var(--muted);font-weight:bold;margin-bottom:4px">' + _escapeHtml(label) + ' (' + cards.length + ')</div><div style="line-height:0">' + tiles + '</div></div>';
 }
 
 function _scraperCardHtml(e) {
@@ -21686,6 +21742,22 @@ function refreshProfileDeckChart() {
   if (sorted.length) buildDonutChart('profile-deck-chart', 'profile-deck-legend', sorted, label);
 }
 
+// Jumps from a player's Profile detail view straight into Deck Viewer/RPS
+// Analysis for THAT player. Both pages already render off whatever's
+// currently the active batch/profile — same assumption every other
+// programmatic jump into these two pages elsewhere in this file already
+// makes (GFWL Archive's Deck Scrapes, a clicked match row, etc.) — so there's
+// nothing to set up here beyond the switch itself. ntab-deck/ntab-rps are
+// hidden from the main nav bar now (see their own comment) but still exist
+// in the DOM, so switchTab()'s own btn.classList.add('on') still works even
+// though the button itself isn't visible.
+function profileGotoDeckViewer() {
+  switchTab('deck', document.getElementById('ntab-deck'));
+}
+function profileGotoRPS() {
+  switchTab('rps', document.getElementById('ntab-rps'));
+}
+
 function profileSubTab(tab, btn) {
   document.querySelectorAll('#profile-tab-matchups,#profile-tab-gfwl,#profile-tab-topcards,#profile-tab-cardwr').forEach(b => b.classList.remove('on'));
   btn.classList.add('on');
@@ -31782,6 +31854,12 @@ function applyRoleUI() {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     });
+    // Deck Viewer is hidden from the main nav by default for everyone else
+    // (reached via the Profile page's large buttons instead — see
+    // profile-quick-nav) — but a limited account has no Profile page to
+    // reach it from, so it stays the one nav tab this role keeps.
+    const deckTabForLimited = document.getElementById('ntab-deck');
+    if (deckTabForLimited) deckTabForLimited.style.display = 'inline-block';
     // Mobile nav dropdown — remove the same options
     const mobileSel = document.getElementById('nav-mobile-sel');
     if (mobileSel) {
