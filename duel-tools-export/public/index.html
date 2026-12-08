@@ -3722,9 +3722,10 @@ function _scraperSetDetailView(view, replayId) {
 // for the Replay Scraper's own grids (never touches the shared .card-grid
 // class other pages rely on), so cards pack tightly at their actual small
 // size instead of spanning the full column width.
-function _scraperTightenGrid(container) {
+function _scraperTightenGrid(container, maxWidth) {
   const grid = container.querySelector('.card-grid');
-  if (grid) grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,46px));gap:4px';
+  if (grid) grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,46px));gap:4px'
+    + (maxWidth ? ';max-width:' + maxWidth + 'px' : '');
 }
 
 // One compact, clickable header line per replay — deliberately NOT a full
@@ -3833,6 +3834,40 @@ async function _scraperRenderMatchDetail(container, r) {
   container.appendChild(row);
 }
 
+// Flattens every scraped replay's own per-match games into ONE globally
+// renumbered sequence (replay A's Game 1/2 become global games 1/2, replay
+// B's Game 1/2/3 become global games 3/4/5, and so on) — lets the merged
+// decklist below reuse the exact same cardGameSeenLabel() tagging the
+// per-replay detail view uses for G1/G2/G3, just applied across the whole
+// scraped history instead of one match.
+function _scraperBuildMergedGames() {
+  const player = _scraperDetectPlayer();
+  if (!player) return [];
+  const pLow = player.toLowerCase();
+  const merged = [];
+  let gnum = 0;
+  (_scraperBatch.replays||[]).forEach(r => {
+    const isP1 = (r.player1||'').toLowerCase() === pLow;
+    const isP2 = (r.player2||'').toLowerCase() === pLow;
+    if (!isP1 && !isP2) return;
+    const rec = isP2 ? r.parsedP2 : r.parsed;
+    if (!rec || !rec.games) return;
+    rec.games.forEach(g => { gnum++; merged.push({ gameNum: gnum, mine: g.mine||[], opp: g.opp||[] }); });
+  });
+  return merged;
+}
+// Same G1/G2/G3 badge cardGameSeenLabel already builds, just capped to the
+// first 3 games it was seen in (+N more) — a staple engine piece run in
+// nearly every scraped match would otherwise grow an unreadably long
+// "G1/G2/G3/.../G40" tag. isStapleCard-flagged cards still get no badge at
+// all here, same as everywhere else that reuses cardGameSeenLabel.
+function _scraperMergedGameLabel(cardName, mergedGames) {
+  const raw = cardGameSeenLabel(cardName, mergedGames, false);
+  if (!raw) return '';
+  const nums = raw.slice(1).split('/');
+  return nums.length <= 4 ? raw : 'G' + nums.slice(0,3).join('/') + '+' + (nums.length-3);
+}
+
 // Auto-combined decklist across EVERY scraped replay this consistent
 // player appears in — "combine replays to make 1 decklist", done
 // automatically rather than requiring the user to hand-pick which ones to
@@ -3860,6 +3895,7 @@ async function _scraperRenderMergedDecklist(container) {
   if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
   cards = sortCardsByTypeThenName(cards, c => (c.id && window._cardDataCache[c.id]) ? window._cardDataCache[c.id].card_type : '');
   const deckClass = classifyFromCards(cards);
+  const mergedGames = _scraperBuildMergedGames();
 
   container.innerHTML = '';
   const hdr = document.createElement('div');
@@ -3870,8 +3906,10 @@ async function _scraperRenderMergedDecklist(container) {
   container.appendChild(hdr);
   const grid = document.createElement('div');
   container.appendChild(grid);
-  await buildGrid(grid, cards, 'S', false, null);
-  _scraperTightenGrid(container);
+  await buildGrid(grid, cards, 'S', false, c => _scraperMergedGameLabel(c.name, mergedGames));
+  // Capped width — "not the length of the entire page" — rather than
+  // letting auto-fill spread across the full panel width like before.
+  _scraperTightenGrid(container, 640);
 }
 
 function scraperRender() {
