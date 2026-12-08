@@ -636,6 +636,7 @@ select{cursor:pointer}
            ntab-deck back on for them specifically. -->
       <button class="ntab" id="ntab-deck" onclick="switchTab('deck',this)" style="display:none">Deck Viewer</button>
       <button class="ntab" id="ntab-rps" onclick="switchTab('rps',this)" style="display:none">RPS Analysis</button>
+      <button class="ntab" id="ntab-study" onclick="switchTab('study',this)" style="display:none">Study</button>
       <div class="ntab-dropdown">
         <button class="ntab" id="ntab-formatdata" onclick="switchTab('formatdata',this)">Format Data</button>
         <div class="ntab-submenu">
@@ -661,6 +662,7 @@ select{cursor:pointer}
         <option value="profiles">Profiles</option>
         <option value="deck">Deck Viewer</option>
         <option value="rps">RPS Analysis</option>
+        <option value="study">📖 Study</option>
         <option value="formatdata">Format Data</option>
         <option value="topcards">📇 Top Cards</option>
         <option value="leaderboard">🏅 Leaderboard</option>
@@ -1163,6 +1165,21 @@ select{cursor:pointer}
       </div>
       <div id="scraper-results" style="flex:1;overflow-y:auto;padding:14px 20px;display:flex;flex-direction:column;gap:10px"></div>
     </div>
+    <!-- Study page — dedicated scouting-report view, reached the same way as
+         Deck Viewer/RPS Analysis (a quick-nav button on a player's Profile,
+         or the GFWL Archive's own "📖 Study" buttons — see
+         profileGotoStudy()/gfwlGotoPlayerStudy()), not a Profile sub-tab.
+         Assumes _activeProfile is already set (same assumption
+         profileGotoDeckViewer/profileGotoRPS make for pg-deck/pg-rps). -->
+    <div class="page" id="pg-study">
+      <div style="height:100%;overflow-y:auto;padding:20px 24px;box-sizing:border-box">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px">
+          <button onclick="studyGotoProfile()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:4px 10px;border-radius:5px;cursor:pointer;white-space:nowrap">← Back to Profile</button>
+          <div style="font-size:16px;font-weight:bold;color:var(--text)">📖 Study: <span id="study-page-player" style="color:var(--green)"></span></div>
+        </div>
+        <div id="study-page-output" style="max-width:900px"><div class="dd-empty">Loading…</div></div>
+      </div>
+    </div>
     <div class="page" id="pg-profiles">
       <!-- Profile browser — shown when no profile selected -->
       <div id="profile-browser" style="flex:1;display:flex;flex-direction:column;overflow:hidden">
@@ -1276,6 +1293,10 @@ select{cursor:pointer}
                   <span>✊ RPS Analysis</span>
                   <span style="font-size:10px;font-weight:normal;color:var(--muted)">RPS Data for this player</span>
                 </button>
+                <button id="profile-study-btn" onclick="profileGotoStudy()" style="background:var(--card);border:1px solid var(--green);color:var(--green);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
+                  <span>📖 Study</span>
+                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">Scouting Report for this player</span>
+                </button>
               </div>
             </div>
 
@@ -1292,7 +1313,6 @@ select{cursor:pointer}
                   <button class="dd-tab on" id="profile-tab-matchups" onclick="profileSubTab('matchups',this)">Deck Matchups</button>
                   <button class="dd-tab" id="profile-tab-gfwl" onclick="profileSubTab('gfwl',this)">GFWL History</button>
                   <button class="dd-tab" id="profile-tab-topcards" onclick="profileSubTab('topcards',this)">Top Cards</button>
-                  <button class="dd-tab" id="profile-tab-study" onclick="profileSubTab('study',this)">📖 Study</button>
                   <button class="dd-tab" id="profile-tab-cardwr" onclick="profileSubTab('cardwr',this)" style="display:none">Card Win Rate</button>
                 </div>
                 <!-- Matchup table -->
@@ -1342,14 +1362,6 @@ select{cursor:pointer}
                     </div>
                   </div>
                   <div id="profile-tc-output"><div class="dd-empty">Pick a deck above.</div></div>
-                </div>
-                <!-- Study panel — scouting view: recent deck trend, recent
-                     saved decklists, an "expected decklist" reconstructed
-                     from this player's own data for one of their top 4
-                     most-played decks, and a Tech Cards callout for
-                     unusually rare inclusions they've run recently. -->
-                <div id="profile-study-panel" style="display:none">
-                  <div id="profile-study-output"><div class="dd-empty">Loading…</div></div>
                 </div>
                 <!-- Card Win Rate panel -->
                 <div id="profile-cardwr-panel" style="display:none">
@@ -3296,7 +3308,7 @@ function switchTabMobile(name) {
 const URL_ROUTE_TAB_BTN_IDS = {
   home: 'ntab-home',
   scraper: 'ntab-scraper',
-  profiles: 'ntab-profiles', deck: 'ntab-deck', rps: 'ntab-rps',
+  profiles: 'ntab-profiles', deck: 'ntab-deck', rps: 'ntab-rps', study: 'ntab-study',
   formatdata: 'ntab-formatdata', topcards: 'ntab-topcards',
   leaderboard: 'ntab-leaderboard', powerrankings: 'ntab-powerrankings',
   ingame: 'ntab-ingame', gfwl: 'gfwl-prep-tab', events: 'ntab-events',
@@ -3380,6 +3392,7 @@ function switchTab(name, btn, skipPushState) {
   if (name === 'powerrankings') loadPowerRankings();
   if (name === 'events') eventsShowList();
   if (name === 'scraper') scraperRender();
+  if (name === 'study') renderStudyPage();
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -7806,10 +7819,12 @@ async function gfwlOpenTeam(season, teamName, team, opts) {
   }
 }
 
-// Jumps straight to a player's real Profile page with its Study sub-tab
-// already open — used by the "📖 Study" buttons in the GFWL Archive (both
-// the individual player page's header and the Team Profile Decks tab row).
-// Self-contained rather than reusing either page's own locally-scoped
+// Jumps straight to a player's dedicated Study page — used by the "📖 Study"
+// buttons in the GFWL Archive (both the individual player page's header and
+// the Team Profile Decks tab row). Opens the real Profile first (Study
+// assumes _activeProfile is already set, same as profileGotoStudy()) then
+// hands off to the same navigation profileGotoStudy() uses. Self-contained
+// rather than reusing either GFWL page's own locally-scoped
 // gotoPlayerProfile() helper (each one is a nested function private to its
 // own enclosing render function, not callable from here).
 async function gfwlGotoPlayerStudy(playerName) {
@@ -7818,8 +7833,7 @@ async function gfwlGotoPlayerStudy(playerName) {
   await loadProfiles();
   const playerBatches = (_allProfileBatches||[]).filter(b => (b.player||'').toLowerCase() === playerName.toLowerCase());
   await openProfile(playerName, playerBatches, []);
-  const btn = document.getElementById('profile-tab-study');
-  if (btn) profileSubTab('study', btn);
+  profileGotoStudy();
 }
 
 // ── GFWL Individual Player Profile ──────────────────────────────────────────
@@ -7856,10 +7870,11 @@ async function gfwlOpenPlayerProfile(season, teamName, playerName, seasonReplays
   viewProfileBtn.onclick = () => gotoPlayerProfile(playerName);
   hdr.appendChild(viewProfileBtn);
 
-  // "📖 Study" — opens the same scouting view as Profile's own Study tab
-  // (renderProfileStudy), jumped to directly from here. S10-only per
-  // explicit request (this whole player-profile page is itself scoped to
-  // one season's roster, so the gate is just "is this season S10").
+  // "📖 Study" — opens the same dedicated Study page reached from a
+  // player's own Profile (renderStudyPage), jumped to directly from here.
+  // S10-only per explicit request (this whole player-profile page is
+  // itself scoped to one season's roster, so the gate is just "is this
+  // season S10").
   if ((season||'').toUpperCase() === 'S10') {
     const studyBtn = document.createElement('button');
     studyBtn.textContent = '📖 Study';
@@ -22800,35 +22815,63 @@ function profileGotoDeckViewer() {
 function profileGotoRPS() {
   switchTab('rps', document.getElementById('ntab-rps'));
 }
+// Study is reached the exact same way — assumes _activeProfile is already
+// set (true any time this button is visible, since it only exists inside
+// the open Profile detail view).
+function profileGotoStudy() {
+  switchTab('study', document.getElementById('ntab-study'));
+}
+// "← Back to Profile" on the Study page. Mirrors gotoActiveProfile()/
+// gfwlGotoPlayerStudy()'s own re-open sequence: switching to the Profiles
+// tab alone would just show the browser grid (loadProfiles() always resets
+// to that view), so the specific player's detail view has to be explicitly
+// re-opened afterward.
+async function studyGotoProfile() {
+  const player = _activeProfile && _activeProfile.player;
+  const profilesTab = document.getElementById('ntab-profiles');
+  switchTab('profiles', profilesTab);
+  if (!player) return;
+  await loadProfiles();
+  const playerBatches = (_allProfileBatches||[]).filter(b => (b.player||'').toLowerCase() === player.toLowerCase());
+  if (playerBatches.length) await openProfile(player, playerBatches, []);
+}
 
 // ══════════════════════════════════════════════════════════════════════
 // STUDY TOOL — scouting view for GFWL opponent prep
 // ══════════════════════════════════════════════════════════════════════
-// Per explicit request: a "Study" view reachable both from a player's own
-// Profile (new sub-tab, see profile-tab-study above) and from looking at
-// an individual player on a GFWL Archive team roster (S10 only, see
-// gfwlOpenPlayerProfile/gfwlTPRenderDecks) — same underlying render
-// function either way (renderProfileStudy, run against whatever profile is
-// currently open), so there's exactly one implementation to keep correct
-// rather than two UIs that can drift apart.
+// A dedicated page (pg-study), reached the same way as Deck Viewer/RPS
+// Analysis — a quick-nav button on a player's own Profile
+// (profileGotoStudy) or from looking at an individual player on a GFWL
+// Archive team roster (S10 only, see gfwlOpenPlayerProfile/
+// gfwlTPRenderDecks → gfwlGotoPlayerStudy) — NOT a Profile sub-tab (that
+// was the fixes-108 design; moved to a dedicated page per explicit
+// feedback once fixes-108 was seen live, same reasoning as Deck
+// Viewer/RPS Analysis themselves: this player's data is already loaded by
+// the time you're looking at their profile, so a real page beats a cramped
+// embedded panel). Single render function (renderStudyPage) regardless of
+// entry point, so there's exactly one implementation to keep correct.
 //
-// Shows: their current/last GFWL team, a deck-type pie over their last N
-// matches (count + year/season adjustable), their most recent saved
-// decklists, a reconstructed "expected decklist" (40 main/15 side) for
-// whichever of their top 4 most-played decks is selected — built from BOTH
-// their saved decklists AND inferred from replay data where no decklist
-// exists — and a Tech Cards callout flagging cards they've run recently
-// that see unusually little play in that deck type format-wide (e.g. a
-// Ceasefire in Chaos Turbo).
+// Shows: their current/last GFWL team; a deck-type pie over their last N
+// matches, filtered by a pick-and-choose set of seasons/years (S8/S9/S10,
+// 2025/2026/2027 — default S8+S9+S10+2026+2027); their most recent saved
+// decklists; a reconstructed "expected decklist" (40 main/15 side,
+// rendered as real card-image tiles immediately — not gated behind a
+// button) for whichever of their top 4 most-played decks is selected,
+// optionally further scoped to one specific opponent deck type they've
+// faced while on that deck; a "Possible Side Cards" tile list of lower-
+// representation runner-up side options once the 15 side slots are full;
+// and a Tech Cards callout (also image tiles) flagging cards they've run
+// recently that see unusually little play in that deck type format-wide
+// (e.g. a Ceasefire in Chaos Turbo).
 //
 // Deliberately reuses existing infra rather than reimplementing it:
-// compareRecordsRecentFirst (item 3's shared recency sort),
-// isRecentYearSeasonKey (the exact "this year + next year, backfill older"
-// rule Profile's other panels already default "recent" to — currently
-// 2026-2027, matching the request verbatim), mergeCardsFromMatches (max-
+// compareRecordsRecentFirst (recency sort), mergeCardsFromMatches (max-
 // copies-seen merge, already used by Download YDK / Generate Image),
 // getEventDecks/showDeckViewPopup (saved decklists), gfwlSeasonNum (season
-// sorting), buildDonutChartEl (the one chart helper used everywhere else).
+// sorting), buildDonutChartEl (the one chart helper used everywhere else),
+// buildGrid (the real Deck Viewer's own card-image tile renderer — used
+// here for the Main/Side/Possible-Side/Tech-Cards tile grids instead of
+// reimplementing tile rendering a second time).
 
 const STUDY_DEFAULT_WINDOW = 30;
 const STUDY_MAIN_TARGET = 40;
@@ -22838,8 +22881,29 @@ const STUDY_TECH_RECENT_WINDOW = 10; // "recently" for Tech Cards = their last 1
 // matches is flagged as a notable tech choice (e.g. Ceasefire in Chaos
 // Turbo). A judgment call, not a derived constant — adjust freely.
 const STUDY_TECH_THRESHOLD = 0.20;
+// How many lower-representation runner-up cards to surface as "Possible
+// Side Cards" once the primary 15 side slots are filled. A judgment call.
+const STUDY_POSSIBLE_SIDE_COUNT = 10;
 
-let _studyState = { player: null, windowCount: STUDY_DEFAULT_WINDOW, yearFilter: '', deckRank: 0 };
+// Fixed pick-and-choose filter buckets — deliberately NOT derived from
+// whatever happens to be in this player's data (the user asked for these
+// specific six, always available, rather than a dynamic list) — applied
+// everywhere in this page (the deck-usage window, the expected-decklist/
+// tech-cards source data, AND which saved decklists count as "recent" for
+// the Recent Decklists section), not just the pie chart like the old
+// single-dropdown version. Default excludes 2025 (recent GFWL seasons +
+// recent calendar years, per explicit request: "2026+2027+S8/s9/10 by
+// default").
+const STUDY_FILTER_KEYS = ['S10', 'S9', 'S8', '2027', '2026', '2025'];
+const STUDY_DEFAULT_FILTER_KEYS = ['S10', 'S9', 'S8', '2027', '2026'];
+
+let _studyState = {
+  player: null,
+  windowCount: STUDY_DEFAULT_WINDOW,
+  filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS),
+  deckRank: 0,
+  oppDeckFilter: '',
+};
 
 // ── Team lookup: "Current (S10) or Last Team" ───────────────────────────
 // Prefers the player registry's own gfwlTeams log (explicit {season,team}
@@ -22863,39 +22927,32 @@ function studyPlayerTeamInfo(playerName) {
   return null;
 }
 
+// Which of the 6 fixed STUDY_FILTER_KEYS buckets a record falls into (its
+// GFWL season code if it has one, else its calendar year), or null if it
+// matches none of them (an older/untracked season — excluded by every
+// filter-key selection, same as it would be under the old hardcoded
+// "2026-2027" recent-years rule).
+function studyRecordFilterKey(r) {
+  const code = eventGroupKey(r.eventLabel||'');
+  if (!code) return null;
+  if (isGFWLSeason(code)) return code.toUpperCase();
+  const d = getEventDate(code);
+  return d ? d.slice(0,4) : null;
+}
+
 // ── Recency window for the deck-usage pie ───────────────────────────────
-function studyWindowedRecords(records, windowCount, yearFilter) {
+// filterKeys: a Set of STUDY_FILTER_KEYS entries to include (pick-and-
+// choose — "look only at S10/S9/S8/2027/2026/2025 data individually or
+// together"). Applied BEFORE the "last N matches" window, so the window is
+// always "the last N matches among whichever seasons/years are checked."
+function studyWindowedRecords(records, windowCount, filterKeys) {
   let base = records || [];
-  if (yearFilter) {
-    base = base.filter(r => {
-      const code = eventGroupKey(r.eventLabel||'');
-      if (!code) return false;
-      if (isGFWLSeason(code)) return code === yearFilter;
-      const d = getEventDate(code);
-      return d ? d.slice(0,4) === yearFilter : false;
-    });
+  if (filterKeys && filterKeys.size) {
+    base = base.filter(r => { const k = studyRecordFilterKey(r); return k && filterKeys.has(k); });
   }
   const sorted = [...base].sort(compareRecordsRecentFirst);
   const n = Math.max(1, parseInt(windowCount, 10) || STUDY_DEFAULT_WINDOW);
   return sorted.slice(0, n);
-}
-
-// Distinct year/season keys present anywhere in this player's records, most
-// recent first — options for the window's Year/Season filter dropdown.
-function studyAvailableYearSeasonKeys(records) {
-  const keys = new Set();
-  (records||[]).forEach(r => {
-    const code = eventGroupKey(r.eventLabel||'');
-    if (!code) return;
-    if (isGFWLSeason(code)) keys.add(code);
-    else { const d = getEventDate(code); if (d) keys.add(d.slice(0,4)); }
-  });
-  return [...keys].sort((a,b) => {
-    if (isGFWLSeason(a) && isGFWLSeason(b)) return gfwlSeasonNum(b) - gfwlSeasonNum(a);
-    if (isGFWLSeason(a)) return -1;
-    if (isGFWLSeason(b)) return 1;
-    return b.localeCompare(a);
-  });
 }
 
 function studyDeckCounts(records) {
@@ -22904,14 +22961,14 @@ function studyDeckCounts(records) {
   return Object.entries(counts).sort((a,b) => b[1]-a[1]);
 }
 
-// ── Recent saved decklists: last 6 events in "recent" years (currently
-// 2026-2027, via the SAME isRecentYearSeasonKey rule Profile's other
-// panels already default to), backfilling from older events if fewer than
-// 6 recent ones exist. ───────────────────────────────────────────────────
-function studyPickRecentEventDecklists(evDecks) {
+// ── Recent saved decklists: last 6 events among the currently-checked
+// filter-key buckets (same pick-and-choose set as everywhere else on this
+// page now — previously a hardcoded "2026-2027" rule), backfilling from
+// outside that set if fewer than 6 match it. ─────────────────────────────
+function studyPickRecentEventDecklists(evDecks, filterKeys) {
   const withDecks = (evDecks||[]).filter(d => d && d.code && (d.ydkData || d.deckUrl || d.deckId));
   const sorted = [...withDecks].sort((a,b) => compareRecordsRecentFirst({eventLabel:a.code}, {eventLabel:b.code}));
-  const isRecent = d => isRecentYearSeasonKey(eventGroupKey(d.code||''));
+  const isRecent = d => { const k = studyRecordFilterKey({eventLabel:d.code||''}); return k && filterKeys && filterKeys.has(k); };
   const recent = sorted.filter(isRecent);
   let picked = recent.slice(0, 6);
   if (picked.length < 6) {
@@ -22919,6 +22976,16 @@ function studyPickRecentEventDecklists(evDecks) {
     picked = picked.concat(older.slice(0, 6 - picked.length));
   }
   return picked;
+}
+
+// Distinct opponent deck types this player has faced in a given set of
+// matches (already scoped to "their deck == the selected rank"), most
+// common first — options for the "vs Opponent Deck" filter, which pairs
+// with the 1st/2nd/3rd/4th deck-rank selector.
+function studyOpponentDeckOptions(deckMatches) {
+  const counts = {};
+  (deckMatches||[]).forEach(r => { if (r.oppDeck && r.oppDeck !== 'Unknown') counts[r.oppDeck] = (counts[r.oppDeck]||0) + 1; });
+  return Object.entries(counts).sort((a,b) => b[1]-a[1]);
 }
 
 // ── YDK section parsing (main vs side) ──────────────────────────────────
@@ -22964,32 +23031,46 @@ function studyCardGameNums(cardNameLower, matches) {
 
 // ── Expected decklist builder ────────────────────────────────────────────
 // Combines two kinds of evidence for one specific deck type this player is
-// expected to bring:
-//   1. Their own SAVED decklists already classified as this deck type —
-//      ground truth, weighted highest.
-//   2. Everything inferred from their REPLAYS of this deck type — merged
-//      via mergeCardsFromMatches (same max-copies-seen logic already used
-//      elsewhere), with Main vs Side guessed from whether a card ever
-//      showed up in Game 1 of any of those matches (never-in-G1 == only
-//      ever sided in == Side candidate; appears in G1 at least once, or
-//      never shows a sided-tell at all == Main candidate).
-// A card found in both buckets keeps whichever side scored higher, so it
-// never gets double-listed. This is a best-effort RECONSTRUCTION, not a
-// confirmed decklist — the result always discloses exactly how many of the
-// 40/15 slots it could actually fill from real data, per the "always flag
-// it when something's built from incomplete data" rule.
-async function studyBuildExpectedDecklist(playerName, deckType, records) {
-  const matches = (records||[]).filter(r => (r.myDeck||'Unknown') === deckType);
+// expected to bring, with an explicit priority order rather than a blended
+// score — per explicit request, a confirmed 40-card decklist this player
+// has actually registered ALWAYS outranks a guess from replay data, since
+// mained decks are overwhelmingly always 40 cards and a real decklist is
+// ground truth:
+//   1. Their own SAVED decklists already classified as this deck type.
+//      Main candidates = cards in the #main section (ranked by how many of
+//      the saved decklists ran it); Side candidates = cards in the !side
+//      section. A card that's genuinely appeared in both buckets across
+//      different saved builds is classified by whichever section it
+//      appears in more often.
+//   2. Everything inferred from their REPLAYS of this deck type (optionally
+//      scoped to one specific opponent deck type — see oppDeckFilter) —
+//      merged via mergeCardsFromMatches (same max-copies-seen logic
+//      already used elsewhere) — used ONLY to fill whatever's left after
+//      saved-decklist evidence runs out (including entirely, for a player
+//      with no saved decklist of this type on file). Main vs Side is
+//      guessed from whether a card ever showed up in Game 1 of any of
+//      those matches (never-in-G1 == only ever sided in == Side
+//      candidate); a card already claimed by saved-decklist evidence as a
+//      Main staple is never pulled into the replay-inferred Side pool even
+//      if it happened to only get drawn/shown in a G2/G3 in the tracked
+//      sample.
+// This is a best-effort RECONSTRUCTION, not a confirmed decklist — the
+// result always discloses exactly how many of the 40/15 slots it could
+// actually fill from real data. Also returns `possibleSide`: the next-best
+// lower-representation Side candidates beyond the 15 that made the cut, so
+// there's still something useful to show once Side is full.
+async function studyBuildExpectedDecklist(playerName, deckType, records, oppDeckFilter) {
+  const matches = (records||[]).filter(r => (r.myDeck||'Unknown') === deckType && (!oppDeckFilter || r.oppDeck === oppDeckFilter));
   const evDecks = getEventDecks(playerName).filter(d => (d.deckTypeOverride||'') === deckType && d.ydkData);
 
-  const cand = {}; // lowercase name -> { name, id, mainScore, sideScore, qty }
+  const cand = {}; // lowercase name -> { name, id, qty, deckMainCount, deckSideCount, inferredMainScore, inferredSideScore }
   function touch(key, name, id) {
-    if (!cand[key]) cand[key] = { name, id: id||null, mainScore: 0, sideScore: 0, qty: 1 };
+    if (!cand[key]) cand[key] = { name, id: id||null, qty: 1, deckMainCount: 0, deckSideCount: 0, inferredMainScore: 0, inferredSideScore: 0 };
     if (!cand[key].id && id) cand[key].id = id;
     return cand[key];
   }
 
-  // Evidence #1: saved decklists for this exact deck type.
+  // Evidence #1: saved decklists for this exact deck type — ground truth.
   if (evDecks.length) {
     const allPasscodes = new Set();
     const parsedDecks = evDecks.map(d => { const s = studyParseYdkSections(d.ydkData); s.main.forEach(p=>allPasscodes.add(p)); s.side.forEach(p=>allPasscodes.add(p)); return s; });
@@ -23000,7 +23081,7 @@ async function studyBuildExpectedDecklist(playerName, deckType, records) {
         const cd = window._cardDataCache[p];
         const key = (cd ? cd.name : String(p)).toLowerCase();
         const c = touch(key, cd ? cd.name : String(p), parseInt(p,10));
-        c.mainScore += 1;
+        c.deckMainCount += 1;
         c.qty = Math.max(c.qty, qty);
       });
       const sideCounts = {}; s.side.forEach(p => sideCounts[p] = (sideCounts[p]||0)+1);
@@ -23008,13 +23089,14 @@ async function studyBuildExpectedDecklist(playerName, deckType, records) {
         const cd = window._cardDataCache[p];
         const key = (cd ? cd.name : String(p)).toLowerCase();
         const c = touch(key, cd ? cd.name : String(p), parseInt(p,10));
-        c.sideScore += 1;
+        c.deckSideCount += 1;
         c.qty = Math.max(c.qty, qty);
       });
     });
   }
 
-  // Evidence #2: inferred from their own replays of this deck type.
+  // Evidence #2: inferred from their own replays of this deck type (fill-
+  // in only — see priority order above).
   let uniqueCards = [];
   if (matches.length) { try { uniqueCards = await mergeCardsFromMatches(matches); } catch(e) { uniqueCards = []; } }
   uniqueCards.forEach(c => {
@@ -23026,32 +23108,55 @@ async function studyBuildExpectedDecklist(playerName, deckType, records) {
     const everInG1 = gameNums.has(1);
     const entry = touch(key, c.name, c.id);
     entry.qty = Math.max(entry.qty, c.qty || 1);
-    if (everInG1 || !gameNums.size) entry.mainScore += inclusionRate;
-    else entry.sideScore += inclusionRate;
+    if (everInG1 || !gameNums.size) entry.inferredMainScore += inclusionRate;
+    else entry.inferredSideScore += inclusionRate;
   });
 
   const all = Object.values(cand);
-  const mainSorted = all.filter(c => c.mainScore >= c.sideScore).sort((a,b) => b.mainScore - a.mainScore);
-  const sideSorted = all.filter(c => c.sideScore > c.mainScore).sort((a,b) => b.sideScore - a.sideScore);
 
+  // Main: ground-truth decklist cards first (by how many saved decklists
+  // ran it), THEN replay-inferred-only cards filling remaining slots.
+  const mainFromDecklists = all.filter(c => c.deckMainCount > 0 && c.deckMainCount >= c.deckSideCount)
+    .sort((a,b) => b.deckMainCount - a.deckMainCount || b.qty - a.qty);
+  const mainFromReplaysOnly = all.filter(c => c.deckMainCount === 0 && c.deckSideCount === 0 && c.inferredMainScore > 0 && c.inferredMainScore >= c.inferredSideScore)
+    .sort((a,b) => b.inferredMainScore - a.inferredMainScore);
+  const mainSorted = [...mainFromDecklists, ...mainFromReplaysOnly];
+
+  // Side: ground-truth saved-side cards first, THEN cards seen ONLY in
+  // Game 2/3 across their replays (never Game 1 — studyCardGameNums) that
+  // aren't also a known Main staple per their saved decklists
+  // (deckMainCount === 0 guard).
+  const sideFromDecklists = all.filter(c => c.deckSideCount > 0 && c.deckSideCount > c.deckMainCount)
+    .sort((a,b) => b.deckSideCount - a.deckSideCount || b.qty - a.qty);
+  const sideFromReplaysOnly = all.filter(c => c.deckMainCount === 0 && c.deckSideCount === 0 && c.inferredSideScore > 0 && c.inferredSideScore > c.inferredMainScore)
+    .sort((a,b) => b.inferredSideScore - a.inferredSideScore);
+  const sideSorted = [...sideFromDecklists, ...sideFromReplaysOnly];
+
+  // Fills `target` slots from `list` in order, respecting each card's own
+  // ban-limit/observed qty — and returns whatever didn't make the cut as
+  // `leftover`, so the Side list's runner-ups can be shown as "Possible
+  // Side Cards" once the primary 15 are full.
   function fill(list, target) {
-    const picked = []; let total = 0;
-    for (const c of list) {
+    const picked = []; let total = 0; let i = 0;
+    for (; i < list.length; i++) {
+      const c = list[i];
       if (total >= target) break;
       const qty = Math.max(1, Math.min(c.qty || 1, banLimit(c.name), target - total));
       if (qty <= 0) continue;
       picked.push({ name: c.name, id: c.id, qty });
       total += qty;
     }
-    return { picked, total };
+    return { picked, total, leftover: list.slice(i).map(c => ({ name: c.name, id: c.id, qty: 1 })) };
   }
 
   const mainFill = fill(mainSorted, STUDY_MAIN_TARGET);
   const sideFill = fill(sideSorted, STUDY_SIDE_TARGET);
+  const possibleSide = sideFill.leftover.slice(0, STUDY_POSSIBLE_SIDE_COUNT);
 
   // Resolve any remaining ids (cards that only ever came from replay data
-  // without a passcode lookup hit) so the generated image can show art.
-  const needIds = [...mainFill.picked, ...sideFill.picked].filter(c => !c.id);
+  // without a passcode lookup hit) so the rendered tiles / generated image
+  // can show real art.
+  const needIds = [...mainFill.picked, ...sideFill.picked, ...possibleSide].filter(c => !c.id);
   if (needIds.length) {
     try {
       const r = await fetch('https://db.ygoprodeck.com/api/v7/cardinfo.php?name='+needIds.slice(0,50).map(c=>encodeURIComponent(c.name)).join('%7C'));
@@ -23063,6 +23168,7 @@ async function studyBuildExpectedDecklist(playerName, deckType, records) {
   return {
     main: sortCardsByTypeThenName(mainFill.picked, c => c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : ''),
     side: sortCardsByTypeThenName(sideFill.picked, c => c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : ''),
+    possibleSide,
     mainTotal: mainFill.total, sideTotal: sideFill.total,
     sourceMatchCount: matches.length, sourceDecklistCount: evDecks.length,
   };
@@ -23109,12 +23215,14 @@ async function studyComputeTechCards(deckType, matches) {
 }
 
 // ── Main render ──────────────────────────────────────────────────────────
-async function renderProfileStudy() {
-  const out = document.getElementById('profile-study-output');
+async function renderStudyPage() {
+  const out = document.getElementById('study-page-output');
+  const playerLbl = document.getElementById('study-page-player');
   if (!out || !_activeProfile) return;
   const player = _activeProfile.player;
+  if (playerLbl) playerLbl.textContent = player;
   if (_studyState.player !== player) {
-    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, yearFilter: '', deckRank: 0 };
+    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS), deckRank: 0, oppDeckFilter: '' };
   }
   const records = _activeProfile.records || [];
 
@@ -23142,23 +23250,39 @@ async function renderProfileStudy() {
   teamRow.appendChild(chip);
   out.appendChild(teamRow);
 
+  // ── Data filter: pick-and-choose seasons/years, applied everywhere below
+  // (the pie's window, the expected-decklist/tech-cards source data, and
+  // which saved decklists count as "recent") ──
+  const filterSec = gfwlMakeSection('DATA FILTER');
+  out.appendChild(filterSec);
+  const filterRow = document.createElement('div');
+  filterRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+  STUDY_FILTER_KEYS.forEach(key => {
+    const on = _studyState.filterKeys.has(key);
+    const b = document.createElement('button');
+    b.textContent = key;
+    b.style.cssText = 'background:'+(on?'var(--green)':'none')+';color:'+(on?'#050508':'var(--muted)')+';border:1px solid '+(on?'var(--green)':'var(--border)')+';font-family:monospace;font-size:11px;font-weight:bold;padding:5px 14px;border-radius:14px;cursor:pointer';
+    b.onclick = () => {
+      if (on && _studyState.filterKeys.size === 1) return; // always keep at least one bucket selected
+      if (on) _studyState.filterKeys.delete(key); else _studyState.filterKeys.add(key);
+      renderStudyPage();
+    };
+    filterRow.appendChild(b);
+  });
+  filterSec.appendChild(filterRow);
+
   // ── Deck usage window controls + pie ──
   const sec1 = gfwlMakeSection('DECK USAGE — RECENT WINDOW');
   out.appendChild(sec1);
-  const yearKeys = studyAvailableYearSeasonKeys(records);
   const controls = document.createElement('div');
   controls.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:11px;color:var(--muted)';
   controls.innerHTML =
-    'Last <input id="study-window-count" type="text" inputmode="numeric" value="'+_studyState.windowCount+'" style="width:44px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:2px 6px;border-radius:4px;outline:none;text-align:center"/> matches' +
-    '<select id="study-year-filter" style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:2px 8px;border-radius:4px;outline:none">' +
-      '<option value="">All Years/Seasons</option>' +
-      yearKeys.map(k => '<option value="'+_escapeHtml(k)+'"'+(k===_studyState.yearFilter?' selected':'')+'>'+_escapeHtml(k)+'</option>').join('') +
-    '</select>';
+    'Last <input id="study-window-count" type="text" inputmode="numeric" value="'+_studyState.windowCount+'" style="width:44px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:2px 6px;border-radius:4px;outline:none;text-align:center"/> matches (of the checked seasons/years above)';
   sec1.appendChild(controls);
-  controls.querySelector('#study-window-count').onchange = function() { _studyState.windowCount = parseInt(this.value,10)||STUDY_DEFAULT_WINDOW; renderProfileStudy(); };
-  controls.querySelector('#study-year-filter').onchange = function() { _studyState.yearFilter = this.value; renderProfileStudy(); };
+  controls.querySelector('#study-window-count').onchange = function() { _studyState.windowCount = parseInt(this.value,10)||STUDY_DEFAULT_WINDOW; renderStudyPage(); };
 
-  const windowed = studyWindowedRecords(records, _studyState.windowCount, _studyState.yearFilter);
+  const filteredRecords = records.filter(r => { const k = studyRecordFilterKey(r); return k && _studyState.filterKeys.has(k); });
+  const windowed = studyWindowedRecords(records, _studyState.windowCount, _studyState.filterKeys);
   const deckCounts = studyDeckCounts(windowed);
 
   if (!deckCounts.length) {
@@ -23185,7 +23309,7 @@ async function renderProfileStudy() {
   const sec2 = gfwlMakeSection('RECENT DECKLISTS');
   out.appendChild(sec2);
   const evDecks = getEventDecks(player);
-  const recentDecks = studyPickRecentEventDecklists(evDecks);
+  const recentDecks = studyPickRecentEventDecklists(evDecks, _studyState.filterKeys);
   if (!recentDecks.length) {
     sec2.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No saved decklists on record for this player.' }));
   } else {
@@ -23211,7 +23335,7 @@ async function renderProfileStudy() {
   }
 
   const rankRow = document.createElement('div');
-  rankRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px';
+  rankRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
   const ordinals = ['1st','2nd','3rd','4th'];
   const activeIdx = Math.min(_studyState.deckRank, top4.length-1);
   top4.forEach(([deck, count], idx) => {
@@ -23219,13 +23343,38 @@ async function renderProfileStudy() {
     const active = idx === activeIdx;
     btn.textContent = ordinals[idx]+': '+deck+' ('+count+')';
     btn.style.cssText = 'background:'+(active?'var(--green)':'none')+';color:'+(active?'#050508':'var(--muted)')+';border:1px solid '+(active?'var(--green)':'var(--border)')+';font-family:monospace;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:5px;cursor:pointer';
-    btn.onclick = () => { _studyState.deckRank = idx; renderProfileStudy(); };
+    // Switching which deck is selected loads that deck's data immediately
+    // (full re-render) — and resets the opponent-deck filter below, since
+    // the set of opponents faced is specific to the previously-selected
+    // deck and may not apply to the new one.
+    btn.onclick = () => { _studyState.deckRank = idx; _studyState.oppDeckFilter = ''; renderStudyPage(); };
     rankRow.appendChild(btn);
   });
   sec3.appendChild(rankRow);
 
   const selectedDeck = top4[activeIdx][0];
+  // Expected-decklist/Tech-Cards evidence is pulled from the FULL
+  // filter-key-scoped history (filteredRecords), not just the pie's N-match
+  // window — more data to reconstruct from — but still respects whichever
+  // seasons/years are checked above.
+  const deckMatchesAll = filteredRecords.filter(r => (r.myDeck||'Unknown') === selectedDeck);
+
+  // ── Opponent deck type filter — pairs with the rank selector above:
+  // "what do they tend to play/tech when specifically up against Deck X" ──
+  const oppOptions = studyOpponentDeckOptions(deckMatchesAll);
+  const oppWrap = document.createElement('div');
+  oppWrap.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)';
+  oppWrap.innerHTML = 'vs <select id="study-opp-filter" style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:3px 8px;border-radius:4px;outline:none">' +
+    '<option value="">Any Opponent Deck</option>' +
+    oppOptions.map(([d,c]) => '<option value="'+_escapeHtml(d)+'"'+(d===_studyState.oppDeckFilter?' selected':'')+'>'+_escapeHtml(d)+' ('+c+')</option>').join('') +
+  '</select>';
+  rankRow.appendChild(oppWrap);
+  oppWrap.querySelector('select').onchange = function() { _studyState.oppDeckFilter = this.value; renderStudyPage(); };
+
+  const deckMatches = deckMatchesAll.filter(r => !_studyState.oppDeckFilter || r.oppDeck === _studyState.oppDeckFilter);
+
   const builderOut = document.createElement('div');
+  builderOut.style.cssText = 'margin-top:10px';
   builderOut.innerHTML = '<div style="color:var(--muted);font-size:11px">Building expected decklist for '+_escapeHtml(selectedDeck)+'…</div>';
   sec3.appendChild(builderOut);
 
@@ -23235,24 +23384,47 @@ async function renderProfileStudy() {
   techOut.innerHTML = '<div style="color:var(--muted);font-size:11px">Scanning recent '+_escapeHtml(selectedDeck)+' matches…</div>';
   sec4.appendChild(techOut);
 
-  const deckMatches = records.filter(r => (r.myDeck||'Unknown') === selectedDeck);
+  // Small helper: render a labeled row of card tiles via the real Deck
+  // Viewer's own buildGrid() rather than reimplementing tile rendering —
+  // `cards` is {id, name, displayCount}[]; `badgeFn(card)` (optional)
+  // returns a short bottom-right badge string per tile (buildGrid's
+  // existing gameLabelFn hook).
+  function studyTileRow(parent, label, cards, badgeFn) {
+    if (!cards.length) return;
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'margin-top:10px';
+    wrap.innerHTML = '<div style="font-size:11px;color:var(--muted);margin-bottom:4px;letter-spacing:1px">'+_escapeHtml(label)+'</div>';
+    const grid = document.createElement('div');
+    wrap.appendChild(grid);
+    parent.appendChild(wrap);
+    buildGrid(grid, cards, 'S', false, badgeFn||null);
+  }
 
-  studyBuildExpectedDecklist(player, selectedDeck, records).then(built => {
+  studyBuildExpectedDecklist(player, selectedDeck, filteredRecords, _studyState.oppDeckFilter).then(built => {
     builderOut.innerHTML = '';
     const summary = document.createElement('div');
     summary.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:8px';
-    summary.innerHTML = 'Main: <span style="color:'+(built.mainTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.mainTotal+' / '+STUDY_MAIN_TARGET+'</span> &nbsp; Side: <span style="color:'+(built.sideTotal>=STUDY_SIDE_TARGET?'var(--green)':'var(--amber)')+'">'+built.sideTotal+' / '+STUDY_SIDE_TARGET+'</span> — reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) for '+_escapeHtml(selectedDeck)+'.' +
+    summary.innerHTML = 'Main: <span style="color:'+(built.mainTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.mainTotal+' / '+STUDY_MAIN_TARGET+'</span> &nbsp; Side: <span style="color:'+(built.sideTotal>=STUDY_SIDE_TARGET?'var(--green)':'var(--amber)')+'">'+built.sideTotal+' / '+STUDY_SIDE_TARGET+'</span> — reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) for '+_escapeHtml(selectedDeck)+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+'.' +
       ((built.mainTotal<STUDY_MAIN_TARGET||built.sideTotal<STUDY_SIDE_TARGET) ? '<br><span style="color:var(--amber)">⚠ Incomplete — not enough tracked data to fill every slot. More replays or a saved decklist for this deck would improve it.</span>' : '');
     builderOut.appendChild(summary);
     if (!built.main.length && !built.side.length) {
       builderOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No card data available to reconstruct a decklist for this deck type.' }));
-    } else {
-      const genBtn = document.createElement('button');
-      genBtn.textContent = '🖼 Generate Expected Decklist Image';
-      genBtn.style.cssText = 'background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:6px 14px;border-radius:6px;cursor:pointer';
-      genBtn.onclick = () => studyRenderExpectedDecklistWindow(player, selectedDeck, built);
-      builderOut.appendChild(genBtn);
+      return;
     }
+    // Main/Side render as real card-image tiles immediately — the most-
+    // represented deck (default rank 1st) loads its tiles automatically on
+    // open, and clicking a different ranked deck re-builds and re-renders
+    // these tiles right away, no extra click needed.
+    studyTileRow(builderOut, 'MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')', built.main.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+    studyTileRow(builderOut, 'SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')', built.side.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+    if (built.possibleSide.length) {
+      studyTileRow(builderOut, 'POSSIBLE SIDE CARDS — lower representation', built.possibleSide.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
+    }
+    const genBtn = document.createElement('button');
+    genBtn.textContent = '🖼 Generate Expected Decklist Image';
+    genBtn.style.cssText = 'margin-top:12px;background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:6px 14px;border-radius:6px;cursor:pointer';
+    genBtn.onclick = () => studyRenderExpectedDecklistWindow(player, selectedDeck, built);
+    builderOut.appendChild(genBtn);
   });
 
   studyComputeTechCards(selectedDeck, deckMatches).then(result => {
@@ -23266,20 +23438,19 @@ async function renderProfileStudy() {
       return;
     }
     const note = document.createElement('div');
-    note.style.cssText = 'font-size:10px;color:var(--dim);margin-bottom:8px';
-    note.textContent = 'Cards below run in under '+Math.round(STUDY_TECH_THRESHOLD*100)+'% of '+selectedDeck+' matches format-wide ('+result.formatTotal+' tracked), but appear in this player\'s last '+result.recentTotal+' match(es) of that deck.';
+    note.style.cssText = 'font-size:10px;color:var(--dim);margin-bottom:6px';
+    note.textContent = 'Cards below run in under '+Math.round(STUDY_TECH_THRESHOLD*100)+'% of '+selectedDeck+' matches format-wide ('+result.formatTotal+' tracked), but appear in this player\'s last '+result.recentTotal+' match(es) of that deck. Badge = format play rate.';
     techOut.appendChild(note);
-    const list = document.createElement('div');
-    list.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+    const tileCards = result.flagged.map(c => ({ id: c.id, name: c.name, displayCount: 1, _rate: c.formatRate }));
+    const grid = document.createElement('div');
+    techOut.appendChild(grid);
+    buildGrid(grid, tileCards, 'S', false, c => Math.round(c._rate*100)+'%');
+    const detail = document.createElement('div');
+    detail.style.cssText = 'margin-top:8px;font-size:10px;color:var(--dim);display:flex;flex-direction:column;gap:2px';
     result.flagged.forEach(c => {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--amber);border-radius:6px;padding:6px 10px;font-size:12px';
-      row.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(c.name)+'</span>'+
-        '<span style="color:var(--amber);margin-left:auto;font-family:monospace">'+Math.round(c.formatRate*100)+'% format play</span>'+
-        '<span style="color:var(--dim);font-family:monospace">· seen in '+c.count+'/'+result.recentTotal+'</span>';
-      list.appendChild(row);
+      detail.appendChild(Object.assign(document.createElement('div'), { textContent: c.name+' — seen in '+c.count+'/'+result.recentTotal+' recent match(es)' }));
     });
-    techOut.appendChild(list);
+    techOut.appendChild(detail);
   });
 }
 
@@ -23334,19 +23505,15 @@ function studyRenderExpectedDecklistWindow(playerName, deckType, built) {
 }
 
 function profileSubTab(tab, btn) {
-  document.querySelectorAll('#profile-tab-matchups,#profile-tab-gfwl,#profile-tab-topcards,#profile-tab-study,#profile-tab-cardwr').forEach(b => b.classList.remove('on'));
+  document.querySelectorAll('#profile-tab-matchups,#profile-tab-gfwl,#profile-tab-topcards,#profile-tab-cardwr').forEach(b => b.classList.remove('on'));
   btn.classList.add('on');
   document.getElementById('profile-matchup-panel').style.display  = tab==='matchups'  ? 'block' : 'none';
   document.getElementById('profile-gfwl-panel').style.display     = tab==='gfwl'      ? 'block' : 'none';
   document.getElementById('profile-topcards-panel').style.display = tab==='topcards'  ? 'block' : 'none';
-  document.getElementById('profile-study-panel').style.display    = tab==='study'     ? 'block' : 'none';
   document.getElementById('profile-cardwr-panel').style.display   = tab==='cardwr'    ? 'block' : 'none';
   if (tab === 'topcards') {
     populateProfileTopCardsFilters();
     renderProfileTopCards();
-  }
-  if (tab === 'study') {
-    renderProfileStudy();
   }
   if (tab === 'cardwr') {
     profileCardWRQuickPicks();
