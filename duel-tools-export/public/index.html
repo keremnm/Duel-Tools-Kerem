@@ -3527,6 +3527,7 @@ function scraperClear() {
   _scraperBatch = null;
   _scraperExpandedId = null;
   _scraperDetailView = 'entire';
+  _scraperDetailPerspective = 'mine';
   const inp = document.getElementById('scraper-urls-inp');
   if (inp) inp.value = '';
   const statusEl = document.getElementById('scraper-status');
@@ -3693,11 +3694,24 @@ function _scraperDetailContainerId(replayId) {
 function _scraperToggleExpand(replayId) {
   const wasOpen = _scraperExpandedId === replayId;
   _scraperExpandedId = wasOpen ? null : replayId;
-  // Opening a (different) match always starts on Entire Match — "entire
-  // match should show first when clicked" — never resumes whatever game
-  // view a PREVIOUSLY expanded match happened to be left on.
-  if (!wasOpen) _scraperDetailView = 'entire';
+  // Opening a (different) match always starts on Entire Match, showing the
+  // tracked player's own deck — "entire match should show first when
+  // clicked", "default showing the player who shows up the most" — never
+  // resumes whatever view a PREVIOUSLY expanded match happened to be left on.
+  if (!wasOpen) { _scraperDetailView = 'entire'; _scraperDetailPerspective = 'mine'; }
   scraperRender();
+}
+// Which side's cards the expanded detail panel is currently showing —
+// 'mine' (the tracked player, default) or 'opp' (that one match's
+// opponent). A single toggle, not two side-by-side columns — "you can
+// hide the opponents decks... you can click to have it switch to the
+// opponents deck".
+let _scraperDetailPerspective = 'mine';
+function _scraperSetDetailPerspective(side, replayId) {
+  _scraperDetailPerspective = side;
+  const detailEl = document.getElementById(_scraperDetailContainerId(replayId));
+  const r = _scraperBatch && (_scraperBatch.replays||[]).find(x => x.replayId === replayId);
+  if (detailEl && r) _scraperRenderMatchDetail(detailEl, r);
 }
 
 // Which view is showing inside the currently-expanded match's detail panel
@@ -3724,7 +3738,7 @@ function _scraperSetDetailView(view, replayId) {
 // size instead of spanning the full column width.
 function _scraperTightenGrid(container, maxWidth) {
   const grid = container.querySelector('.card-grid');
-  if (grid) grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,46px));gap:4px'
+  if (grid) grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,58px));gap:5px'
     + (maxWidth ? ';max-width:' + maxWidth + 'px' : '');
 }
 
@@ -3748,16 +3762,25 @@ function _scraperFeedRowHtml(r) {
   const mine = isP2 ? r.parsedP2 : r.parsed;
   const scoreTxt = mine ? ((mine.result==='w'?'W':mine.result==='l'?'L':'T') + ' ' + (mine.score||'')) : '—';
   const scoreColor = mine ? (mine.result==='w'?'var(--green)':mine.result==='l'?'var(--red)':'var(--muted)') : 'var(--muted)';
-  const deckCount = (mine && mine.allMine) ? mine.allMine.length : 0;
   const expanded = _scraperExpandedId === r.replayId;
   const detailId = _scraperDetailContainerId(r.replayId);
+  // Deck-type badges for BOTH sides, shown in the header even while
+  // collapsed — "tells you your deck type vs what your opponents name and
+  // decktype was" — classifyFromCards only needs card NAMES, so this is
+  // cheap/synchronous and needs no image-id lookup first.
+  const myDeckClass  = mine ? classifyFromCards(mine.allMine) : null;
+  const oppDeckClass = mine ? classifyFromCards(mine.allOpp)  : null;
+  const oppName = mine ? (r.oppName || mine.oppName || r.player2 || '?') : (r.player2 || '?');
   return '<div style="border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:hidden">' +
-    '<div onclick="_scraperToggleExpand(\'' + r.replayId + '\')" style="padding:10px 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;cursor:pointer">' +
+    '<div onclick="_scraperToggleExpand(\'' + r.replayId + '\')" style="padding:10px 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer">' +
     '<span style="color:var(--muted);font-size:10px;width:10px">' + (expanded?'▾':'▸') + '</span>' +
     '<a href="' + replayUrl(r.replayId) + '" target="_blank" onclick="event.stopPropagation()" style="font-family:monospace;font-size:12px;color:var(--amber);text-decoration:none">🔗 ' + r.replayId + '</a>' +
-    '<span style="font-family:monospace;font-size:12px;color:var(--text)">' + _escapeHtml(r.player1||'?') + ' vs ' + _escapeHtml(r.player2||'?') + '</span>' +
+    '<span style="font-family:monospace;font-size:12px;color:var(--text)">' + _escapeHtml(player||r.player1||'?') +
+      (myDeckClass ? ' <span style="font-size:9px;color:var(--green);border:1px solid var(--green);border-radius:3px;padding:0 5px">'+_escapeHtml(myDeckClass.dc)+'</span>' : '') +
+      ' vs ' + _escapeHtml(oppName) +
+      (oppDeckClass ? ' <span style="font-size:9px;color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0 5px">'+_escapeHtml(oppDeckClass.dc)+'</span>' : '') +
+      '</span>' +
     '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:' + scoreColor + '">' + scoreTxt + '</span>' +
-    (deckCount ? '<span style="font-family:monospace;font-size:11px;color:var(--muted)">' + deckCount + ' unique card' + (deckCount===1?'':'s') + ' seen</span>' : '') +
     '</div>' +
     (expanded ? '<div id="' + detailId + '" style="padding:4px 14px 16px;border-top:1px solid var(--border)"><div style="color:var(--muted);font-size:11px;padding:10px">Loading…</div></div>' : '') +
     '</div>';
@@ -3767,10 +3790,11 @@ function _scraperFeedRowHtml(r) {
 // blocks the real Deck Viewer's match detail uses (buildGrid, the G1/G2/G3
 // cardGameSeenLabel tagging, classifyFromCards for the deck-type badge),
 // rather than a separate rendering approach, so this looks and behaves
-// like "the deck viewer already does" as asked. The consistent player is
-// always the LEFT column regardless of which side of this particular
-// replay they happened to be recorded on; the right column is whoever
-// they played against in just this one match.
+// like "the deck viewer already does" as asked. Shows ONE side's cards at
+// a time (default: the tracked player's own deck) rather than both side by
+// side — "you can hide the opponents decks... click to have it switch to
+// the opponents deck" — same mine/opp toggle convention the real Deck
+// Viewer's own toolbar uses.
 async function _scraperRenderMatchDetail(container, r) {
   const player = _scraperDetectPlayer();
   const pLow = (player||'').toLowerCase();
@@ -3783,89 +3807,96 @@ async function _scraperRenderMatchDetail(container, r) {
   const idsToResolve = [...rec.allMine, ...rec.allOpp, ...rec.games.flatMap(g => [...(g.mine||[]), ...(g.opp||[])])].map(c=>c.id).filter(Boolean);
   if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
 
-  // Entire Match / Game N toggle — clicking a game button REPLACES the
-  // Entire Match view rather than stacking below it; Entire Match gets its
-  // own button to flip back. Shared across both columns (mine/opp) since
-  // they're both viewing the same match's same games.
   const isEntire = _scraperDetailView === 'entire';
   const curGame = isEntire ? null : rec.games.find(g => g.gameNum === _scraperDetailView);
+  const side = _scraperDetailPerspective === 'opp' ? 'opp' : 'mine';
+  const oppName = r.oppName || rec.oppName || r.player2 || 'Opponent';
 
+  // Row 1: Entire Match / Game N — clicking a game button REPLACES the
+  // Entire Match view rather than stacking below it; Entire Match gets its
+  // own button to flip back.
   const viewRow = document.createElement('div');
-  viewRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px';
-  const mkViewBtn = (label, view) => {
-    const active = isEntire ? view === 'entire' : view === curGame?.gameNum;
+  viewRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px';
+  const mkBtn = (label, active, onclick, activeColor) => {
+    const color = activeColor || 'var(--green)';
     const b = document.createElement('button');
     b.textContent = label;
-    b.style.cssText = 'background:' + (active?'var(--green)':'none') + ';color:' + (active?'#050508':'var(--muted)') + ';border:1px solid ' + (active?'var(--green)':'var(--border)') + ';font-family:monospace;font-size:10px;font-weight:bold;padding:4px 12px;border-radius:5px;cursor:pointer';
-    b.onclick = () => _scraperSetDetailView(view, r.replayId);
+    b.style.cssText = 'background:' + (active?color:'none') + ';color:' + (active?'#050508':'var(--muted)') + ';border:1px solid ' + (active?color:'var(--border)') + ';font-family:monospace;font-size:10px;font-weight:bold;padding:4px 12px;border-radius:5px;cursor:pointer';
+    b.onclick = onclick;
     return b;
   };
-  viewRow.appendChild(mkViewBtn('Entire Match', 'entire'));
-  rec.games.forEach(g => viewRow.appendChild(mkViewBtn('Game ' + g.gameNum, g.gameNum)));
+  viewRow.appendChild(mkBtn('Entire Match', isEntire, () => _scraperSetDetailView('entire', r.replayId)));
+  rec.games.forEach(g => viewRow.appendChild(mkBtn('Game ' + g.gameNum, !isEntire && curGame?.gameNum === g.gameNum, () => _scraperSetDetailView(g.gameNum, r.replayId))));
 
-  async function buildCol(side) {
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'flex:1;min-width:200px';
-    const showCards = isEntire
-      ? (side === 'mine' ? rec.allMine : rec.allOpp)
-      : (side === 'mine' ? (curGame ? curGame.mine : []) : (curGame ? curGame.opp : []));
-    const label = side === 'mine' ? (player||'Player') : (r.oppName || rec.oppName || r.player2 || 'Opponent');
-    const deckClass = classifyFromCards(showCards);
-    const hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap';
-    hdr.innerHTML = '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:var(--text)">' + _escapeHtml(label) + '</span>' +
-      (deckClass ? '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 7px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
-      (!isEntire && curGame && curGame.winner ? '<span style="font-size:10px;color:var(--muted);margin-left:auto">Winner: ' + _escapeHtml(curGame.winner) + '</span>' : '');
-    wrap.appendChild(hdr);
-    const grid = document.createElement('div');
-    wrap.appendChild(grid);
-    const labelFn = isEntire ? (c => cardGameSeenLabel(c.name, rec.games, side==='opp')) : null;
-    await buildGrid(grid, showCards, 'S', side==='opp', labelFn);
-    _scraperTightenGrid(wrap);
-    return wrap;
-  }
+  // Row 2: whose deck is showing — tracked player (default) vs this
+  // match's opponent, one at a time.
+  const sideRow = document.createElement('div');
+  sideRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px';
+  sideRow.appendChild(mkBtn(player||'Player', side==='mine', () => _scraperSetDetailPerspective('mine', r.replayId), 'var(--blue)'));
+  sideRow.appendChild(mkBtn(oppName, side==='opp', () => _scraperSetDetailPerspective('opp', r.replayId), 'var(--blue)'));
+
+  const showCards = isEntire
+    ? (side === 'mine' ? rec.allMine : rec.allOpp)
+    : (side === 'mine' ? (curGame ? curGame.mine : []) : (curGame ? curGame.opp : []));
+  const label = side === 'mine' ? (player||'Player') : oppName;
+  const deckClass = classifyFromCards(showCards);
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap';
+  hdr.innerHTML = '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:var(--text)">' + _escapeHtml(label) + '</span>' +
+    (deckClass ? '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 7px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
+    (!isEntire && curGame && curGame.winner ? '<span style="font-size:10px;color:var(--muted);margin-left:auto">Winner: ' + _escapeHtml(curGame.winner) + '</span>' : '');
+  const grid = document.createElement('div');
+  const labelFn = isEntire ? (c => cardGameSeenLabel(c.name, rec.games, side==='opp')) : null;
+  await buildGrid(grid, showCards, 'S', side==='opp', labelFn);
 
   container.innerHTML = '';
   container.appendChild(viewRow);
-  const row = document.createElement('div');
-  row.style.cssText = 'display:flex;gap:20px;flex-wrap:wrap';
-  row.appendChild(await buildCol('mine'));
-  row.appendChild(await buildCol('opp'));
-  container.appendChild(row);
+  container.appendChild(sideRow);
+  container.appendChild(hdr);
+  container.appendChild(grid);
+  _scraperTightenGrid(container);
 }
 
-// Flattens every scraped replay's own per-match games into ONE globally
-// renumbered sequence (replay A's Game 1/2 become global games 1/2, replay
-// B's Game 1/2/3 become global games 3/4/5, and so on) — lets the merged
-// decklist below reuse the exact same cardGameSeenLabel() tagging the
-// per-replay detail view uses for G1/G2/G3, just applied across the whole
-// scraped history instead of one match.
-function _scraperBuildMergedGames() {
+// Every parsed record (one per scraped replay) for the tracked player's own
+// side — the raw material both the merged decklist and its G1/G2/G3
+// labeling are built from.
+function _scraperRecsForPlayer() {
   const player = _scraperDetectPlayer();
   if (!player) return [];
   const pLow = player.toLowerCase();
-  const merged = [];
-  let gnum = 0;
+  const recs = [];
   (_scraperBatch.replays||[]).forEach(r => {
     const isP1 = (r.player1||'').toLowerCase() === pLow;
     const isP2 = (r.player2||'').toLowerCase() === pLow;
     if (!isP1 && !isP2) return;
     const rec = isP2 ? r.parsedP2 : r.parsed;
-    if (!rec || !rec.games) return;
-    rec.games.forEach(g => { gnum++; merged.push({ gameNum: gnum, mine: g.mine||[], opp: g.opp||[] }); });
+    if (rec && rec.games) recs.push(rec);
   });
-  return merged;
+  return recs;
 }
-// Same G1/G2/G3 badge cardGameSeenLabel already builds, just capped to the
-// first 3 games it was seen in (+N more) — a staple engine piece run in
-// nearly every scraped match would otherwise grow an unreadably long
-// "G1/G2/G3/.../G40" tag. isStapleCard-flagged cards still get no badge at
-// all here, same as everywhere else that reuses cardGameSeenLabel.
-function _scraperMergedGameLabel(cardName, mergedGames) {
-  const raw = cardGameSeenLabel(cardName, mergedGames, false);
-  if (!raw) return '';
-  const nums = raw.slice(1).split('/');
-  return nums.length <= 4 ? raw : 'G' + nums.slice(0,3).join('/') + '+' + (nums.length-3);
+// "there can only be g1/g2/g3" — labels here are always WITHIN-MATCH game
+// numbers (never a running count across every scraped replay, which is
+// what the first version of this did and was confusing). For each replay
+// this card appeared in, a match where it showed up in EVERY one of that
+// match's own games carries no signal (that's just "it's in the deck") and
+// is skipped entirely; only a match where it showed in a SUBSET of games
+// (sided in/out) contributes its specific game number(s) to the label, so
+// the three numbers across however many replays collapse down to the
+// {1,2,3,...} slot(s) where it was ever seen as a partial inclusion.
+// isStapleCard-flagged cards still get no badge at all, same convention
+// cardGameSeenLabel uses everywhere else.
+function _scraperMergedGameLabel(cardName, recs) {
+  if (!cardName || isStapleCard(cardName)) return '';
+  const key = cardName.toLowerCase().trim();
+  const seen = new Set();
+  recs.forEach(rec => {
+    const games = rec.games || [];
+    const seenIn = games.filter(g => (g.mine||[]).some(c => (c.name||'').toLowerCase().trim() === key));
+    if (!seenIn.length || seenIn.length === games.length) return; // absent, or in every game of THIS match — no signal
+    seenIn.forEach(g => seen.add(g.gameNum));
+  });
+  if (!seen.size) return '';
+  return 'G' + [...seen].sort((a,b)=>a-b).join('/');
 }
 
 // Auto-combined decklist across EVERY scraped replay this consistent
@@ -3877,15 +3908,10 @@ function _scraperMergedGameLabel(cardName, mergedGames) {
 async function _scraperRenderMergedDecklist(container) {
   const player = _scraperDetectPlayer();
   if (!player) { container.innerHTML = ''; return; }
-  const pLow = player.toLowerCase();
+  const recs = _scraperRecsForPlayer();
   const combined = {};
-  (_scraperBatch.replays||[]).forEach(r => {
-    const isP1 = (r.player1||'').toLowerCase() === pLow;
-    const isP2 = (r.player2||'').toLowerCase() === pLow;
-    if (!isP1 && !isP2) return;
-    const rec = isP2 ? r.parsedP2 : r.parsed;
-    if (!rec || !rec.allMine) return;
-    rec.allMine.forEach(c => {
+  recs.forEach(rec => {
+    (rec.allMine||[]).forEach(c => {
       if (!combined[c.name] || c.raw > combined[c.name].raw) combined[c.name] = { ...c };
     });
   });
@@ -3895,21 +3921,20 @@ async function _scraperRenderMergedDecklist(container) {
   if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
   cards = sortCardsByTypeThenName(cards, c => (c.id && window._cardDataCache[c.id]) ? window._cardDataCache[c.id].card_type : '');
   const deckClass = classifyFromCards(cards);
-  const mergedGames = _scraperBuildMergedGames();
 
   container.innerHTML = '';
   const hdr = document.createElement('div');
   hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap';
   hdr.innerHTML = '<span style="font-family:monospace;font-size:13px;font-weight:bold;color:var(--text);letter-spacing:.06em">MERGED DECKLIST — ' + _escapeHtml(player) + '</span>' +
     (deckClass ? '<span style="font-size:11px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 8px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
-    '<span style="font-size:10px;color:var(--muted);margin-left:auto">Auto-combined from every replay scraped this session — max copies seen of each card</span>';
+    '<span style="font-size:10px;color:var(--muted)">Auto-combined — max copies seen of each card</span>';
   container.appendChild(hdr);
   const grid = document.createElement('div');
   container.appendChild(grid);
-  await buildGrid(grid, cards, 'S', false, c => _scraperMergedGameLabel(c.name, mergedGames));
+  await buildGrid(grid, cards, 'S', false, c => _scraperMergedGameLabel(c.name, recs));
   // Capped width — "not the length of the entire page" — rather than
   // letting auto-fill spread across the full panel width like before.
-  _scraperTightenGrid(container, 640);
+  _scraperTightenGrid(container, 700);
 }
 
 function scraperRender() {
@@ -3922,22 +3947,27 @@ function scraperRender() {
   }
   container.innerHTML = '';
 
-  // 1) The compact RPS strip, at the top per explicit instruction.
+  // 1) The compact RPS strip, full width at the top.
   const outlineWrap = document.createElement('div');
   outlineWrap.innerHTML = _scraperRpsOutlineHtml();
   container.appendChild(outlineWrap);
 
-  // 2) The auto-combined decklist.
+  // 2) Merged decklist (left, capped width) and the replay list (right,
+  // takes the rest) side by side — makes use of the horizontal room the
+  // capped-width decklist freed up, instead of stacking both full-width.
+  const mainRow = document.createElement('div');
+  mainRow.style.cssText = 'display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-top:10px';
+  container.appendChild(mainRow);
+
   const mergedWrap = document.createElement('div');
-  mergedWrap.style.cssText = 'margin-top:10px';
-  container.appendChild(mergedWrap);
+  mergedWrap.style.cssText = 'flex:0 0 auto';
+  mainRow.appendChild(mergedWrap);
   _scraperRenderMergedDecklist(mergedWrap);
 
-  // 3) Every scraped replay, newest first, collapsed to one line each.
   const listWrap = document.createElement('div');
-  listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:10px';
+  listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;flex:1;min-width:320px';
   listWrap.innerHTML = replays.slice().reverse().map(_scraperFeedRowHtml).join('');
-  container.appendChild(listWrap);
+  mainRow.appendChild(listWrap);
   if (_scraperExpandedId) {
     const expandedReplay = replays.find(r => r.replayId === _scraperExpandedId);
     const detailEl = document.getElementById(_scraperDetailContainerId(_scraperExpandedId));
