@@ -3526,6 +3526,7 @@ function scraperClear() {
   if (_scraperBatch && _activeBatch === _scraperBatch) _activeBatch = null;
   _scraperBatch = null;
   _scraperExpandedId = null;
+  _scraperDetailView = 'entire';
   const inp = document.getElementById('scraper-urls-inp');
   if (inp) inp.value = '';
   const statusEl = document.getElementById('scraper-status');
@@ -3690,8 +3691,40 @@ function _scraperDetailContainerId(replayId) {
 }
 
 function _scraperToggleExpand(replayId) {
-  _scraperExpandedId = (_scraperExpandedId === replayId) ? null : replayId;
+  const wasOpen = _scraperExpandedId === replayId;
+  _scraperExpandedId = wasOpen ? null : replayId;
+  // Opening a (different) match always starts on Entire Match — "entire
+  // match should show first when clicked" — never resumes whatever game
+  // view a PREVIOUSLY expanded match happened to be left on.
+  if (!wasOpen) _scraperDetailView = 'entire';
   scraperRender();
+}
+
+// Which view is showing inside the currently-expanded match's detail panel
+// — 'entire' or a game number. Only one match can be expanded at a time
+// (see _scraperExpandedId), so a single shared variable is enough; it's
+// reset to 'entire' by _scraperToggleExpand whenever a different match is
+// opened.
+let _scraperDetailView = 'entire';
+function _scraperSetDetailView(view, replayId) {
+  _scraperDetailView = view;
+  const detailEl = document.getElementById(_scraperDetailContainerId(replayId));
+  const r = _scraperBatch && (_scraperBatch.replays||[]).find(x => x.replayId === replayId);
+  if (detailEl && r) _scraperRenderMatchDetail(detailEl, r);
+}
+
+// buildGrid()'s shared `.card-grid` CSS always lays out exactly 10 equal-
+// width columns (by design, for the narrower fixed-width pages it was
+// built for — Deck Viewer, GFWL decklists, etc.). In the Replay Scraper's
+// much wider panel that stretches each of those 10 columns far past the
+// card's own capped size, leaving large gaps between cards — exactly the
+// "way too spread out" complaint. This overrides the grid LOCALLY, only
+// for the Replay Scraper's own grids (never touches the shared .card-grid
+// class other pages rely on), so cards pack tightly at their actual small
+// size instead of spanning the full column width.
+function _scraperTightenGrid(container) {
+  const grid = container.querySelector('.card-grid');
+  if (grid) grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,46px));gap:4px';
 }
 
 // One compact, clickable header line per replay — deliberately NOT a full
@@ -3749,41 +3782,52 @@ async function _scraperRenderMatchDetail(container, r) {
   const idsToResolve = [...rec.allMine, ...rec.allOpp, ...rec.games.flatMap(g => [...(g.mine||[]), ...(g.opp||[])])].map(c=>c.id).filter(Boolean);
   if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
 
+  // Entire Match / Game N toggle — clicking a game button REPLACES the
+  // Entire Match view rather than stacking below it; Entire Match gets its
+  // own button to flip back. Shared across both columns (mine/opp) since
+  // they're both viewing the same match's same games.
+  const isEntire = _scraperDetailView === 'entire';
+  const curGame = isEntire ? null : rec.games.find(g => g.gameNum === _scraperDetailView);
+
+  const viewRow = document.createElement('div');
+  viewRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px';
+  const mkViewBtn = (label, view) => {
+    const active = isEntire ? view === 'entire' : view === curGame?.gameNum;
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'background:' + (active?'var(--green)':'none') + ';color:' + (active?'#050508':'var(--muted)') + ';border:1px solid ' + (active?'var(--green)':'var(--border)') + ';font-family:monospace;font-size:10px;font-weight:bold;padding:4px 12px;border-radius:5px;cursor:pointer';
+    b.onclick = () => _scraperSetDetailView(view, r.replayId);
+    return b;
+  };
+  viewRow.appendChild(mkViewBtn('Entire Match', 'entire'));
+  rec.games.forEach(g => viewRow.appendChild(mkViewBtn('Game ' + g.gameNum, g.gameNum)));
+
   async function buildCol(side) {
     const wrap = document.createElement('div');
-    wrap.style.cssText = 'flex:1;min-width:240px';
-    const showCards = side === 'mine' ? rec.allMine : rec.allOpp;
+    wrap.style.cssText = 'flex:1;min-width:200px';
+    const showCards = isEntire
+      ? (side === 'mine' ? rec.allMine : rec.allOpp)
+      : (side === 'mine' ? (curGame ? curGame.mine : []) : (curGame ? curGame.opp : []));
     const label = side === 'mine' ? (player||'Player') : (r.oppName || rec.oppName || r.player2 || 'Opponent');
     const deckClass = classifyFromCards(showCards);
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px';
+    hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap';
     hdr.innerHTML = '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:var(--text)">' + _escapeHtml(label) + '</span>' +
-      (deckClass ? '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 7px">' + _escapeHtml(deckClass.dc) + '</span>' : '');
+      (deckClass ? '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 7px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
+      (!isEntire && curGame && curGame.winner ? '<span style="font-size:10px;color:var(--muted);margin-left:auto">Winner: ' + _escapeHtml(curGame.winner) + '</span>' : '');
     wrap.appendChild(hdr);
-    const entTitle = document.createElement('div');
-    entTitle.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.08em;margin:6px 0 4px';
-    entTitle.textContent = 'ENTIRE MATCH';
-    wrap.appendChild(entTitle);
-    const entGrid = document.createElement('div');
-    wrap.appendChild(entGrid);
-    await buildGrid(entGrid, showCards, 'S', side==='opp', c => cardGameSeenLabel(c.name, rec.games, side==='opp'));
-    for (const g of rec.games) {
-      const gCards = side === 'mine' ? g.mine : g.opp;
-      if (!gCards || !gCards.length) continue;
-      const gTitle = document.createElement('div');
-      gTitle.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.08em;margin:10px 0 4px';
-      gTitle.textContent = 'GAME ' + g.gameNum + (g.winner ? ' — Winner: ' + g.winner : '');
-      wrap.appendChild(gTitle);
-      const gGrid = document.createElement('div');
-      wrap.appendChild(gGrid);
-      await buildGrid(gGrid, gCards, 'S', side==='opp', null);
-    }
+    const grid = document.createElement('div');
+    wrap.appendChild(grid);
+    const labelFn = isEntire ? (c => cardGameSeenLabel(c.name, rec.games, side==='opp')) : null;
+    await buildGrid(grid, showCards, 'S', side==='opp', labelFn);
+    _scraperTightenGrid(wrap);
     return wrap;
   }
 
   container.innerHTML = '';
+  container.appendChild(viewRow);
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;gap:22px;flex-wrap:wrap';
+  row.style.cssText = 'display:flex;gap:20px;flex-wrap:wrap';
   row.appendChild(await buildCol('mine'));
   row.appendChild(await buildCol('opp'));
   container.appendChild(row);
@@ -3827,6 +3871,7 @@ async function _scraperRenderMergedDecklist(container) {
   const grid = document.createElement('div');
   container.appendChild(grid);
   await buildGrid(grid, cards, 'S', false, null);
+  _scraperTightenGrid(container);
 }
 
 function scraperRender() {
@@ -3839,13 +3884,18 @@ function scraperRender() {
   }
   container.innerHTML = '';
 
-  // 1) The auto-combined decklist — the main point of this tab, so it goes
-  // first (not the RPS strip — see that function's own comment).
+  // 1) The compact RPS strip, at the top per explicit instruction.
+  const outlineWrap = document.createElement('div');
+  outlineWrap.innerHTML = _scraperRpsOutlineHtml();
+  container.appendChild(outlineWrap);
+
+  // 2) The auto-combined decklist.
   const mergedWrap = document.createElement('div');
+  mergedWrap.style.cssText = 'margin-top:10px';
   container.appendChild(mergedWrap);
   _scraperRenderMergedDecklist(mergedWrap);
 
-  // 2) Every scraped replay, newest first, collapsed to one line each.
+  // 3) Every scraped replay, newest first, collapsed to one line each.
   const listWrap = document.createElement('div');
   listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:10px';
   listWrap.innerHTML = replays.slice().reverse().map(_scraperFeedRowHtml).join('');
@@ -3855,12 +3905,6 @@ function scraperRender() {
     const detailEl = document.getElementById(_scraperDetailContainerId(_scraperExpandedId));
     if (expandedReplay && detailEl) _scraperRenderMatchDetail(detailEl, expandedReplay);
   }
-
-  // 3) The compact RPS strip, last.
-  const outlineWrap = document.createElement('div');
-  outlineWrap.style.cssText = 'margin-top:10px';
-  outlineWrap.innerHTML = _scraperRpsOutlineHtml();
-  container.appendChild(outlineWrap);
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
