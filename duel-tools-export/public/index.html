@@ -622,6 +622,7 @@ select{cursor:pointer}
   <header class="topbar">
     <div class="logo"><img class="logo-img" src="/logo.gif" alt="Kerem's Duel Tools"/>KEREM'S DUEL TOOLS</div>
     <div class="nav-tabs" id="nav-tabs-desktop">
+      <button class="ntab" id="ntab-home" onclick="switchTab('home',this)">🏠 Home</button>
       <button class="ntab" id="ntab-scraper" onclick="switchTab('scraper',this)">🔍 Replay Scraper</button>
       <button class="ntab on" id="ntab-profiles" onclick="switchTab('profiles',this)">Profiles</button>
       <!-- Hidden from the top nav by default (same pattern as Top Cards/
@@ -655,6 +656,7 @@ select{cursor:pointer}
     <div id="nav-mobile-wrap" style="display:none;padding:0 10px;flex-shrink:0;align-items:center;border-bottom:1px solid var(--border);background:var(--panel)">
       <select id="nav-mobile-sel" onchange="switchTabMobile(this.value)"
         style="width:100%;background:var(--card);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:13px;padding:8px 10px;border-radius:6px;outline:none;height:40px">
+        <option value="home">🏠 Home</option>
         <option value="scraper">🔍 Replay Scraper</option>
         <option value="profiles">Profiles</option>
         <option value="deck">Deck Viewer</option>
@@ -813,9 +815,14 @@ select{cursor:pointer}
       <div id="player-search-dropdown" style="display:none;position:absolute;left:12px;right:12px;top:100%;background:var(--card);border:1px solid var(--border2);border-radius:6px;z-index:100;max-height:200px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,.5)"></div>
     </div>
 
-    <!-- Recent Batches -->
+    <!-- Player directory: every active S10 Warleague roster player
+         (union'd with anyone who already has a batch), alphabetical,
+         filtered live by the Player Search box above. id kept as
+         "sidebar-recent-batches-label" — applyRoleUI()'s 'limited'-role
+         override already targets this id to relabel it "Your Temp
+         Batches". -->
     <div id="sidebar-recent-batches-label" style="padding:6px 12px 4px;flex-shrink:0">
-      <div class="sb-label" style="margin-bottom:2px">Recent Batches</div>
+      <div class="sb-label" style="margin-bottom:2px">S10 Players</div>
     </div>
     <div class="batch-list" id="batch-list" style="flex:1;min-height:0">
       <div class="no-batches">No batches yet.</div>
@@ -825,7 +832,37 @@ select{cursor:pointer}
   </aside>
 
   <main class="right" id="right-panel">
-    <div class="page on" id="pg-rps">
+    <div class="page on" id="pg-home" style="flex-direction:column;overflow-y:auto">
+      <div style="max-width:960px;margin:0 auto;width:100%;padding:24px 20px;display:flex;flex-direction:column;gap:18px">
+        <div style="font-size:20px;font-weight:bold;color:var(--text);letter-spacing:.04em">Welcome to Kerem's Duel Tools</div>
+
+        <!-- Latest Event -->
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px">
+          <div style="font-size:12px;color:var(--muted);letter-spacing:.1em;margin-bottom:8px">🏆 LATEST EVENT</div>
+          <div id="home-latest-event">
+            <div style="color:var(--muted);font-size:12px">Loading latest event…</div>
+          </div>
+        </div>
+
+        <!-- Cycling Format Data / Power Rankings stat ticker -->
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;min-height:96px">
+          <div style="font-size:12px;color:var(--muted);letter-spacing:.1em;margin-bottom:8px">📊 FORMAT SNAPSHOT — 2026–2027</div>
+          <div id="home-stat-ticker">
+            <div style="color:var(--muted);font-size:12px">Loading format stats…</div>
+          </div>
+        </div>
+
+        <!-- KDT Dueling Book Extension ad -->
+        <div style="background:var(--card);border:1px solid var(--border2);border-radius:10px;padding:14px 18px;display:flex;align-items:center;gap:12px">
+          <div style="font-size:22px">📎</div>
+          <div>
+            <div style="font-weight:bold;color:var(--text);font-size:13px">Kerem's Duel Tools has a Dueling Book Extension</div>
+            <div style="color:var(--muted);font-size:12px;margin-top:2px">Message <span style="color:var(--blue)">@keremnm</span> on Discord for more info.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="page" id="pg-rps">
       <div class="empty-pg" id="rps-empty">
         <div class="eico">✊</div>
         <div class="etxt">Create a batch above to get started.<br><br>
@@ -2167,6 +2204,23 @@ select{cursor:pointer}
 <script>
 // Password gate handled in HTML
 
+// _userRole (plus _authToken/_authUser) is declared here, right at the very
+// top of the FIRST script block, rather than down in the "Custom Auth"
+// script block further below where it conceptually belongs — initApp()'s
+// own synchronous startup call chain (loadBatches() -> renderBatchList(),
+// which now checks the account's role for the S10 player directory/admin
+// gating) runs to completion within THIS script block, before the second
+// block (where _userRole used to be declared) ever executes. All classic
+// <script> tags in one document share a single global lexical environment,
+// but only code that runs AFTER a `let` statement has executed can see it —
+// so leaving the real declaration below meant every single page load threw
+// "_userRole is not defined" the moment renderBatchList first ran. The
+// second block's own `let _userRole = 'user';` line was changed to a plain
+// reassignment (see Custom Auth) to avoid a duplicate-declaration error.
+let _authToken = localStorage.getItem('dt_token') || null;
+let _authUser  = null;
+let _userRole  = 'user';
+
 // Duel Tools v1781244128 — built fresh
 
 // ══════════════════════════════════════════════════════════════════════
@@ -3217,6 +3271,7 @@ function switchTabMobile(name) {
 // file in public/ (checked directly — see its try/catch around
 // fs.readFileSync), which is exactly what a client-side-routed page needs.
 const URL_ROUTE_TAB_BTN_IDS = {
+  home: 'ntab-home',
   scraper: 'ntab-scraper',
   profiles: 'ntab-profiles', deck: 'ntab-deck', rps: 'ntab-rps',
   formatdata: 'ntab-formatdata', topcards: 'ntab-topcards',
@@ -3250,15 +3305,15 @@ function _tabFromURL() {
 // didn't actually get.
 function _routeFromURLOnce() {
   const tab = _tabFromURL();
-  if (tab && tab !== 'profiles') switchTab(tab, _navBtnForTab(tab), true);
-  else if (location.pathname !== '/' && !tab) history.replaceState({ tab: 'profiles' }, '', '/');
+  if (tab && tab !== 'home') switchTab(tab, _navBtnForTab(tab), true);
+  else if (location.pathname !== '/' && !tab) history.replaceState({ tab: 'home' }, '', '/');
 }
 // Browser back/forward between tabs. e.state is set by switchTab's own
 // pushState above when present (the normal case); falling back to
 // re-resolving the URL covers a state-less history entry (e.g. the very
 // first "/" this tab started on, which never went through pushState).
 window.addEventListener('popstate', (e) => {
-  const tab = (e.state && e.state.tab) || _tabFromURL() || 'profiles';
+  const tab = (e.state && e.state.tab) || _tabFromURL() || 'home';
   switchTab(tab, _navBtnForTab(tab), true);
 });
 
@@ -3285,6 +3340,12 @@ function switchTab(name, btn, skipPushState) {
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('on'));
   const pg = document.getElementById('pg-'+name);
   if (pg) pg.classList.add('on');
+  // The Home page's stat ticker runs on a setInterval — stop it whenever
+  // navigating away so it doesn't keep re-rendering (and keep the records
+  // array it closed over alive) forever in the background. Cheap/no-op if
+  // it was never running.
+  if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
+  if (name === 'home') loadHomePage();
   if (name === 'ingame') igtTimerUpdate();
   if (name === 'gfwl') gfwlInit();
   if (name === 'profiles') loadProfiles();
@@ -3296,6 +3357,152 @@ function switchTab(name, btn, skipPushState) {
   if (name === 'powerrankings') loadPowerRankings();
   if (name === 'events') eventsShowList();
   if (name === 'scraper') scraperRender();
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// HOME PAGE — new default landing page. Three sections, each pulling from
+// data sources that already exist rather than computing anything new:
+// the Events tab's own event list (latest tracked event), _globalRecords
+// (the same dataset Format Data/Power Rankings already aggregate, scoped
+// here to 2026+2027 combined), and a static extension ad. The GFWL "live
+// matchup grid" war-status section is intentionally NOT here yet — that's
+// the explicitly-deferred second phase, once the rest of Home is live.
+// ══════════════════════════════════════════════════════════════════════
+async function loadHomePage() {
+  renderHomeLatestEvent();
+  homeStartStatCycle();
+}
+
+// ── Latest Event ────────────────────────────────────────────────────────
+// loadEventsTab() is the same cache-or-fetch call the real Events tab uses
+// (skips the network round trip if _eventsState.list is already loaded) —
+// reused here rather than re-fetching GET /api/events a second time.
+async function renderHomeLatestEvent() {
+  const el = document.getElementById('home-latest-event');
+  if (!el) return;
+  if (!_eventsState.list.length) await loadEventsTab();
+  const dated = _eventsState.list.filter(ev => ev.date).slice().sort((a,b) => b.date.localeCompare(a.date));
+  const ev = dated[0];
+  if (!ev) { el.innerHTML = '<div style="color:var(--muted);font-size:12px">No events tracked yet.</div>'; return; }
+  const entrants = ev.size || ev.deckCount || 0;
+  el.innerHTML =
+    '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+      '<span style="font-family:monospace;font-weight:bold;color:var(--amber);font-size:15px">' + _escapeHtml(ev.code) + '</span>' +
+      (ev.name ? '<span style="color:var(--muted);font-size:13px">' + _escapeHtml(ev.name) + '</span>' : '') +
+      '<span style="color:var(--dim);font-size:12px;margin-left:auto">' + _escapeHtml(ev.date) + '</span>' +
+    '</div>' +
+    '<div style="color:var(--muted);font-size:12px;margin-top:4px">' + entrants + ' entrant' + (entrants!==1?'s':'') +
+      (ev.status === 'complete' ? ' · <span style="color:var(--green)">✓ Complete</span>' : '') +
+    '</div>';
+  const btn = document.createElement('button');
+  btn.textContent = 'View Event →';
+  btn.style.cssText = 'margin-top:10px;background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:4px 12px;border-radius:5px;cursor:pointer';
+  btn.onclick = () => {
+    switchTab('events', _navBtnForTab('events'));
+    setTimeout(() => eventsShowDetail(ev.code), 150);
+  };
+  el.appendChild(btn);
+}
+
+// ── Cycling Format Data / Power Rankings stat ticker ────────────────────
+// Deliberately NOT reusing filterFormatDataRecords/filterPowerRankingsRecords
+// directly — those read page-local filter dropdowns (fd-year-filter etc.)
+// that may not exist/be populated yet if the user hasn't opened those pages
+// this session. Same underlying exclusions (incomplete/omitted/ladder
+// matches skipped, mirror matches excluded from win-rate) and the same
+// win-rate-vs-field math Power Rankings uses, just independently scoped to
+// 2026+2027 combined via getRecordYear — "200+ matches, 2026+2027 combined".
+const HOME_STAT_YEARS = ['2026', '2027'];
+function homeComputeStats() {
+  const records = (_globalRecords||[]).filter(r =>
+    !r.incomplete && !r.omitted && !isDbLadderRecord(r) && HOME_STAT_YEARS.includes(getRecordYear(r)));
+  if (!records.length) return null;
+
+  const countByDeck = {};
+  records.forEach(r => { const d = r.myDeck||'Unknown'; if (d !== 'Unknown') countByDeck[d] = (countByDeck[d]||0)+1; });
+  const topPlayed = Object.entries(countByDeck).sort((a,b) => b[1]-a[1])[0] || null;
+
+  const byDeck = {};
+  records.forEach(r => {
+    const deck = r.myDeck || 'Unknown'; if (deck === 'Unknown') return;
+    const opp = r.oppDeck || 'Unknown'; if (opp === deck) return; // mirror — excluded, same as Power Rankings
+    if (!r.matchWon && !r.matchLost) return;
+    if (!byDeck[deck]) byDeck[deck] = { w:0, l:0 };
+    if (r.matchWon) byDeck[deck].w++; else byDeck[deck].l++;
+  });
+  const MIN_SAMPLE = 10; // a lighter floor than Power Rankings' own default (100) — this is a 2-year combined home snapshot, not a tier list
+  const topWinRate = Object.entries(byDeck)
+    .map(([deck,rec]) => ({ deck, n: rec.w+rec.l, wp: pct(rec.w, rec.w+rec.l) }))
+    .filter(r => r.n >= MIN_SAMPLE)
+    .sort((a,b) => b.wp-a.wp)[0] || null;
+
+  return { totalMatches: records.length, topPlayed, topWinRate };
+}
+
+function homeStatCards(stats) {
+  const cards = [{
+    label: '2026–2027 Format Matches Tracked', value: String(stats.totalMatches),
+    sub: 'Across every tracked GOAT event', onClick: () => switchTab('formatdata', _navBtnForTab('formatdata')),
+  }];
+  if (stats.topPlayed) cards.push({
+    label: 'Most-Played Deck', value: stats.topPlayed[0],
+    sub: stats.topPlayed[1] + ' appearance' + (stats.topPlayed[1]!==1?'s':''),
+    onClick: () => switchTab('formatdata', _navBtnForTab('formatdata')),
+  });
+  if (stats.topWinRate) cards.push({
+    label: 'Top Win Rate vs Field', value: stats.topWinRate.deck,
+    sub: stats.topWinRate.wp + '% (' + stats.topWinRate.n + ' matches)',
+    onClick: () => switchTab('powerrankings', _navBtnForTab('powerrankings')),
+  });
+  return cards;
+}
+
+let _homeStatCards = [];
+let _homeStatIdx = 0;
+let _homeStatTimer = null;
+async function homeStartStatCycle() {
+  const el = document.getElementById('home-stat-ticker');
+  if (!el) return;
+  if (!_globalRecords.length) await loadGlobalRecords();
+  const stats = homeComputeStats();
+  _homeStatCards = stats ? homeStatCards(stats) : [];
+  _homeStatIdx = 0;
+  if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
+  if (!_homeStatCards.length) {
+    el.innerHTML = '<div style="color:var(--muted);font-size:12px">No 2026/2027 format data tracked yet.</div>';
+    return;
+  }
+  homeRenderStatCard();
+  if (_homeStatCards.length > 1) {
+    _homeStatTimer = setInterval(() => {
+      _homeStatIdx = (_homeStatIdx + 1) % _homeStatCards.length;
+      homeRenderStatCard();
+    }, 5000);
+  }
+}
+function homeRenderStatCard() {
+  const el = document.getElementById('home-stat-ticker');
+  if (!el || !_homeStatCards.length) return;
+  const c = _homeStatCards[_homeStatIdx];
+  el.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'cursor:pointer';
+  wrap.onclick = c.onClick;
+  wrap.innerHTML =
+    '<div style="font-size:11px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase">' + _escapeHtml(c.label) + '</div>' +
+    '<div style="font-size:24px;font-weight:bold;color:var(--green);margin:4px 0">' + _escapeHtml(c.value) + '</div>' +
+    '<div style="font-size:12px;color:var(--dim)">' + _escapeHtml(c.sub) + '</div>';
+  el.appendChild(wrap);
+  if (_homeStatCards.length > 1) {
+    const dots = document.createElement('div');
+    dots.style.cssText = 'display:flex;gap:5px;margin-top:10px';
+    _homeStatCards.forEach((_, i) => {
+      const d = document.createElement('span');
+      d.style.cssText = 'width:6px;height:6px;border-radius:50%;background:' + (i===_homeStatIdx ? 'var(--green)' : 'var(--border2)');
+      dots.appendChild(d);
+    });
+    el.appendChild(dots);
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -3770,7 +3977,12 @@ function _scraperFeedRowHtml(r) {
   // cheap/synchronous and needs no image-id lookup first.
   const myDeckClass  = mine ? classifyFromCards(mine.allMine) : null;
   const oppDeckClass = mine ? classifyFromCards(mine.allOpp)  : null;
-  const oppName = mine ? (r.oppName || mine.oppName || r.player2 || '?') : (r.player2 || '?');
+  // mine.oppName comes from parseMatch, which already knows which side the
+  // tracked player is on; r.oppName is NOT perspective-aware (it's always
+  // result.player2 from the scrape), so it must never be checked first —
+  // doing so was why a replay where the tracked player was player2 showed
+  // up as "Remioli vs Remioli" instead of the real opponent.
+  const oppName = mine ? (mine.oppName || r.oppName || (isP2 ? r.player1 : r.player2) || '?') : (r.player2 || '?');
   return '<div style="border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:hidden">' +
     '<div onclick="_scraperToggleExpand(\'' + r.replayId + '\')" style="padding:10px 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer">' +
     '<span style="color:var(--muted);font-size:10px;width:10px">' + (expanded?'▾':'▸') + '</span>' +
@@ -3810,7 +4022,10 @@ async function _scraperRenderMatchDetail(container, r) {
   const isEntire = _scraperDetailView === 'entire';
   const curGame = isEntire ? null : rec.games.find(g => g.gameNum === _scraperDetailView);
   const side = _scraperDetailPerspective === 'opp' ? 'opp' : 'mine';
-  const oppName = r.oppName || rec.oppName || r.player2 || 'Opponent';
+  // Same perspective-aware priority fix as the collapsed row header: rec
+  // (the current perspective's parsed match) knows the real opponent;
+  // r.oppName does not account for which side the tracked player is on.
+  const oppName = rec.oppName || r.oppName || (isP2 ? r.player1 : r.player2) || 'Opponent';
 
   // Row 1: Entire Match / Game N — clicking a game button REPLACES the
   // Entire Match view rather than stacking below it; Entire Match gets its
@@ -3899,6 +4114,34 @@ function _scraperMergedGameLabel(cardName, recs) {
   return 'G' + [...seen].sort((a,b)=>a-b).join('/');
 }
 
+// "add a download ydk button for the merged decklist" — reuses
+// mergeCardsFromMatches (same max-copies-seen + type/alpha sort the real
+// Event Decklists' own YDK download already uses, via _scraperRecsForPlayer's
+// {allMine,...} shape matching what mergeCardsFromMatches expects) rather
+// than reimplementing deck merging a second time. The filename/download
+// step is written fresh here rather than calling buildEventYDKFromMatches
+// directly, since that function names the file off _activeBatch.player,
+// which may not be the Replay Scraper's own synthetic batch at the moment
+// this is clicked.
+async function _scraperDownloadMergedYdk() {
+  const player = _scraperDetectPlayer();
+  const recs = _scraperRecsForPlayer();
+  const uniqueCards = await mergeCardsFromMatches(recs);
+  if (!uniqueCards.length) { st('No cards found in scraped replays', 'var(--red)'); return; }
+  const NL = String.fromCharCode(10);
+  const lines = ["#created by Kerem's Duel Tools - Replay Scraper", '#main'];
+  for (const c of uniqueCards) { if (c.id) { for (let i=0;i<c.qty;i++) lines.push(String(c.id)); } }
+  lines.push('#extra', '!side');
+  const ydkText = lines.join(NL) + NL;
+  const fname = (player||'player') + '-ReplayScraper.ydk';
+  const blob = new Blob([ydkText], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fname; a.click();
+  URL.revokeObjectURL(url);
+  st('Downloaded: ' + fname, 'var(--green)');
+}
+
 // Auto-combined decklist across EVERY scraped replay this consistent
 // player appears in — "combine replays to make 1 decklist", done
 // automatically rather than requiring the user to hand-pick which ones to
@@ -3928,6 +4171,12 @@ async function _scraperRenderMergedDecklist(container) {
   hdr.innerHTML = '<span style="font-family:monospace;font-size:13px;font-weight:bold;color:var(--text);letter-spacing:.06em">MERGED DECKLIST — ' + _escapeHtml(player) + '</span>' +
     (deckClass ? '<span style="font-size:11px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 8px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
     '<span style="font-size:10px;color:var(--muted)">Auto-combined — max copies seen of each card</span>';
+  const ydkBtn = document.createElement('button');
+  ydkBtn.textContent = '⬇ Download YDK';
+  ydkBtn.title = 'Download this merged decklist as a .ydk file';
+  ydkBtn.style.cssText = 'margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:3px 10px;border-radius:4px;cursor:pointer';
+  ydkBtn.onclick = () => _scraperDownloadMergedYdk();
+  hdr.appendChild(ydkBtn);
   container.appendChild(hdr);
   const grid = document.createElement('div');
   container.appendChild(grid);
@@ -4031,6 +4280,10 @@ async function fetchJsonWithRetry(url, opts, retries, delayMs) {
 // box can re-filter the Recent Batches list live (on every keystroke)
 // without a network round-trip per character.
 let _lastBatchListCache = [];
+// Session-only (never persisted) — "if you click on a profile during the
+// session only it should put the last profile you visited at the top with
+// a gold glow." Reset naturally on page reload since it's just a JS var.
+let _lastVisitedProfileName = null;
 
 async function loadBatches() {
   try {
@@ -4069,7 +4322,16 @@ function renderBatchList(list, filterQuery) {
   const tempList = q ? _tempBatches.filter(tb => (tb.name||'').toLowerCase().includes(q)) : _tempBatches;
   [...tempList].reverse().forEach(tb => el.appendChild(igtBuildBatchItem(tb, list)));
 
-  // Group real batches by player (case-insensitive)
+  // 'limited' accounts get GET /api/batches 403'd server-side (list is
+  // always [] for them) and have no Profiles page to land tiles on at all
+  // — applyRoleUI() already hides the search box and relabels this section
+  // to "Your Temp Batches" for that role, so the player directory below is
+  // skipped entirely rather than rendering an empty/dead section under it.
+  if (_userRole === 'limited') return;
+
+  // Group real batches by player (case-insensitive) — still needed so a
+  // roster player who DOES have batches gets a real rename/delete/replay
+  // count, same as before.
   const byPlayer = {};
   list.filter(b => !b.isTemp).forEach(b => {
     const key = (b.player||b.name||'').toLowerCase();
@@ -4077,36 +4339,58 @@ function renderBatchList(list, filterQuery) {
     byPlayer[key].push(b);
   });
 
-  // Sort players alphabetically
-  let playerKeys = Object.keys(byPlayer).sort();
+  // The directory itself: every player on an active S10 Warleague roster,
+  // UNION every player who already has a batch — so nothing reachable today
+  // silently disappears just because their S10 roster entry doesn't resolve
+  // (e.g. _gfwlData hasn't loaded yet, or they're an older/other-league
+  // player) — "none of this should disappear" standing rule. Sorted
+  // alphabetically by display name, per "lets just have it sorted
+  // alphabetically."
+  const displayNameByKey = new Map();
+  s10RosterPlayerNames().forEach(n => displayNameByKey.set(n.toLowerCase(), n));
+  Object.keys(byPlayer).forEach(key => {
+    if (!displayNameByKey.has(key)) displayNameByKey.set(key, byPlayer[key][0].player || byPlayer[key][0].name || key);
+  });
+
+  let keys = [...displayNameByKey.keys()];
   if (q) {
-    playerKeys = playerKeys.filter(key => {
+    keys = keys.filter(key => {
       if (key.includes(q)) return true;
       const reg = window._playerRegistry && window._playerRegistry[key];
       return !!(reg && (reg.aliases||[]).some(a => a && a.toLowerCase().includes(q)));
     });
   }
-  if (!playerKeys.length && !tempList.length) {
+  const lastVisitedKey = _lastVisitedProfileName ? _lastVisitedProfileName.toLowerCase() : null;
+  keys.sort((a, b) => {
+    // "put the last profile you visited at the top with a gold glow"
+    if (a === lastVisitedKey && b !== lastVisitedKey) return -1;
+    if (b === lastVisitedKey && a !== lastVisitedKey) return 1;
+    return displayNameByKey.get(a).localeCompare(displayNameByKey.get(b));
+  });
+
+  if (!keys.length && !tempList.length) {
     el.innerHTML = q
-      ? '<div class="no-batches">No batches match &quot;'+_escapeHtml(filterQuery)+'&quot;.</div>'
-      : '<div class="no-batches">No batches yet.</div>';
+      ? '<div class="no-batches">No players match &quot;'+_escapeHtml(filterQuery)+'&quot;.</div>'
+      : (Object.keys(_gfwlData).length ? '<div class="no-batches">No S10 roster players found.</div>' : '<div class="no-batches">Loading players…</div>');
     return;
   }
 
-  playerKeys.forEach(key => {
-    const batches = byPlayer[key];
+  keys.forEach(key => {
+    const displayName = displayNameByKey.get(key);
+    const batches = byPlayer[key] || [];
     const totalReplays = batches.reduce((s, b) => s + (b.replayCount || (b.replays||[]).length || 0), 0);
-    const primaryBatch = batches[0];
     const isActive = _activeBatch && batches.some(b => b.id === _activeBatch.id);
+    const isLastVisited = key === lastVisitedKey;
 
     const item = document.createElement('div');
     item.className = 'batch-item' + (isActive ? ' on' : '');
+    if (isLastVisited) item.style.cssText = 'box-shadow:0 0 8px 1px rgba(255,200,60,.55);border-color:var(--amber)';
 
     const nameRow = document.createElement('div');
     nameRow.style.cssText = 'display:flex;align-items:center;gap:4px';
     const nameEl = document.createElement('div');
     nameEl.className = 'bi-name'; nameEl.style.flex = '1';
-    nameEl.textContent = primaryBatch.player || primaryBatch.name;
+    nameEl.textContent = displayName;
     if (batches.length > 1) {
       const tag = document.createElement('span');
       tag.style.cssText = 'color:var(--dim);font-size:9px;margin-left:4px';
@@ -4115,26 +4399,50 @@ function renderBatchList(list, filterQuery) {
     }
     nameRow.appendChild(nameEl);
 
-    const renBtn = document.createElement('button');
-    renBtn.className = 'bi-rename'; renBtn.textContent = '✎';
-    renBtn.onclick = e => renameBatch(e, primaryBatch.id, primaryBatch.player);
-    nameRow.appendChild(renBtn);
+    // "the edit name and delete (x) on the tile is only accessible to
+    // admins" — and only meaningful when there's an actual batch to
+    // rename/delete (a roster player with zero batches has nothing to act
+    // on yet).
+    if (isAdminRole(_userRole) && batches.length) {
+      const primaryBatch = batches[0];
+      const renBtn = document.createElement('button');
+      renBtn.className = 'bi-rename'; renBtn.textContent = '✎';
+      renBtn.onclick = e => renameBatch(e, primaryBatch.id, primaryBatch.player);
+      nameRow.appendChild(renBtn);
 
-    const delBtn = document.createElement('span');
-    delBtn.className = 'bi-del'; delBtn.textContent = '✕';
-    delBtn.onclick = e => { e.stopPropagation(); deletePlayerBatches(e, batches); };
-    nameRow.appendChild(delBtn);
+      const delBtn = document.createElement('span');
+      delBtn.className = 'bi-del'; delBtn.textContent = '✕';
+      delBtn.onclick = e => { e.stopPropagation(); deletePlayerBatches(e, batches); };
+      nameRow.appendChild(delBtn);
+    }
 
     const metaEl = document.createElement('div');
     metaEl.className = 'bi-meta';
-    metaEl.textContent = totalReplays + ' replay' + (totalReplays!==1?'s':'');
+    metaEl.textContent = batches.length ? (totalReplays + ' replay' + (totalReplays!==1?'s':'')) : 'No data yet';
 
     item.appendChild(nameRow);
     item.appendChild(metaEl);
-    // Click: load all batches for this player merged
-    item.onclick = () => selectPlayerBatches(batches.map(b=>b.id));
+    // "when a tile is clicked it takes you to the players profile" — a
+    // deliberate change from the old click behavior (selectPlayerBatches,
+    // which loaded straight into Deck Viewer/RPS instead of the Profile).
+    item.onclick = () => sidebarGoToProfile(displayName);
     el.appendChild(item);
   });
+}
+
+// Navigates straight to a player's Profile from anywhere in the app (the
+// sidebar directory tile, eventually the Home page search too) — reuses
+// the exact switchTab('profiles') + openProfile() path the existing
+// player-search dropdown (onPlayerSearch, below) already relies on, rather
+// than a new fetch path, so it inherits the same loading/error handling.
+// Falls back to an empty profile (batches:[]) for a roster player who has
+// no batches yet at all, rather than silently doing nothing.
+function sidebarGoToProfile(name) {
+  switchTab('profiles');
+  setTimeout(() => {
+    const existing = (_allProfileBatches||[]).filter(b => (b.player||'').toLowerCase() === name.toLowerCase());
+    openProfile(name, existing, []);
+  }, 150);
 }
 
 async function deletePlayerBatches(e, batches) {
@@ -4498,26 +4806,62 @@ function gfwlIsSeasonChampion(season, teamName) {
 // Load event dates when app starts — catalog is built server-side, no client-triggered scrape
 loadEventDates();
 
-async function gfwlInit() {
-  // Load all season data
-  try {
-    const res = await fetch(API+'/gfwl');
-    const data = await res.json();
-    // Validate it's actual GFWL data not an error response
-    if (data && !data.status && !data.error && !data.message) {
-      _gfwlData = data;
-    } else {
-      console.warn('GFWL API returned unexpected:', data);
-      _gfwlData = {};
-    }
-  } catch(e) { console.warn('GFWL load failed', e); _gfwlData = {}; }
+// Shared data-only loader, split out of gfwlInit() (below) so the sidebar
+// player directory and the Home page can both get at _gfwlData (for the S10
+// roster list) WITHOUT needing the user to have ever opened the GFWL
+// Archive tab first — gfwlInit() itself also does season-dropdown
+// population and admin-only auto-import side effects that only make sense
+// once that tab is actually open, so those stay there, calling this first.
+// Caches in _gfwlData itself (a non-empty object means "already loaded") —
+// _gfwlDataLoadPromise dedupes two callers racing to load it at once.
+let _gfwlDataLoadPromise = null;
+// force:true always re-fetches even if already cached — gfwlInit() (opening
+// the actual GFWL Archive tab) passes this, since it previously always
+// refetched on every visit (picking up roster/schedule edits made elsewhere
+// since last load) and must keep doing so; every other caller (sidebar
+// directory, Home page) omits it and is happy with whatever's cached.
+async function gfwlEnsureDataLoaded(force) {
+  if (!force && Object.keys(_gfwlData).length) return _gfwlData;
+  if (!force && _gfwlDataLoadPromise) return _gfwlDataLoadPromise;
+  _gfwlDataLoadPromise = (async () => {
+    try {
+      const res = await fetch(API+'/gfwl');
+      const data = await res.json();
+      if (data && !data.status && !data.error && !data.message) {
+        const normalized = {};
+        Object.entries(data).forEach(([k, v]) => { normalized[gfwlNormalizeSeason(k)] = v; });
+        _gfwlData = normalized;
+      } else {
+        console.warn('GFWL API returned unexpected:', data);
+        _gfwlData = {};
+      }
+    } catch(e) { console.warn('GFWL load failed', e); _gfwlData = {}; }
+    return _gfwlData;
+  })();
+  const result = await _gfwlDataLoadPromise;
+  _gfwlDataLoadPromise = null;
+  return result;
+}
 
-  // Populate season dropdown — normalize keys to S# format
-  const normalized = {};
-  Object.entries(_gfwlData).forEach(([k, v]) => {
-    normalized[gfwlNormalizeSeason(k)] = v;
+// Every active (non-Dropped) player name across every S10 team's roster —
+// "players... who are on a team for S10 of warleague" — same
+// status!=='Dropped' convention gfwlTPRenderDecks' activeRoster split
+// already uses elsewhere. Returns a Set of exact-cased names (callers
+// lowercase as needed); empty until gfwlEnsureDataLoaded() has resolved at
+// least once.
+function s10RosterPlayerNames() {
+  const teams = (_gfwlData['S10'] && _gfwlData['S10'].teams) || {};
+  const names = new Set();
+  Object.values(teams).forEach(t => {
+    (t.roster||[]).forEach(p => { if (p && p.player && p.status !== 'Dropped') names.add(p.player); });
   });
-  _gfwlData = normalized;
+  return names;
+}
+
+async function gfwlInit() {
+  // Load all season data — force:true to preserve this tab's original
+  // always-refetch-on-visit behavior (see gfwlEnsureDataLoaded's comment).
+  await gfwlEnsureDataLoaded(true);
 
   const sel = document.getElementById('gfwl-season-sel');
   if (!sel) return;
@@ -27789,6 +28133,16 @@ Adding new ones will retroactively scan all saved replays.`,
 }
 
 async function openProfile(player, batches, records) {
+  // "if you click on a profile during the session only it should put the
+  // last profile you visited at the top with a gold glow" — openProfile is
+  // the one universal entry point every path into a profile already goes
+  // through (the Profiles grid, the player-search dropdown, the sidebar
+  // directory, Deck Viewer/RPS's own back-to-profile buttons), so tracking
+  // it here covers all of them for free. Session-only: _lastVisitedProfileName
+  // is a plain JS var, never persisted, so it resets on reload.
+  _lastVisitedProfileName = player;
+  renderBatchList(_lastBatchListCache, (document.getElementById('player-search')||{}).value||'');
+
   // Flip to the profile view and show a loading state IMMEDIATELY, before
   // any network fetch or per-replay record-building below — a click here
   // used to leave the browser grid sitting there with zero visible change
@@ -31974,15 +32328,14 @@ async function initApp() {
   // main cause of slow post-sign-in loads: it fires one GET /api/batches/:id
   // per batch, in parallel, for everyone, every time — competing with
   // loadBatches()/loadProfiles() for the same server and connection pool.
-  // Profiles is the landing page — skipPushState:true because this is just
+  // Home is the landing page — skipPushState:true because this is just
   // the pre-auth default (the auth-gate overlay covers it either way); the
   // REAL URL-based routing decision happens once the account's role is
   // known, in _routeFromURLOnce() (called from gateLogin()/initAuth()). If
   // this call pushed state too, it would stomp the incoming URL (e.g.
   // someone opening a bookmarked /formatdata link) before that later
   // routing step ever got to read it.
-  const firstTab = document.querySelector('.ntab');
-  switchTab('profiles', firstTab, true);
+  switchTab('home', _navBtnForTab('home'), true);
 }
 
 initApp();
@@ -31998,9 +32351,19 @@ igtLiveInitOnce();
 </script>
 <script>
 // ── Custom Auth ───────────────────────────────────────────────────────────────
-let _authToken = localStorage.getItem('dt_token') || null;
-let _authUser  = null;
-let _userRole  = 'user';
+// _authToken/_authUser/_userRole are declared (with `let`) at the very top
+// of the FIRST script block now, not here — see that declaration's own
+// comment for why. Re-declaring them with `let` again here would throw
+// "Identifier has already been declared" (same shared global lexical
+// environment across every <script> tag in the document), so this block
+// just confirms today's value — redundant now that localStorage was
+// already read at real page-load time (far earlier), but kept as an
+// explicit no-op reassignment rather than deleting these lines outright, so
+// a reader scanning top-to-bottom through Custom Auth still sees where
+// these values come from.
+_authToken = localStorage.getItem('dt_token') || null;
+_authUser  = null;
+_userRole  = 'user';
 
 function gateShowTab(tab) {
   const isLogin = tab === 'login';
@@ -32054,6 +32417,13 @@ async function gateLogin() {
     // meantime. A later explicit Recompute still always does a genuine full
     // refetch regardless of what this populated.
     loadGlobalRecords();
+    // Same eager-background pattern for the S10 roster data the sidebar
+    // player directory and Home page both need — without this they'd sit
+    // empty/incomplete until the user happened to open GFWL Archive first.
+    // Not force:true — happy to reuse whatever's cached by the time either
+    // of those actually renders. loadBatches() re-render picks up the
+    // roster names once this resolves.
+    gfwlEnsureDataLoaded().then(() => loadBatches());
   } catch(e) { gateMsg('Network error'); btn.textContent='Sign In'; btn.disabled=false; }
 }
 
@@ -32200,7 +32570,7 @@ function applyRoleUI() {
     // Top nav — hide Profiles, RPS Analysis, Format Data, GFWL
     // Archive. Deck Viewer and In-Game Tools stay so they can look at the
     // parsed decks/cards from their temp batch.
-    ['ntab-profiles','ntab-rps','ntab-formatdata','gfwl-prep-tab'].forEach(id => {
+    ['ntab-home','ntab-profiles','ntab-rps','ntab-formatdata','gfwl-prep-tab'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     });
@@ -32213,16 +32583,16 @@ function applyRoleUI() {
     // Mobile nav dropdown — remove the same options
     const mobileSel = document.getElementById('nav-mobile-sel');
     if (mobileSel) {
-      ['profiles','rps','formatdata','topcards','leaderboard','powerrankings','gfwl'].forEach(v => {
+      ['home','profiles','rps','formatdata','topcards','leaderboard','powerrankings','gfwl'].forEach(v => {
         const opt = mobileSel.querySelector(`option[value="${v}"]`);
         if (opt) opt.remove();
       });
     }
 
-    // Profiles is the default active tab, but it's hidden for this role —
-    // land on Deck Viewer instead so there's something to look at.
+    // Home is the default active tab, but it's hidden for this role — land
+    // on Deck Viewer instead so there's something to look at.
     const activePage = document.querySelector('.page.on');
-    const hiddenPages = ['pg-profiles','pg-rps','pg-formatdata','pg-topcards','pg-leaderboard','pg-powerrankings','pg-gfwl'];
+    const hiddenPages = ['pg-home','pg-profiles','pg-rps','pg-formatdata','pg-topcards','pg-leaderboard','pg-powerrankings','pg-gfwl'];
     if (!activePage || hiddenPages.includes(activePage.id)) {
       const deckBtn = document.getElementById('ntab-deck');
       switchTab('deck', deckBtn);
@@ -34885,6 +35255,7 @@ async function initAuth() {
         loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin)
         checkPendingDtImport();
         loadGlobalRecords(); // eager, non-blocking background load — see the matching call in gateLogin() for why
+        gfwlEnsureDataLoaded().then(() => loadBatches()); // ditto, for the S10 roster sidebar/Home data
         return;
       }
     } catch(e) {}
