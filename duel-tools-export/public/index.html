@@ -834,7 +834,10 @@ select{cursor:pointer}
   <main class="right" id="right-panel">
     <div class="page on" id="pg-home" style="flex-direction:column;overflow-y:auto">
       <div style="max-width:960px;margin:0 auto;width:100%;padding:24px 20px;display:flex;flex-direction:column;gap:18px">
-        <div style="font-size:20px;font-weight:bold;color:var(--text);letter-spacing:.04em">Welcome to Kerem's Duel Tools</div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <img src="/logo.gif" alt="Kerem's Duel Tools" style="height:32px;width:32px;object-fit:contain;flex-shrink:0"/>
+          <div style="font-size:20px;font-weight:bold;color:var(--text);letter-spacing:.04em">Welcome to Kerem's Duel Tools</div>
+        </div>
 
         <!-- 1. GFWL S10 Coverage -->
         <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px">
@@ -857,8 +860,8 @@ select{cursor:pointer}
           <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px">
             <div id="home-format-snapshot-title" style="font-size:13px;color:var(--text);font-weight:bold">📊 Format Snapshot</div>
           </div>
-          <div id="home-format-snapshot-desc" style="font-size:11px;color:var(--muted);margin-bottom:10px">2026–2027 combined format data.</div>
-          <div id="home-format-snapshot" style="min-height:260px;max-height:260px;overflow:hidden;cursor:pointer">
+          <div id="home-format-snapshot-desc" style="font-size:11px;color:var(--muted);margin-bottom:10px">Live snapshot of the real page.</div>
+          <div id="home-format-snapshot" style="position:relative;min-height:320px;max-height:320px;overflow:hidden;cursor:pointer;padding-bottom:14px">
             <div style="color:var(--muted);font-size:12px">Loading format stats…</div>
           </div>
         </div>
@@ -3379,9 +3382,19 @@ function switchTab(name, btn, skipPushState) {
 // matchup grid" war-status section is intentionally NOT here yet — that's
 // the explicitly-deferred second phase, once the rest of Home is live.
 // ══════════════════════════════════════════════════════════════════════
+// Bumped once per loadHomePage() call so the three section-renderers below
+// can tell a STALE call apart from the latest one. Home's sections each do
+// real async work (network fetches, loadGlobalRecords) before writing to
+// the DOM; if the user re-enters Home (or the page's own initial auto-load
+// into Home races a fast subsequent call) before an earlier call's awaits
+// resolve, that earlier call must NOT be allowed to overwrite a newer
+// call's already-rendered result with stale/empty data once it finally
+// finishes.
+let _homeLoadGen = 0;
 async function loadHomePage() {
-  homeRenderS10Coverage();
-  renderHomeLatestEvent();
+  const gen = ++_homeLoadGen;
+  homeRenderS10Coverage(gen);
+  renderHomeLatestEvent(gen);
   homeStartFormatSnapshotCycle();
 }
 
@@ -3395,13 +3408,15 @@ async function loadHomePage() {
 // array — see buildGlobalRecordsFromBatches) as the best available proxy
 // for "most recently added," and says so in the small note under the list
 // rather than silently presenting it as exact.
-async function homeRenderS10Coverage() {
+async function homeRenderS10Coverage(gen) {
+  gen = gen || _homeLoadGen;
   const el = document.getElementById('home-s10-coverage');
   const titleEl = document.getElementById('home-s10-coverage-title');
   if (!el) return;
   el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading S10 coverage…</div>';
   if (!_globalRecords.length) await loadGlobalRecords();
   await gfwlEnsureDataLoaded();
+  if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
 
   const isS10 = r => (r.eventLabel||'').split(':')[0].trim().toUpperCase() === 'S10';
   const s10Records = (_globalRecords||[]).filter(isS10);
@@ -3426,27 +3441,37 @@ async function homeRenderS10Coverage() {
 
   const playerTeamMap = gfwlSeasonPlayerTeamMap('S10');
   const s10Teams = (_gfwlData['S10'] && _gfwlData['S10'].teams) || {};
-  function nameWithTeam(name) {
+  // Team name is colored by conference (red/blue/yellow); the PLAYER name
+  // itself is colored by who won that match (green) vs lost (red) — `won`
+  // is true/false/null (null for a no-decision, e.g. a draw-only record).
+  function nameWithTeam(name, deck, won) {
     const teamName = playerTeamMap[(name||'').toLowerCase().trim()];
-    if (!teamName) return '<span style="color:var(--text);font-weight:bold">' + _escapeHtml(name||'?') + '</span>';
-    const conf = s10Teams[teamName] && s10Teams[teamName].conference;
-    const color = (CONF_COLORS[conf] && CONF_COLORS[conf].text) || 'var(--text)';
-    return '<span style="color:' + color + ';font-weight:bold">' + _escapeHtml(name) + '</span>' +
-      '<span style="color:var(--dim)"> (' + _escapeHtml(teamName) + ')</span>';
+    const nameColor = won === true ? 'var(--green)' : won === false ? 'var(--red)' : 'var(--text)';
+    let html = '<span style="color:' + nameColor + ';font-weight:bold">' + _escapeHtml(name||'?') + '</span>';
+    if (teamName) {
+      const conf = s10Teams[teamName] && s10Teams[teamName].conference;
+      const teamColor = (CONF_COLORS[conf] && CONF_COLORS[conf].text) || 'var(--muted)';
+      html += '<span style="color:' + teamColor + '"> (' + _escapeHtml(teamName) + ')</span>';
+    }
+    html += ' <span style="color:var(--dim)">— ' + _escapeHtml(deck||'Unknown') + '</span>';
+    return html;
   }
 
   el.innerHTML = '';
   const list = document.createElement('div');
   list.style.cssText = 'display:flex;flex-direction:column;gap:8px';
   last5.forEach(r => {
+    const playerWon = r.matchWon ? true : r.matchLost ? false : null;
+    const oppWon = playerWon === null ? null : !playerWon;
     const row = document.createElement('div');
     row.style.cssText = 'background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px';
     row.innerHTML =
       '<div style="flex:1;min-width:240px;line-height:1.6">' +
-        nameWithTeam(r.player) + ' <span style="color:var(--dim)">— ' + _escapeHtml(r.myDeck||'Unknown') + '</span>' +
+        nameWithTeam(r.player, r.myDeck, playerWon) +
         '<span style="color:var(--muted)"> &nbsp;vs&nbsp; </span>' +
-        nameWithTeam(r.oppName) + ' <span style="color:var(--dim)">— ' + _escapeHtml(r.oppDeck||'Unknown') + '</span>' +
+        nameWithTeam(r.oppName, r.oppDeck, oppWon) +
       '</div>' +
+      (r.score ? '<span style="color:var(--text);font-family:monospace;font-weight:bold;font-size:12px;white-space:nowrap;flex-shrink:0">' + _escapeHtml(r.score) + '</span>' : '') +
       (r.replayId ? '<a href="' + replayUrl(r.replayId) + '" target="_blank" style="color:var(--blue);font-family:monospace;font-size:11px;white-space:nowrap;flex-shrink:0">▶ Replay</a>' : '');
     list.appendChild(row);
   });
@@ -3462,11 +3487,13 @@ async function homeRenderS10Coverage() {
 // loadEventsTab() is the same cache-or-fetch call the real Events tab uses
 // (skips the network round trip if _eventsState.list is already loaded) —
 // reused here rather than re-fetching GET /api/events a second time.
-async function renderHomeLatestEvent() {
+async function renderHomeLatestEvent(gen) {
+  gen = gen || _homeLoadGen;
   const el = document.getElementById('home-latest-event');
   if (!el) return;
   el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading latest event…</div>';
   if (!_eventsState.list.length) await loadEventsTab();
+  if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
   const dated = _eventsState.list.filter(ev => ev.date).slice().sort((a,b) => b.date.localeCompare(a.date));
   const ev = dated[0];
   if (!ev) { el.innerHTML = '<div style="color:var(--muted);font-size:12px">No events tracked yet.</div>'; return; }
@@ -3479,6 +3506,7 @@ async function renderHomeLatestEvent() {
     const res = await fetch(API+'/events/'+encodeURIComponent(ev.code), { headers: authHeaders() });
     detail = await res.json().catch(() => null);
   } catch(e) {}
+  if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
 
   const decks = (detail && detail.decks) || [];
   const entrants = (detail && detail.size) || ev.size || ev.deckCount || decks.length || 0;
@@ -3531,7 +3559,17 @@ async function renderHomeLatestEvent() {
   try {
     const mgRes = await fetch(API+'/events/'+encodeURIComponent(ev.code)+'/metagame', { headers: authHeaders() });
     const mgData = await mgRes.json().catch(() => null);
-    const entries = ((mgData && mgData.deckRepresentation) || []).map(d => [d.deckTypeName, d.count]);
+    if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
+    let entries = ((mgData && mgData.deckRepresentation) || []).map(d => [d.deckTypeName, d.count]);
+    entries.sort((a,b) => b[1]-a[1]);
+    // Cap the Home preview's donut at the top 5 deck types — the real Events
+    // tab's own Deck Representation chart still shows every deck type;
+    // this is just a condensed snapshot. Everything past the top 5 is
+    // summed into one "Other" slice instead of silently dropped.
+    if (entries.length > 5) {
+      const other = entries.slice(5).reduce((sum, e) => sum + e[1], 0);
+      entries = entries.slice(0, 5).concat(other > 0 ? [['Other', other]] : []);
+    }
     if (entries.length) buildDonutChart('home-event-donut', 'home-event-donut-legend', entries, 'Deck Representation');
     else { const c = document.getElementById('home-event-donut'); if (c) c.style.display = 'none'; }
   } catch(e) {}
@@ -3592,147 +3630,72 @@ async function homeRenderWinnerDecklist(container, eventCode, deckId) {
   }
 }
 
-// ── Format Snapshot — 4 cycling mini-previews ───────────────────────────
-// Visually condensed stand-ins for the real Power Rankings / Leaderboard /
-// Top Cards / Matchups pages, in that click order, each clickable through
-// to its real sub-page under Format Data. Independently scoped to
-// HOME_STAT_YEARS (2026+2027 combined) rather than reading those pages' own
-// DOM filter dropdowns, which may not exist/be populated yet if the user
-// hasn't opened those pages this session — same reasoning the old stat
-// ticker used.
-const HOME_STAT_YEARS = ['2026', '2027'];
-function _homeSnapshotRecords() {
-  return (_globalRecords||[]).filter(r =>
-    !r.incomplete && !r.omitted && !isDbLadderRecord(r) && HOME_STAT_YEARS.includes(getRecordYear(r)));
-}
+// ── Format Snapshot — 4 cycling REAL-page mini-previews ─────────────────
+// Per explicit feedback: the first version here was a simplified/
+// approximate reimplementation of each page's math, and didn't actually
+// look like (or faithfully match) the real Power Rankings / Leaderboard /
+// Top Cards / Matchups pages the user screenshotted as the intended
+// reference. This version instead calls each page's OWN real render
+// function (renderPowerRankings/renderLeaderboard/renderTopCardsTable/
+// renderFormatDataTable) against its own real, always-in-the-DOM output
+// element (pr-output/lb-output/tc-output/fd-output — these pages are
+// simply CSS-hidden when not the active tab, not removed from the
+// document), then clones that actual rendered DOM — the exact same
+// markup the real page shows — into the Home preview, shrunk down via a
+// CSS scale transform so it reads as a true thumbnail/snapshot rather than
+// a lookalike. Top Cards/Matchups are page-scoped to one deck type; with
+// no deck-type picker on Home, they default to whatever the real page's
+// own dropdown defaults to (the most-played deck type), same as a fresh
+// visit to that tab would show.
+//
+// Captured ONCE per Home page load (not re-run every 5s) — the cycle timer
+// only swaps which already-captured node is shown, both because re-running
+// 4 full-dataset computations every 5 seconds is wasteful and because the
+// data isn't changing moment to moment anyway.
+const HOME_SNAPSHOT_SCALE = 0.62;
 
-// Mirrors Power Rankings' own win-rate-vs-field math (mirror matches
-// excluded) and PR_TIERS/_prTierFor, condensed to a tier-chip list.
-function homeSnapshotPowerRankings(container) {
-  const records = _homeSnapshotRecords();
-  const byDeck = {};
-  records.forEach(r => {
-    const deck = r.myDeck || 'Unknown'; if (deck === 'Unknown') return;
-    const opp = r.oppDeck || 'Unknown'; if (opp === deck) return;
-    if (!r.matchWon && !r.matchLost) return;
-    if (!byDeck[deck]) byDeck[deck] = { w:0, l:0 };
-    if (r.matchWon) byDeck[deck].w++; else byDeck[deck].l++;
-  });
-  const rows = Object.entries(byDeck)
-    .map(([deck,rec]) => ({ deck, n: rec.w+rec.l, wp: pct(rec.w, rec.w+rec.l) }))
-    .filter(r => r.n >= 10)
-    .sort((a,b) => b.wp-a.wp)
-    .slice(0, 8);
-  if (!rows.length) { container.innerHTML = '<div style="color:var(--muted);font-size:12px">Not enough data yet.</div>'; return; }
-  container.innerHTML = rows.map(r => {
-    const tier = _prTierFor(r.wp);
-    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px">' +
-      '<span style="width:22px;height:22px;border-radius:5px;background:'+tier.color+';color:#0a0a0f;font-weight:bold;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-family:monospace">'+tier.label+'</span>' +
-      '<span style="flex:1;color:var(--text);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+_escapeHtml(r.deck)+'</span>' +
-      '<span style="color:var(--muted);font-size:11px;flex-shrink:0">'+r.wp+'% ('+r.n+')</span>' +
-    '</div>';
-  }).join('');
-}
-
-// Mirrors renderLeaderboard()'s own grouping/sort math (by-player W/L,
-// sorted by win% then N), condensed to a compact table.
-function homeSnapshotLeaderboard(container) {
-  const records = _homeSnapshotRecords().filter(r => r.matchWon || r.matchLost);
-  const byPlayer = {};
-  records.forEach(r => {
-    const p = r.player || 'Unknown';
-    if (!byPlayer[p]) byPlayer[p] = { w:0, l:0 };
-    if (r.matchWon) byPlayer[p].w++; else byPlayer[p].l++;
-  });
-  const rows = Object.entries(byPlayer)
-    .map(([player,agg]) => ({ player, n: agg.w+agg.l, wp: pct(agg.w, agg.w+agg.l) }))
-    .filter(r => r.n >= 10)
-    .sort((a,b) => b.wp-a.wp)
-    .slice(0, 8);
-  if (!rows.length) { container.innerHTML = '<div style="color:var(--muted);font-size:12px">Not enough data yet.</div>'; return; }
-  let html = '<table style="width:100%;border-collapse:collapse;font-size:12px">';
-  rows.forEach((r, idx) => {
-    html += '<tr style="border-bottom:1px solid var(--border)">' +
-      '<td style="padding:4px 6px;color:var(--muted);width:20px">'+(idx+1)+'</td>' +
-      '<td style="padding:4px 6px;color:var(--text);font-weight:bold">'+_escapeHtml(r.player)+'</td>' +
-      '<td style="padding:4px 6px;color:var(--muted);text-align:right">'+r.n+'</td>' +
-      '<td style="padding:4px 6px;text-align:right;font-weight:bold;color:'+(r.wp>=50?'var(--green)':'var(--red)')+'">'+r.wp+'%</td>' +
-    '</tr>';
-  });
-  html += '</table>';
-  container.innerHTML = html;
-}
-
-// Directly reuses _computeObservedCardStats — run across every deck
-// combined (format-wide) rather than scoped to one deck type the way the
-// real Top Cards page requires picking, since Home has no deck-type
-// selector of its own.
-function homeSnapshotTopCards(container) {
-  const records = _homeSnapshotRecords();
-  const rows = _computeObservedCardStats(records, 10, '').slice(0, 8);
-  if (!rows.length) { container.innerHTML = '<div style="color:var(--muted);font-size:12px">Not enough data yet.</div>'; return; }
-  container.innerHTML = rows.map(r => {
-    const wp = pct(r.w, r.n);
-    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:12px">' +
-      '<span style="flex:1;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+_escapeHtml(r.name)+'</span>' +
-      '<span style="color:var(--muted);font-size:11px;flex-shrink:0">'+r.w+'-'+r.l+'</span>' +
-      '<span style="font-weight:bold;flex-shrink:0;color:'+(wp>=50?'var(--green)':'var(--red)')+'">'+wp+'%</span>' +
-    '</div>';
-  }).join('') + '<div style="font-size:9px;color:var(--dim);margin-top:4px">Across every deck, format-wide — the real page scopes this to one deck type at a time.</div>';
-}
-
-// NOT the real Matchups table — that one depends on mirror-paired cross-
-// link reconciliation (byOpp/byOppRecords) that's too tightly coupled to
-// Format Data's own DOM/state to reuse here. This is a simplified,
-// independent approximation (best/worst recorded matchup per top-played
-// deck), explicitly labeled as such.
-function homeSnapshotMatchups(container) {
-  const records = _homeSnapshotRecords();
-  const byDeck = {};
-  const deckTotals = {};
-  records.forEach(r => {
-    const deck = r.myDeck || 'Unknown'; if (deck === 'Unknown') return;
-    deckTotals[deck] = (deckTotals[deck]||0) + 1;
-    const opp = r.oppDeck || 'Unknown'; if (opp === 'Unknown' || opp === deck) return;
-    if (!r.matchWon && !r.matchLost) return;
-    if (!byDeck[deck]) byDeck[deck] = {};
-    if (!byDeck[deck][opp]) byDeck[deck][opp] = { w:0, l:0 };
-    if (r.matchWon) byDeck[deck][opp].w++; else byDeck[deck][opp].l++;
-  });
-  const topDecks = Object.entries(deckTotals).sort((a,b) => b[1]-a[1]).slice(0, 4).map(e => e[0]);
-  if (!topDecks.length) { container.innerHTML = '<div style="color:var(--muted);font-size:12px">Not enough data yet.</div>'; return; }
-  let html = '';
-  topDecks.forEach(deck => {
-    const opps = Object.entries(byDeck[deck]||{})
-      .map(([opp,rec]) => ({ opp, n: rec.w+rec.l, wp: pct(rec.w, rec.w+rec.l) }))
-      .filter(r => r.n >= 5)
-      .sort((a,b) => b.wp - a.wp);
-    if (!opps.length) return;
-    const best = opps[0], worst = opps[opps.length-1];
-    html += '<div style="margin-bottom:8px;font-size:12px">' +
-      '<div style="color:var(--text);font-weight:bold;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+_escapeHtml(deck)+'</div>' +
-      '<div style="color:var(--muted);font-size:11px">Best vs <span style="color:var(--green)">'+_escapeHtml(best.opp)+'</span> ('+best.wp+'%)' +
-        (worst.opp !== best.opp ? ' · Worst vs <span style="color:var(--red)">'+_escapeHtml(worst.opp)+'</span> ('+worst.wp+'%)' : '') + '</div>' +
-    '</div>';
-  });
-  if (!html) html = '<div style="color:var(--muted);font-size:12px">Not enough head-to-head data yet.</div>';
-  container.innerHTML = html + '<div style="font-size:9px;color:var(--dim);margin-top:4px">Approximate — a simplified preview, not the real Matchups table\'s cross-link-reconciled data.</div>';
+async function _homeCaptureRealOutput(renderFn, outputId) {
+  try { renderFn(); } catch(e) { console.warn('[Home] snapshot render failed for', outputId, e); return null; }
+  // Give any async follow-up (e.g. Top Cards' image-grid mode fetching
+  // card images) a brief moment to resolve before we snapshot the DOM —
+  // harmless no-op when the render was fully synchronous (the default).
+  await new Promise(r => setTimeout(r, 350));
+  const src = document.getElementById(outputId);
+  return src ? src.cloneNode(true) : null;
 }
 
 const HOME_SNAPSHOT_PANELS = [
-  { key: 'powerrankings', label: '📊 Power Rankings', desc: 'Every deck type in the format, tiered by win rate vs field.', render: homeSnapshotPowerRankings },
-  { key: 'leaderboard',   label: '🏅 Leaderboard',     desc: 'Top players ranked by overall win rate.', render: homeSnapshotLeaderboard },
-  { key: 'topcards',      label: '📇 Top Cards',       desc: 'Highest win-rate cards seen across tracked replays.', render: homeSnapshotTopCards },
-  { key: 'formatdata',    label: '⚔ Matchups',        desc: 'How the format\'s top deck types fare against each other.', render: homeSnapshotMatchups },
+  { key: 'powerrankings', label: '📊 Power Rankings', desc: 'Every deck type in the format, tiered by win rate vs field.',
+    capture: () => _homeCaptureRealOutput(renderPowerRankings, 'pr-output') },
+  { key: 'leaderboard',   label: '🏅 Leaderboard',     desc: 'Every tracked player, ranked by overall win rate.',
+    capture: () => _homeCaptureRealOutput(renderLeaderboard, 'lb-output') },
+  { key: 'topcards',      label: '📇 Top Cards',       desc: 'Per-card win rates for the format\'s most-played deck.',
+    capture: () => _homeCaptureRealOutput(() => renderTopCardsTable(), 'tc-output') },
+  { key: 'formatdata',    label: '⚔ Matchups',        desc: 'Matchup breakdown for the format\'s most-played deck.',
+    capture: () => _homeCaptureRealOutput(() => renderFormatDataTable(), 'fd-output') },
 ];
 
 let _homeStatTimer = null;
 let _homeSnapshotIdx = 0;
+let _homeSnapshotNodes = [];
+// Guards against a race when Home is (re-)entered quickly (e.g. clicking the
+// Home nav tab again while a previous visit's captures are still in
+// flight): each call stamps a generation token, and only the LATEST call is
+// allowed to actually install its interval — otherwise a stale call whose
+// async captures finish after a newer call already started could set a
+// second, uncancelled setInterval, doubling the cycle speed.
+let _homeSnapshotGen = 0;
 async function homeStartFormatSnapshotCycle() {
   const el = document.getElementById('home-format-snapshot');
   if (!el) return;
+  const myGen = ++_homeSnapshotGen;
   if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
   if (!_globalRecords.length) await loadGlobalRecords();
+  el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading format data…</div>';
+  const nodes = await Promise.all(HOME_SNAPSHOT_PANELS.map(p => p.capture()));
+  if (myGen !== _homeSnapshotGen) return; // superseded by a newer call — abandon
+  _homeSnapshotNodes = nodes;
+  if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; } // belt-and-suspenders
   _homeSnapshotIdx = 0;
   homeRenderSnapshotPanel();
   _homeStatTimer = setInterval(() => {
@@ -3745,17 +3708,29 @@ function homeRenderSnapshotPanel() {
   const titleEl = document.getElementById('home-format-snapshot-title');
   const descEl = document.getElementById('home-format-snapshot-desc');
   if (!el) return;
-  const panel = HOME_SNAPSHOT_PANELS[_homeSnapshotIdx];
+  const idx = _homeSnapshotIdx;
+  const panel = HOME_SNAPSHOT_PANELS[idx];
   if (titleEl) titleEl.textContent = panel.label;
   if (descEl) descEl.textContent = panel.desc;
   el.onclick = () => switchTab(panel.key, _navBtnForTab(panel.key));
-  el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading…</div>';
-  try { panel.render(el); } catch(e) { console.warn('[Home] snapshot panel render failed:', e); el.innerHTML = '<div style="color:var(--muted);font-size:12px">No data yet.</div>'; }
+  el.innerHTML = '';
+  const node = _homeSnapshotNodes[idx];
+  if (node) {
+    // Re-attaching the SAME captured node each time it cycles back around
+    // (not a fresh clone) — cheap, and fine since it's never shown in two
+    // places at once.
+    const holder = document.createElement('div');
+    holder.style.cssText = 'width:' + (100/HOME_SNAPSHOT_SCALE).toFixed(2) + '%;transform:scale(' + HOME_SNAPSHOT_SCALE + ');transform-origin:top left;pointer-events:none';
+    holder.appendChild(node);
+    el.appendChild(holder);
+  } else {
+    el.innerHTML = '<div style="color:var(--muted);font-size:12px">No data yet.</div>';
+  }
   const dots = document.createElement('div');
-  dots.style.cssText = 'display:flex;gap:5px;margin-top:10px';
+  dots.style.cssText = 'position:absolute;left:0;right:0;bottom:0;z-index:1;display:flex;justify-content:center;gap:5px;background:var(--card)';
   HOME_SNAPSHOT_PANELS.forEach((_, i) => {
     const d = document.createElement('span');
-    d.style.cssText = 'width:6px;height:6px;border-radius:50%;background:' + (i===_homeSnapshotIdx ? 'var(--green)' : 'var(--border2)');
+    d.style.cssText = 'width:6px;height:6px;border-radius:50%;background:' + (i===idx ? 'var(--green)' : 'var(--border2)');
     dots.appendChild(d);
   });
   el.appendChild(dots);
