@@ -840,7 +840,7 @@ select{cursor:pointer}
         <div class="dsb-hdr">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
             <div class="dsb-hl" style="margin-bottom:0">Matches</div>
-            <button id="deck-goto-profile-btn" onclick="gotoActiveProfile()" style="display:none;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:9px;padding:2px 7px;border-radius:4px;cursor:pointer;white-space:nowrap" title="Go to this player's profile">→ Profile</button>
+            <button id="deck-goto-profile-btn" onclick="gotoActiveProfile()" style="display:none;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:9px;padding:2px 7px;border-radius:4px;cursor:pointer;white-space:nowrap" title="Go back to this player's profile">← Back to Profile</button>
             <button id="deck-clean-btn" onclick="cleanBatchFromDeck()" style="display:none;background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:9px;padding:2px 7px;border-radius:4px;cursor:pointer;white-space:nowrap" title="Remove replays where batch player doesn't appear">🧹 Clean</button>
           </div>
           <div style="display:flex;gap:4px;margin-bottom:4px">
@@ -1219,11 +1219,11 @@ select{cursor:pointer}
               <div id="profile-quick-nav" style="display:flex;gap:10px;margin-left:auto;flex-wrap:wrap">
                 <button onclick="profileGotoDeckViewer()" style="background:var(--card);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
                   <span>📼 Deck Viewer</span>
-                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">This player's decks</span>
+                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">Deck Replay Scrapes for this player</span>
                 </button>
                 <button onclick="profileGotoRPS()" style="background:var(--card);border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
                   <span>✊ RPS Analysis</span>
-                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">This player's RPS picks</span>
+                  <span style="font-size:10px;font-weight:normal;color:var(--muted)">RPS Data for this player</span>
                 </button>
               </div>
             </div>
@@ -3507,6 +3507,10 @@ async function loadReplay(id) {
 // instead, and the actual card art is only ever rendered once, on demand,
 // by the real Deck Viewer page itself).
 let _scraperBatch = null;
+// Which ONE replay's accordion row is currently expanded in the feed, if
+// any — "only one at a time can be open" (explicit instruction), so this
+// is a single id, not a Set.
+let _scraperExpandedId = null;
 
 function _scraperEnsureBatch() {
   if (!_scraperBatch) {
@@ -3521,6 +3525,7 @@ function _scraperEnsureBatch() {
 function scraperClear() {
   if (_scraperBatch && _activeBatch === _scraperBatch) _activeBatch = null;
   _scraperBatch = null;
+  _scraperExpandedId = null;
   const inp = document.getElementById('scraper-urls-inp');
   if (inp) inp.value = '';
   const statusEl = document.getElementById('scraper-status');
@@ -3630,46 +3635,73 @@ function _scraperDetectPlayer() {
 
 // A condensed RPS summary for THAT one player only — opponents are never
 // tallied here (per explicit instruction: "you can ignore the opponent
-// rps"). The full per-matchup breakdown is one click away via the Open
-// RPS Analysis button, which has had the real page's own dualParse P1/P2
-// perspective toggle available to it all along (see renderRPS()'s isTemp
-// gate, narrowed below to let dualParse temp batches like this one
-// through) — this is just the at-a-glance version for the feed itself.
+// rps"). Mirrors the exact three numbers the real RPS Analysis page itself
+// tracks (see renderRPS()'s own picks/fp/aft loop) — total picks of each
+// outcome, picks that opened a match (first RPS of the replay), and picks
+// made specifically after a tie — rather than inventing a different
+// breakdown here. Positioned LAST in the feed (see scraperRender()) rather
+// than above the decklist/replay list — the deck data is the main point
+// of this tab, this is a secondary at-a-glance strip. The full per-matchup
+// breakdown (and the P1/P2 perspective toggle) is one click away via Open
+// RPS Analysis, which this same button jumps to.
 function _scraperRpsOutlineHtml() {
   const player = _scraperDetectPlayer();
   if (!player) return '';
   const pLow = player.toLowerCase();
-  const picks = { Rock:0, Paper:0, Scissors:0 };
-  let w=0, l=0, t=0, rounds=0;
+  const picks = z3(), fp = z3(), aft = z3();
+  let rounds = 0;
   (_scraperBatch.replays||[]).forEach(r => {
     const isP1 = (r.player1||'').toLowerCase() === pLow;
     const isP2 = (r.player2||'').toLowerCase() === pLow;
-    if (!isP1 && !isP2) return; // this player isn't in this replay at all — ignore it here, it still shows in the feed below
+    if (!isP1 && !isP2) return; // this player isn't in this replay at all — ignore it here, it still shows in the feed above
+    let fd = false, pp = null, po = null;
     (r.plays||[]).forEach(rps => {
       const mine   = isP1 ? rpsLbl(rps.player1_choice) : rpsLbl(rps.player2_choice);
       const theirs = isP1 ? rpsLbl(rps.player2_choice) : rpsLbl(rps.player1_choice);
       if (!mine || !theirs) return;
-      rounds++;
-      picks[mine] = (picks[mine]||0) + 1;
+      rounds++; picks[mine]++;
       const oc = calcOc(mine, theirs);
-      if (oc === 'Win') w++; else if (oc === 'Lose') l++; else t++;
+      if (!fd) { fd = true; fp[mine]++; } // first RPS decided in this replay = opening pick of Game 1
+      if (po === 'Tie' && pp) aft[mine]++; // previous round in this same replay was a tie
+      pp = mine; po = oc;
     });
   });
   if (!rounds) return '';
-  return '<div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--panel)">' +
-    '<div style="font-size:11px;font-weight:bold;color:var(--text);letter-spacing:.06em;margin-bottom:8px">RPS OUTLINE — ' + _escapeHtml(player) + ' <span style="color:var(--muted);font-weight:normal">(opponents ignored)</span></div>' +
-    '<div style="display:flex;gap:16px;flex-wrap:wrap;font-family:monospace;font-size:12px;align-items:center">' +
-    '<span style="color:var(--muted)">Rock ' + picks.Rock + ' &middot; Paper ' + picks.Paper + ' &middot; Scissors ' + picks.Scissors + '</span>' +
-    '<span style="color:var(--green)">' + w + 'W</span><span style="color:var(--red)">' + l + 'L</span><span style="color:var(--muted)">' + t + 'T</span>' +
-    '<span style="color:var(--muted)">' + rounds + ' round' + (rounds===1?'':'s') + '</span>' +
-    '<button onclick="scraperOpenRPS()" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">Full RPS Analysis →</button>' +
+  const tp = sv(picks), tfp = sv(fp), taft = sv(aft);
+  const row = (label, obj, total) => '<div style="display:flex;gap:10px;align-items:center;font-family:monospace;font-size:11px">' +
+    '<span style="min-width:112px;color:var(--muted)">' + label + '</span>' +
+    ['Rock','Paper','Scissors'].map(k => '<span style="color:var(--text)">' + k + ' ' + obj[k] + (total ? ' (' + pct(obj[k], total) + '%)' : '') + '</span>').join('<span style="color:var(--dim);margin:0 2px">&middot;</span>') +
+    '</div>';
+  return '<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--panel)">' +
+    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">' +
+    '<span style="font-size:11px;font-weight:bold;color:var(--text);letter-spacing:.06em">RPS — ' + _escapeHtml(player) + '</span>' +
+    '<span style="font-size:10px;color:var(--muted)">' + rounds + ' round' + (rounds===1?'':'s') + ' &middot; opponents ignored</span>' +
+    '<button onclick="scraperOpenRPS()" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:2px 9px;border-radius:4px;cursor:pointer">Full RPS Analysis →</button>' +
+    '</div>' +
+    '<div style="display:flex;flex-direction:column;gap:3px">' +
+    row('Total picks', picks, tp) +
+    row('1st pick of game', fp, tfp) +
+    row('After a tie', aft, taft) +
     '</div></div>';
 }
 
-// One compact line per replay — deliberately NOT a full card grid (that
-// was the old design, and the likely main contributor to the memory-
-// pressure crashes reported against it). Full decklists, combined across
-// replays and grouped by game, are one click away via Open Deck Viewer.
+function _scraperDetailContainerId(replayId) {
+  return 'scraper-detail-' + String(replayId).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function _scraperToggleExpand(replayId) {
+  _scraperExpandedId = (_scraperExpandedId === replayId) ? null : replayId;
+  scraperRender();
+}
+
+// One compact, clickable header line per replay — deliberately NOT a full
+// card grid rendered for every row at once (that was the old design, and
+// the likely main contributor to the memory-pressure crashes reported
+// against it). Clicking a row expands it into the real per-match detail
+// (see _scraperRenderMatchDetail below) — only ONE row at a time, per
+// explicit instruction ("only one at a time can be open"), so at most one
+// rich card grid exists in the DOM at any moment no matter how many
+// replays have been scraped this session.
 function _scraperFeedRowHtml(r) {
   if (r.timedOut) {
     return '<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--card);display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
@@ -3683,12 +3715,118 @@ function _scraperFeedRowHtml(r) {
   const scoreTxt = mine ? ((mine.result==='w'?'W':mine.result==='l'?'L':'T') + ' ' + (mine.score||'')) : '—';
   const scoreColor = mine ? (mine.result==='w'?'var(--green)':mine.result==='l'?'var(--red)':'var(--muted)') : 'var(--muted)';
   const deckCount = (mine && mine.allMine) ? mine.allMine.length : 0;
-  return '<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--card);display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
-    '<a href="' + replayUrl(r.replayId) + '" target="_blank" style="font-family:monospace;font-size:12px;color:var(--amber);text-decoration:none">🔗 ' + r.replayId + '</a>' +
+  const expanded = _scraperExpandedId === r.replayId;
+  const detailId = _scraperDetailContainerId(r.replayId);
+  return '<div style="border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:hidden">' +
+    '<div onclick="_scraperToggleExpand(\'' + r.replayId + '\')" style="padding:10px 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;cursor:pointer">' +
+    '<span style="color:var(--muted);font-size:10px;width:10px">' + (expanded?'▾':'▸') + '</span>' +
+    '<a href="' + replayUrl(r.replayId) + '" target="_blank" onclick="event.stopPropagation()" style="font-family:monospace;font-size:12px;color:var(--amber);text-decoration:none">🔗 ' + r.replayId + '</a>' +
     '<span style="font-family:monospace;font-size:12px;color:var(--text)">' + _escapeHtml(r.player1||'?') + ' vs ' + _escapeHtml(r.player2||'?') + '</span>' +
     '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:' + scoreColor + '">' + scoreTxt + '</span>' +
     (deckCount ? '<span style="font-family:monospace;font-size:11px;color:var(--muted)">' + deckCount + ' unique card' + (deckCount===1?'':'s') + ' seen</span>' : '') +
+    '</div>' +
+    (expanded ? '<div id="' + detailId + '" style="padding:4px 14px 16px;border-top:1px solid var(--border)"><div style="color:var(--muted);font-size:11px;padding:10px">Loading…</div></div>' : '') +
     '</div>';
+}
+
+// The expanded detail for ONE replay — reuses the exact same building
+// blocks the real Deck Viewer's match detail uses (buildGrid, the G1/G2/G3
+// cardGameSeenLabel tagging, classifyFromCards for the deck-type badge),
+// rather than a separate rendering approach, so this looks and behaves
+// like "the deck viewer already does" as asked. The consistent player is
+// always the LEFT column regardless of which side of this particular
+// replay they happened to be recorded on; the right column is whoever
+// they played against in just this one match.
+async function _scraperRenderMatchDetail(container, r) {
+  const player = _scraperDetectPlayer();
+  const pLow = (player||'').toLowerCase();
+  const isP2 = !!pLow && (r.player2||'').toLowerCase() === pLow;
+  const rec = isP2 ? r.parsedP2 : r.parsed;
+  if (!rec || !rec.games || !rec.games.length) {
+    container.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:10px">No deck data for this replay (names didn\'t resolve to ' + _escapeHtml(player||'the tracked player') + ', or it had 0 plays).</div>';
+    return;
+  }
+  const idsToResolve = [...rec.allMine, ...rec.allOpp, ...rec.games.flatMap(g => [...(g.mine||[]), ...(g.opp||[])])].map(c=>c.id).filter(Boolean);
+  if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
+
+  async function buildCol(side) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'flex:1;min-width:240px';
+    const showCards = side === 'mine' ? rec.allMine : rec.allOpp;
+    const label = side === 'mine' ? (player||'Player') : (r.oppName || rec.oppName || r.player2 || 'Opponent');
+    const deckClass = classifyFromCards(showCards);
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px';
+    hdr.innerHTML = '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:var(--text)">' + _escapeHtml(label) + '</span>' +
+      (deckClass ? '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 7px">' + _escapeHtml(deckClass.dc) + '</span>' : '');
+    wrap.appendChild(hdr);
+    const entTitle = document.createElement('div');
+    entTitle.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.08em;margin:6px 0 4px';
+    entTitle.textContent = 'ENTIRE MATCH';
+    wrap.appendChild(entTitle);
+    const entGrid = document.createElement('div');
+    wrap.appendChild(entGrid);
+    await buildGrid(entGrid, showCards, 'S', side==='opp', c => cardGameSeenLabel(c.name, rec.games, side==='opp'));
+    for (const g of rec.games) {
+      const gCards = side === 'mine' ? g.mine : g.opp;
+      if (!gCards || !gCards.length) continue;
+      const gTitle = document.createElement('div');
+      gTitle.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.08em;margin:10px 0 4px';
+      gTitle.textContent = 'GAME ' + g.gameNum + (g.winner ? ' — Winner: ' + g.winner : '');
+      wrap.appendChild(gTitle);
+      const gGrid = document.createElement('div');
+      wrap.appendChild(gGrid);
+      await buildGrid(gGrid, gCards, 'S', side==='opp', null);
+    }
+    return wrap;
+  }
+
+  container.innerHTML = '';
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:22px;flex-wrap:wrap';
+  row.appendChild(await buildCol('mine'));
+  row.appendChild(await buildCol('opp'));
+  container.appendChild(row);
+}
+
+// Auto-combined decklist across EVERY scraped replay this consistent
+// player appears in — "combine replays to make 1 decklist", done
+// automatically rather than requiring the user to hand-pick which ones to
+// merge. Same max-copies-seen convention parseMatch's own combineAcrossGames
+// uses for combining across a single match's games, just applied one level
+// up, across separate matches.
+async function _scraperRenderMergedDecklist(container) {
+  const player = _scraperDetectPlayer();
+  if (!player) { container.innerHTML = ''; return; }
+  const pLow = player.toLowerCase();
+  const combined = {};
+  (_scraperBatch.replays||[]).forEach(r => {
+    const isP1 = (r.player1||'').toLowerCase() === pLow;
+    const isP2 = (r.player2||'').toLowerCase() === pLow;
+    if (!isP1 && !isP2) return;
+    const rec = isP2 ? r.parsedP2 : r.parsed;
+    if (!rec || !rec.allMine) return;
+    rec.allMine.forEach(c => {
+      if (!combined[c.name] || c.raw > combined[c.name].raw) combined[c.name] = { ...c };
+    });
+  });
+  let cards = Object.values(combined);
+  if (!cards.length) { container.innerHTML = ''; return; }
+  const idsToResolve = cards.map(c=>c.id).filter(Boolean);
+  if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
+  cards = sortCardsByTypeThenName(cards, c => (c.id && window._cardDataCache[c.id]) ? window._cardDataCache[c.id].card_type : '');
+  const deckClass = classifyFromCards(cards);
+
+  container.innerHTML = '';
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap';
+  hdr.innerHTML = '<span style="font-family:monospace;font-size:13px;font-weight:bold;color:var(--text);letter-spacing:.06em">MERGED DECKLIST — ' + _escapeHtml(player) + '</span>' +
+    (deckClass ? '<span style="font-size:11px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 8px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
+    '<span style="font-size:10px;color:var(--muted);margin-left:auto">Auto-combined from every replay scraped this session — max copies seen of each card</span>';
+  container.appendChild(hdr);
+  const grid = document.createElement('div');
+  container.appendChild(grid);
+  await buildGrid(grid, cards, 'S', false, null);
 }
 
 function scraperRender() {
@@ -3699,9 +3837,30 @@ function scraperRender() {
     container.innerHTML = '<div style="font-family:monospace;font-size:13px;color:var(--muted);text-align:center;padding:30px 0">Paste replay links above and hit Scrape Replays.</div>';
     return;
   }
-  let html = _scraperRpsOutlineHtml();
-  html += '<div style="display:flex;flex-direction:column;gap:6px">' + replays.slice().reverse().map(_scraperFeedRowHtml).join('') + '</div>';
-  container.innerHTML = html;
+  container.innerHTML = '';
+
+  // 1) The auto-combined decklist — the main point of this tab, so it goes
+  // first (not the RPS strip — see that function's own comment).
+  const mergedWrap = document.createElement('div');
+  container.appendChild(mergedWrap);
+  _scraperRenderMergedDecklist(mergedWrap);
+
+  // 2) Every scraped replay, newest first, collapsed to one line each.
+  const listWrap = document.createElement('div');
+  listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:10px';
+  listWrap.innerHTML = replays.slice().reverse().map(_scraperFeedRowHtml).join('');
+  container.appendChild(listWrap);
+  if (_scraperExpandedId) {
+    const expandedReplay = replays.find(r => r.replayId === _scraperExpandedId);
+    const detailEl = document.getElementById(_scraperDetailContainerId(_scraperExpandedId));
+    if (expandedReplay && detailEl) _scraperRenderMatchDetail(detailEl, expandedReplay);
+  }
+
+  // 3) The compact RPS strip, last.
+  const outlineWrap = document.createElement('div');
+  outlineWrap.style.cssText = 'margin-top:10px';
+  outlineWrap.innerHTML = _scraperRpsOutlineHtml();
+  container.appendChild(outlineWrap);
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
@@ -12469,7 +12628,7 @@ function renderRPS() {
     // → Profile button
     if (_activeBatch && !_activeBatch.isTemp && _activeBatch.player) {
       const profBtn = document.createElement('button');
-      profBtn.textContent = '\u2192 Profile';
+      profBtn.textContent = '\u2190 Back to Profile';
       profBtn.style.cssText = 'margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:4px 12px;border-radius:6px;cursor:pointer';
       profBtn.onclick = () => gotoActiveProfile();
       filterRow.appendChild(profBtn);
@@ -27635,6 +27794,15 @@ async function openProfile(player, batches, records) {
     const addBtn = document.getElementById('add-to-batch-btn');
     if (addBtn) addBtn.style.display = 'block';
     const _cb = document.getElementById('clean-batch-btn'); if (_cb) _cb.style.display = 'block';
+    // Show the "← Back to Profile" link in Deck Viewer's own sidebar — this
+    // is a static display:none/inline-block toggle (unlike RPS Analysis's
+    // own back button, which is rebuilt fresh on every renderRPS() call off
+    // of _activeBatch directly), and selectPlayerBatches() was previously
+    // the only place that ever flipped it on, so reaching Deck Viewer via a
+    // Profile page's own "📼 Deck Viewer" quick-nav button left it stuck
+    // hidden even though _activeBatch.player was already correctly set.
+    const profileBtn = document.getElementById('deck-goto-profile-btn');
+    if (profileBtn) profileBtn.style.display = profileBatch.isTemp ? 'none' : 'inline-block';
     if (isMinerRole(_userRole)) {
       const _ied = document.getElementById('import-event-data-btn'); if (_ied) _ied.style.display = 'block';
       const _idk = document.getElementById('import-event-decks-btn'); if (_idk) _idk.style.display = 'block';
