@@ -223,6 +223,21 @@ select{cursor:pointer}
 .card-grid.sm .cth{max-width:60px;margin:0 auto}
 .card-grid.lg .cth{max-width:130px;margin:0 auto}
 
+/* Study page tile grids — scoped override, doesn't touch the shared rule
+   above. The Study page's own container has no sidebar/max-width (it needs
+   the full window width for the layout around it), which made the stock
+   10-equal-column .card-grid spread tiles much further apart than they
+   appear on Deck Viewer/Replay Scraper (those pages sit beside the app's
+   persistent sidebar, so their columns are naturally narrower and closer
+   to the 60px-capped tile size already). Per explicit feedback that Study's
+   tiles should touch/be tight: columns are sized to the actual tile width
+   (auto-fill 60px) instead of forced-even 10ths, and the per-tile centering
+   margin from .sm is cancelled out — so tiles sit flush with only a minimal
+   gap, and MORE of them fit per row on a wide screen instead of 10 stretched
+   ones. */
+#study-page-output .card-grid{grid-template-columns:repeat(auto-fill,60px);gap:3px}
+#study-page-output .card-grid.sm .cth{max-width:none;margin:0}
+
 /* ── Format Data tab ── */
 #pg-formatdata,#pg-topcards,#pg-leaderboard,#pg-powerrankings{flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:18px 20px;scrollbar-width:thin;scrollbar-color:var(--border) var(--bg)}
 #pg-profiles{flex-direction:column;overflow:hidden}
@@ -282,6 +297,7 @@ select{cursor:pointer}
   /* ── Global touch / font ─────────────────────────────────────── */
   input, select, textarea { font-size: 16px !important; } /* prevent iOS auto-zoom */
   button { -webkit-tap-highlight-color: transparent; }
+  .study-top-grid { grid-template-columns: 1fr !important; }
 
   /* ── App shell ───────────────────────────────────────────────── */
   .sidebar { display: none !important; }
@@ -1291,18 +1307,24 @@ select{cursor:pointer}
                  on its own (GFWL-season filter changes, etc.) — putting the
                  buttons there too would make them vanish on the next filter
                  change. -->
-            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:stretch">
+            <div style="display:flex;flex-direction:column;gap:10px">
               <div id="profile-stat-chips" style="display:flex;gap:10px;flex-wrap:wrap"></div>
-              <div id="profile-quick-nav" style="display:flex;gap:10px;margin-left:auto;flex-wrap:wrap">
-                <button onclick="profileGotoDeckViewer()" style="background:var(--card);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
+              <!-- Buttons now grow (flex:1 1 140px) to fill whatever row
+                   width is available instead of hugging the right edge at a
+                   fixed min-width and leaving a dead strip of empty space
+                   after the last button — per explicit user feedback on a
+                   screenshot circling that empty space. Still wraps onto
+                   its own line(s) on narrow viewports via flex-wrap. -->
+              <div id="profile-quick-nav" style="display:flex;gap:10px;flex-wrap:wrap">
+                <button onclick="profileGotoDeckViewer()" style="flex:1 1 140px;background:var(--card);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px">
                   <span>📼 Deck Viewer</span>
                   <span style="font-size:10px;font-weight:normal;color:var(--muted)">Deck Replay Scrapes for this player</span>
                 </button>
-                <button onclick="profileGotoRPS()" style="background:var(--card);border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
+                <button onclick="profileGotoRPS()" style="flex:1 1 140px;background:var(--card);border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px">
                   <span>✊ RPS Analysis</span>
                   <span style="font-size:10px;font-weight:normal;color:var(--muted)">RPS Data for this player</span>
                 </button>
-                <button id="profile-study-btn" onclick="profileGotoStudy()" style="background:var(--card);border:1px solid var(--green);color:var(--green);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:140px">
+                <button id="profile-study-btn" onclick="profileGotoStudy()" style="flex:1 1 140px;background:var(--card);border:1px solid var(--green);color:var(--green);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px">
                   <span>📖 Study</span>
                   <span style="font-size:10px;font-weight:normal;color:var(--muted)">Scouting Report for this player</span>
                 </button>
@@ -23236,6 +23258,90 @@ async function studyComputeTechCards(deckType, matches) {
   return { flagged, recentTotal: recent.length, formatTotal: fmt.total };
 }
 
+// ── RPS summary for the Study page ──────────────────────────────────────
+// Reuses the exact same per-replay RPS-tally algorithm RPS Analysis's own
+// renderRPS() uses (same z3()/calcOc()/rpsLbl() primitives, same "first
+// throw of the game" vs "every throw" distinction) — just generalized to
+// walk ALL of this player's batches (renderRPS only ever looks at one
+// _activeBatch at a time) and scoped by the Study page's own filterKeys, so
+// this always reflects the same checked seasons/years as everything else on
+// the page. `windowCount` caps the result to the same N used by the Deck
+// Usage window above, for one consistent "last N" across the whole page.
+// A record only has `rpsResult` (win/loss/tie of the already-resolved
+// sequence) — not the actual Rock/Paper/Scissors thrown — so this reads
+// each batch's raw `replays[].plays` directly (same raw source renderRPS
+// reads), not `_activeProfile.records`.
+function studyComputeRpsData(playerName, batches, filterKeys, windowCount) {
+  const pl = (playerName||'').toLowerCase().trim();
+  const regEntry = window._playerRegistry && window._playerRegistry[pl];
+  const regAliases = regEntry ? (regEntry.aliases||[]).map(a=>a.toLowerCase()) : [];
+  const picks = z3(), fp = z3();
+  const log = [];
+  (batches||[]).forEach(b => {
+    const batchAliases = (b.aliases||[]).map(a=>a.toLowerCase());
+    const names = new Set([pl, ...batchAliases, ...regAliases].filter(Boolean));
+    const isPlayer = u => {
+      if (!u || typeof u !== 'string') return false;
+      const ul = u.toLowerCase().trim();
+      if (names.has(ul)) return true;
+      for (const n of names) {
+        if (n.length >= 4 && ul.length >= 4) {
+          if (ul.startsWith(n+' ') || ul.startsWith(n+'_') || n.startsWith(ul+' ') || n.startsWith(ul+'_')) return true;
+        }
+      }
+      return false;
+    };
+    (b.replays||[]).forEach(r => {
+      if (filterKeys && filterKeys.size) {
+        const k = studyRecordFilterKey({ eventLabel: r.eventLabel });
+        if (!k || !filterKeys.has(k)) return;
+      }
+      const rps = (r.plays && r.plays.length) ? r.plays :
+        (r.allPlays||[]).filter(p => p.play === 'RPS').map(p => ({
+          player1: p.player1||null, player2: p.player2||null,
+          player1_choice: p.player1_choice||p.p1pick||null,
+          player2_choice: p.player2_choice||p.p2pick||null,
+        }));
+      if (!rps.length) return;
+      let fd = false;
+      for (const p of rps) {
+        const is1 = isPlayer(p.player1), is2 = isPlayer(p.player2);
+        if (!is1 && !is2) continue;
+        const my = rpsLbl(is1 ? p.player1_choice : p.player2_choice);
+        const their = rpsLbl(is1 ? p.player2_choice : p.player1_choice);
+        if (!my || !their) continue;
+        picks[my]++;
+        const oc = calcOc(my, their); // 'Win' | 'Lose' | 'Tie' — outcome of THIS throw
+        if (!fd) { fd = true; fp[my]++; log.push({ replayId:r.replayId, my, their, oc, eventLabel:r.eventLabel||'' }); }
+      }
+    });
+  });
+  log.sort(compareRecordsRecentFirst);
+  const n = Math.max(1, parseInt(windowCount,10) || STUDY_DEFAULT_WINDOW);
+  const last = log.slice(0, n);
+  const outcomes = { Win:0, Lose:0, Tie:0 };
+  const fpWindow = z3();
+  last.forEach(e => { outcomes[e.oc] = (outcomes[e.oc]||0) + 1; fpWindow[e.my] = (fpWindow[e.my]||0) + 1; });
+  return { last, outcomes, firstPicks: fpWindow, total: last.length };
+}
+
+// Compact, correctly-colored "last N games" dot strip for the Study page's
+// RPS panel — deliberately NOT a reuse of RPS Analysis's own
+// _rpsLast30Html(): that helper's color map checks for the string 'Loss'
+// but calcOc() actually returns 'Lose', so every real loss silently renders
+// in the same dim gray as a tie there. Not touching that pre-existing page
+// as part of this round — this is a small enough renderer to just get right
+// here, matching the Win=green/Lose=red/Tie=dim scheme used everywhere else
+// on this page.
+function studyRpsDotsHtml(entries) {
+  if (!entries.length) return '';
+  const dots = entries.map(e => {
+    const color = e.oc === 'Win' ? 'var(--green)' : e.oc === 'Lose' ? 'var(--red)' : 'var(--dim)';
+    return '<span title="'+_escapeHtml(e.my)+' vs '+_escapeHtml(e.their)+' — '+_escapeHtml(e.oc)+'" style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;background:'+color+'22;border:1px solid '+color+';font-size:13px">'+(IC[e.my]||'?')+'</span>';
+  }).join('');
+  return '<div style="display:flex;flex-wrap:wrap;gap:4px">'+dots+'</div>';
+}
+
 // ── Main render ──────────────────────────────────────────────────────────
 async function renderStudyPage() {
   const out = document.getElementById('study-page-output');
@@ -23283,7 +23389,6 @@ async function renderStudyPage() {
   // anywhere near the full row width; recent-decklist pills now fill that
   // same space instead of getting their own card below).
   const filterSec = gfwlMakeSection('DATA FILTER');
-  out.appendChild(filterSec);
   const filterRow = document.createElement('div');
   filterRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
   STUDY_FILTER_KEYS.forEach(key => {
@@ -23321,6 +23426,53 @@ async function renderStudyPage() {
     filterSec.appendChild(pillWrap);
   }
 
+  // ── RPS summary — fills what used to be a dead-space strip to the right
+  // of the filter card (per explicit feedback circling that empty space).
+  // Scoped by the same filterKeys and capped to the same windowCount as the
+  // Deck Usage section below, so "last N" means one consistent thing across
+  // the whole page.
+  const rpsSec = gfwlMakeSection('RPS SUMMARY — LAST '+_studyState.windowCount+' GAMES');
+  const rpsData = studyComputeRpsData(player, _activeProfile.batches||[], _studyState.filterKeys, _studyState.windowCount);
+  if (!rpsData.total) {
+    rpsSec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:12px', textContent:'No RPS play data on record for the checked seasons/years.' }));
+  } else {
+    const outcomeRow = document.createElement('div');
+    outcomeRow.style.cssText = 'display:flex;gap:18px;margin-bottom:12px';
+    outcomeRow.innerHTML = [['Win','var(--green)'],['Lose','var(--red)'],['Tie','var(--dim)']].map(([k,color]) => {
+      const v = rpsData.outcomes[k]||0;
+      const p = rpsData.total ? Math.round(v/rpsData.total*100) : 0;
+      return '<div><div style="font-size:20px;font-weight:bold;color:'+color+'">'+v+'</div>'+
+        '<div style="font-size:11px;color:var(--muted);letter-spacing:.06em">'+k.toUpperCase()+' ('+p+'%)</div></div>';
+    }).join('');
+    rpsSec.appendChild(outcomeRow);
+
+    const pickLbl = document.createElement('div');
+    pickLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.1em;margin-bottom:6px';
+    pickLbl.textContent = '1ST PICKS';
+    rpsSec.appendChild(pickLbl);
+    const pickRow = document.createElement('div');
+    pickRow.style.cssText = 'display:flex;gap:16px;margin-bottom:12px';
+    pickRow.innerHTML = ['Rock','Paper','Scissors'].map(k =>
+      '<div style="display:flex;align-items:center;gap:5px;font-size:14px;color:var(--text);font-weight:bold">'+IC[k]+' '+(rpsData.firstPicks[k]||0)+'</div>'
+    ).join('');
+    rpsSec.appendChild(pickRow);
+
+    const dotsLbl = document.createElement('div');
+    dotsLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.1em;margin-bottom:6px';
+    dotsLbl.textContent = 'LAST '+rpsData.total+' GAMES — MOST RECENT FIRST';
+    rpsSec.appendChild(dotsLbl);
+    const dotsWrap = document.createElement('div');
+    dotsWrap.innerHTML = studyRpsDotsHtml(rpsData.last);
+    rpsSec.appendChild(dotsWrap);
+  }
+
+  const topGrid = document.createElement('div');
+  topGrid.className = 'study-top-grid';
+  topGrid.style.cssText = 'display:grid;grid-template-columns:1.3fr 1fr;gap:16px;align-items:start;margin-bottom:18px';
+  topGrid.appendChild(filterSec);
+  topGrid.appendChild(rpsSec);
+  out.appendChild(topGrid);
+
   // ── Deck usage window controls + pie + compact recent-matches list ──
   const sec1 = gfwlMakeSection('DECK USAGE — RECENT WINDOW');
   out.appendChild(sec1);
@@ -23350,15 +23502,15 @@ async function renderStudyPage() {
     // window the pie/legend summarize — a quick-scan companion to the
     // aggregated chart, not a replacement for it.
     const matchListWrap = document.createElement('div');
-    matchListWrap.innerHTML = '<div style="font-size:10px;color:var(--muted);margin-bottom:4px">LAST '+windowed.length+' MATCHES</div>';
+    matchListWrap.innerHTML = '<div style="font-size:11px;color:var(--muted);letter-spacing:.08em;margin-bottom:5px;font-weight:bold">LAST '+windowed.length+' MATCHES</div>';
     const matchList = document.createElement('div');
-    matchList.style.cssText = 'max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:3px';
+    matchList.style.cssText = 'max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:4px';
     windowed.forEach(r => {
       const won = !!r.matchWon;
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:10px;font-family:monospace;padding:3px 6px;background:var(--card2);border-radius:4px;white-space:nowrap;overflow:hidden';
+      row.style.cssText = 'display:flex;align-items:center;gap:7px;font-size:12px;font-family:monospace;padding:4px 7px;background:var(--card2);border-radius:4px;white-space:nowrap;overflow:hidden';
       row.innerHTML = '<span style="color:'+(won?'var(--green)':'var(--red)')+';font-weight:bold">'+(won?'W':'L')+'</span>'+
-        '<span style="color:var(--dim)">'+(r.score?_escapeHtml(r.score):'')+'</span>'+
+        '<span style="color:var(--text)">'+(r.score?_escapeHtml(r.score):'')+'</span>'+
         '<span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis">vs '+_escapeHtml(r.oppName||'?')+' ('+_escapeHtml(r.oppDeck||'Unknown')+')</span>';
       matchList.appendChild(row);
     });
@@ -23451,7 +23603,7 @@ async function renderStudyPage() {
   studyBuildExpectedDecklist(player, selectedDeck, filteredRecords, _studyState.oppDeckFilter, _studyState.filterKeys).then(built => {
     builderOut.innerHTML = '';
     const summary = document.createElement('div');
-    summary.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:8px';
+    summary.style.cssText = 'font-size:13px;color:var(--text);line-height:1.6;margin-bottom:10px';
     const gfwlOnlySelected = [..._studyState.filterKeys].every(k => isGFWLSeason(k));
     summary.innerHTML = 'Main: <span style="color:'+(built.mainTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.mainTotal+' / '+STUDY_MAIN_TARGET+'</span> &nbsp; Side: <span style="color:'+(built.sideTotal>=STUDY_SIDE_TARGET?'var(--green)':'var(--amber)')+'">'+built.sideTotal+' / '+STUDY_SIDE_TARGET+'</span> — reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) for '+_escapeHtml(selectedDeck)+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+'.' +
       (built.sourceDecklistCount===0 && gfwlOnlySelected ? '<br><span style="color:var(--dim)">ℹ Only GFWL season(s) are checked above — GFWL seasons have no saved decklists on file, only parsed replay data, so this is built from replays alone.</span>' : '') +
@@ -23488,7 +23640,7 @@ async function renderStudyPage() {
       return;
     }
     const note = document.createElement('div');
-    note.style.cssText = 'font-size:10px;color:var(--dim);margin-bottom:6px';
+    note.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:8px';
     note.textContent = 'Cards below run in under '+Math.round(STUDY_TECH_THRESHOLD*100)+'% of '+selectedDeck+' matches format-wide ('+result.formatTotal+' tracked), but appear in this player\'s last '+result.recentTotal+' match(es) of that deck. Badge = format play rate.';
     techOut.appendChild(note);
     const tileCards = result.flagged.map(c => ({ id: c.id, name: c.name, displayCount: 1, _rate: c.formatRate }));
@@ -23496,7 +23648,7 @@ async function renderStudyPage() {
     techOut.appendChild(grid);
     buildGrid(grid, tileCards, 'S', false, c => Math.round(c._rate*100)+'%');
     const detail = document.createElement('div');
-    detail.style.cssText = 'margin-top:8px;font-size:10px;color:var(--dim);display:flex;flex-direction:column;gap:2px';
+    detail.style.cssText = 'margin-top:10px;font-size:12px;color:var(--text);display:flex;flex-direction:column;gap:4px';
     result.flagged.forEach(c => {
       detail.appendChild(Object.assign(document.createElement('div'), { textContent: c.name+' — seen in '+c.count+'/'+result.recentTotal+' recent match(es)' }));
     });
