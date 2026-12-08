@@ -622,6 +622,7 @@ select{cursor:pointer}
   <header class="topbar">
     <div class="logo"><img class="logo-img" src="/logo.gif" alt="Kerem's Duel Tools"/>KEREM'S DUEL TOOLS</div>
     <div class="nav-tabs" id="nav-tabs-desktop">
+      <button class="ntab" id="ntab-scraper" onclick="switchTab('scraper',this)">🔍 Replay Scraper</button>
       <button class="ntab on" id="ntab-profiles" onclick="switchTab('profiles',this)">Profiles</button>
       <button class="ntab" id="ntab-deck" onclick="switchTab('deck',this)">Deck Viewer</button>
       <button class="ntab" id="ntab-rps" onclick="switchTab('rps',this)">RPS Analysis</button>
@@ -645,6 +646,7 @@ select{cursor:pointer}
     <div id="nav-mobile-wrap" style="display:none;padding:0 10px;flex-shrink:0;align-items:center;border-bottom:1px solid var(--border);background:var(--panel)">
       <select id="nav-mobile-sel" onchange="switchTabMobile(this.value)"
         style="width:100%;background:var(--card);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:13px;padding:8px 10px;border-radius:6px;outline:none;height:40px">
+        <option value="scraper">🔍 Replay Scraper</option>
         <option value="profiles">Profiles</option>
         <option value="deck">Deck Viewer</option>
         <option value="rps">RPS Analysis</option>
@@ -1082,6 +1084,22 @@ select{cursor:pointer}
     </div>
 
     <!-- Profiles page -->
+    <div class="page" id="pg-scraper" style="flex-direction:column;overflow:hidden">
+      <div style="padding:12px 20px;border-bottom:1px solid var(--border);background:var(--panel);flex-shrink:0">
+        <div style="font-size:15px;font-weight:bold;color:var(--text);letter-spacing:.08em">🔍 REPLAY SCRAPER</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px">Paste DuelingBook replay links to see decks and RPS picks for both players, as fast as possible. Nothing here is saved.</div>
+      </div>
+      <div style="padding:14px 20px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:8px">
+        <textarea id="scraper-urls-inp" placeholder="Paste one or more DuelingBook replay links or IDs…"
+          style="width:100%;box-sizing:border-box;min-height:70px;background:var(--card);border:1px solid var(--border);border-radius:6px;color:var(--text);font-family:monospace;font-size:12px;padding:8px 10px;outline:none;resize:vertical"></textarea>
+        <div style="display:flex;align-items:center;gap:10px">
+          <button onclick="scraperParse()" style="background:var(--amber);color:#000;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px 16px;cursor:pointer">⚡ Scrape Replays</button>
+          <button onclick="scraperClear()" style="background:none;border:1px solid var(--border);color:var(--muted);border-radius:6px;font-family:monospace;font-size:12px;padding:8px 14px;cursor:pointer">Clear</button>
+          <span id="scraper-status" style="font-family:monospace;font-size:12px;color:var(--muted)"></span>
+        </div>
+      </div>
+      <div id="scraper-results" style="flex:1;overflow-y:auto;padding:14px 20px;display:flex;flex-direction:column;gap:14px"></div>
+    </div>
     <div class="page" id="pg-profiles">
       <!-- Profile browser — shown when no profile selected -->
       <div id="profile-browser" style="flex:1;display:flex;flex-direction:column;overflow:hidden">
@@ -1392,6 +1410,9 @@ select{cursor:pointer}
             <option value="25">25 Events / Page</option>
             <option value="50">50 Events / Page</option>
           </select>
+          <label title="An event only ever shows up here because SOME tracked player's decklist or replay named it — but a stray/garbled value in an imported file's Event ID column registers just as easily as a real tournament code, with nothing real behind it (no decklist bracket from Format Library, no replay anywhere tagged with that code). Those are hidden by default; check this to see them anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
+            <input id="events-show-empty" type="checkbox" onchange="_eventsState.showEmpty = this.checked; eventsRenderList();" style="cursor:pointer"/> Show empty entries
+          </label>
           <button onclick="loadEventsTab(true)" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:5px;cursor:pointer">↺ Refresh</button>
           <button id="events-backfill-btn" onclick="eventsRunBackfill()" style="display:none;background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:5px;cursor:pointer" title="Admin: re-fetch placement/builder from Format Library for events imported before this feature existed">⚙ Backfill Placements</button>
           <!-- Event-ID-driven bracket import: downloads every bracket player's
@@ -3162,6 +3183,7 @@ function switchTabMobile(name) {
 // file in public/ (checked directly — see its try/catch around
 // fs.readFileSync), which is exactly what a client-side-routed page needs.
 const URL_ROUTE_TAB_BTN_IDS = {
+  scraper: 'ntab-scraper',
   profiles: 'ntab-profiles', deck: 'ntab-deck', rps: 'ntab-rps',
   formatdata: 'ntab-formatdata', topcards: 'ntab-topcards',
   leaderboard: 'ntab-leaderboard', powerrankings: 'ntab-powerrankings',
@@ -3239,6 +3261,7 @@ function switchTab(name, btn, skipPushState) {
   if (name === 'leaderboard') loadLeaderboard();
   if (name === 'powerrankings') loadPowerRankings();
   if (name === 'events') eventsShowList();
+  if (name === 'scraper') scraperRender();
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -3412,6 +3435,153 @@ async function loadReplay(id) {
     console.warn('loadReplay failed for', id, e.message);
     return { id, plays: [], allPlays: [], timedOut: true, player1: null, player2: null, _error: e.message };
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// REPLAY SCRAPER — a dedicated, fully self-contained scratch tab for
+// parsing a handful of replay links as fast as possible: both players'
+// decks and RPS picks, shown automatically, nothing saved anywhere.
+//
+// Deliberately NOT built on top of _activeBatch/_tempBatches (the
+// Temporary Batch machinery the sidebar "⚡ Temporary Batch" button still
+// uses — that stays exactly as-is, this is additive). Reusing that shared
+// state here would mean this tab's scratch work could collide with
+// whatever the user has open in Profiles/Deck Viewer/RPS Analysis at the
+// same time, and buildDeck()/renderRPS() render into THOSE pages' own
+// fixed container ids, not this one. Instead this calls the same proven,
+// state-free building blocks everything else in this file already uses —
+// extractIds(), loadReplay(), parseMatch(), and the plain RPS helpers
+// (rpsLbl/calcOc) — and keeps its own tiny bit of state, held only in
+// memory for this tab, gone on refresh. No server write of any kind.
+let _scraperReplays = []; // newest first — {id, player1, player2, timedOut, error, plays, parsed1, parsed2}
+
+function scraperClear() {
+  _scraperReplays = [];
+  const inp = document.getElementById('scraper-urls-inp');
+  if (inp) inp.value = '';
+  const st = document.getElementById('scraper-status');
+  if (st) st.textContent = '';
+  scraperRender();
+}
+
+async function scraperParse() {
+  const inp = document.getElementById('scraper-urls-inp');
+  const statusEl = document.getElementById('scraper-status');
+  const text = (inp && inp.value || '').trim();
+  if (!text) return;
+  const ids = extractIds(text);
+  if (!ids.length) {
+    if (statusEl) statusEl.textContent = 'No replay links/IDs found in that text.';
+    return;
+  }
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (statusEl) statusEl.textContent = 'Loading ' + (i+1) + '/' + ids.length + ' — ' + id;
+    const result = await loadReplay(id);
+    const p1 = result.player1 || '';
+    const p2 = result.player2 || '';
+    // parseMatch is a pure function of (plays, name) — calling it once per
+    // side, naming each real DuelingBook username as "mine" in turn, gets
+    // both players' full deck lists independently with zero batch/alias
+    // setup. Same function the real batch-add flows use for this exact
+    // purpose (see addToBatch()/go()'s own per-replay parseMatch calls).
+    const parsed1 = (!result.timedOut && p1 && result.allPlays.length) ? parseMatch(id, result.allPlays, p1, [], p1, p2) : null;
+    const parsed2 = (!result.timedOut && p2 && result.allPlays.length) ? parseMatch(id, result.allPlays, p2, [], p1, p2) : null;
+    const entry = {
+      id, player1: p1, player2: p2, timedOut: result.timedOut, error: result._error || null,
+      plays: result.plays || [], parsed1, parsed2,
+    };
+    _scraperReplays = _scraperReplays.filter(e => e.id !== id); // re-pasting the same id refreshes it instead of duplicating
+    _scraperReplays.unshift(entry);
+    scraperRender(); // progressive — each replay appears as soon as it's parsed, not after the whole paste finishes
+  }
+  if (statusEl) statusEl.textContent = 'Done — ' + ids.length + ' replay(s) parsed.';
+  if (inp) inp.value = '';
+}
+
+// Every RPS pick by every player seen anywhere in this tab's session so
+// far — "all RPS for all players shown", recomputed fresh on every render
+// rather than maintained incrementally, since this is always a small,
+// ad-hoc set of replays by design.
+function scraperComputeRpsAggregate() {
+  const agg = {}; // lowercase name -> {name, picks:{Rock,Paper,Scissors}, w,l,t}
+  function addPick(name, pick, outcome) {
+    if (!name || !pick) return;
+    const key = name.toLowerCase();
+    if (!agg[key]) agg[key] = { name, picks: {Rock:0,Paper:0,Scissors:0}, w:0, l:0, t:0 };
+    agg[key].picks[pick] = (agg[key].picks[pick] || 0) + 1;
+    if (outcome === 'Win') agg[key].w++;
+    else if (outcome === 'Lose') agg[key].l++;
+    else agg[key].t++;
+  }
+  _scraperReplays.forEach(e => {
+    (e.plays || []).forEach(rps => {
+      const p1pick = rpsLbl(rps.player1_choice);
+      const p2pick = rpsLbl(rps.player2_choice);
+      if (!p1pick || !p2pick) return;
+      addPick(e.player1, p1pick, calcOc(p1pick, p2pick));
+      addPick(e.player2, p2pick, calcOc(p2pick, p1pick));
+    });
+  });
+  return Object.values(agg).sort((a,b) => (b.w+b.l+b.t) - (a.w+a.l+a.t));
+}
+
+function _scraperDeckListHtml(cards, label) {
+  if (!cards || !cards.length) {
+    return '<div style="font-size:11px"><div style="color:var(--muted);font-weight:bold;margin-bottom:3px">' + _escapeHtml(label) + '</div><div style="color:var(--muted)">No deck data (player didn\'t post/reveal cards, or wasn\'t matched)</div></div>';
+  }
+  return '<div style="font-size:11px"><div style="color:var(--muted);font-weight:bold;margin-bottom:3px">' + _escapeHtml(label) + ' (' + cards.length + ')</div>' +
+    cards.map(c => '<div style="padding:1px 0;color:var(--text)">' + _escapeHtml(c.name) + '</div>').join('') + '</div>';
+}
+
+function _scraperCardHtml(e) {
+  if (e.timedOut) {
+    return '<div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--card)">' +
+      '<a href="' + replayUrl(e.id) + '" target="_blank" style="font-family:monospace;font-size:12px;color:var(--amber);text-decoration:none">🔗 ' + e.id + '</a>' +
+      '<div style="font-family:monospace;font-size:12px;color:var(--red);margin-top:4px">⚠ Failed to load' + (e.error ? ': ' + _escapeHtml(e.error) : '') + '</div></div>';
+  }
+  const rpsLine = (e.plays || []).map(rps => {
+    const p1pick = rpsLbl(rps.player1_choice), p2pick = rpsLbl(rps.player2_choice);
+    if (!p1pick || !p2pick) return '';
+    const oc = calcOc(p1pick, p2pick);
+    const winner = oc === 'Win' ? (e.player1||'P1') : oc === 'Lose' ? (e.player2||'P2') : 'Tie';
+    return 'Game ' + (rps.game||'?') + ': ' + _escapeHtml(e.player1||'P1') + ' ' + p1pick + ' vs ' + _escapeHtml(e.player2||'P2') + ' ' + p2pick + ' → ' + _escapeHtml(winner);
+  }).filter(Boolean).join('<br>');
+
+  return '<div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--card);display:flex;flex-direction:column;gap:8px">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">' +
+    '<a href="' + replayUrl(e.id) + '" target="_blank" style="font-family:monospace;font-size:12px;color:var(--amber);text-decoration:none">🔗 ' + e.id + '</a>' +
+    '<span style="font-family:monospace;font-size:11px;color:var(--muted)">' + _escapeHtml(e.player1||'?') + ' vs ' + _escapeHtml(e.player2||'?') + '</span>' +
+    '</div>' +
+    (rpsLine ? '<div style="font-family:monospace;font-size:11px;color:var(--text);background:var(--bg);border-radius:5px;padding:6px 8px">' + rpsLine + '</div>' : '') +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">' +
+    _scraperDeckListHtml(e.parsed1 && e.parsed1.allMine, e.player1 || 'Player 1') +
+    _scraperDeckListHtml(e.parsed2 && e.parsed2.allMine, e.player2 || 'Player 2') +
+    '</div></div>';
+}
+
+function scraperRender() {
+  const container = document.getElementById('scraper-results');
+  if (!container) return;
+  const agg = scraperComputeRpsAggregate();
+  let html = '';
+  if (agg.length) {
+    html += '<div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--panel)">' +
+      '<div style="font-size:12px;font-weight:bold;color:var(--text);letter-spacing:.06em;margin-bottom:8px">RPS — EVERY PLAYER SEEN THIS SESSION</div>' +
+      '<div style="display:flex;flex-direction:column;gap:4px">' +
+      agg.map(a => '<div style="display:flex;gap:14px;font-family:monospace;font-size:12px;align-items:center;flex-wrap:wrap">' +
+        '<span style="min-width:140px;color:var(--text)">' + _escapeHtml(a.name) + '</span>' +
+        '<span style="color:var(--muted)">Rock ' + a.picks.Rock + ' · Paper ' + a.picks.Paper + ' · Scissors ' + a.picks.Scissors + '</span>' +
+        '<span style="color:var(--green)">' + a.w + 'W</span><span style="color:var(--red)">' + a.l + 'L</span><span style="color:var(--muted)">' + a.t + 'T</span>' +
+        '</div>').join('') +
+      '</div></div>';
+  }
+  if (!_scraperReplays.length) {
+    html += '<div style="font-family:monospace;font-size:13px;color:var(--muted);text-align:center;padding:30px 0">Paste replay links above and hit Scrape Replays.</div>';
+  } else {
+    html += _scraperReplays.map(_scraperCardHtml).join('');
+  }
+  container.innerHTML = html;
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
@@ -23399,7 +23569,7 @@ function downloadYDK(deck) {
 // tracked player has a decklist or replay for — not a Format Library
 // mirror. See GET /api/events* on the server.
 // ══════════════════════════════════════════════════════════════════════
-let _eventsState = { list: [], page: 1, pageSize: 10, code: null, detail: null, detailTab: 'players', metagame: null, metagameDeckType: 'All', playerSearch: '' };
+let _eventsState = { list: [], page: 1, pageSize: 10, code: null, detail: null, detailTab: 'players', metagame: null, metagameDeckType: 'All', playerSearch: '', showEmpty: false };
 
 function eventsOrdinal(n) {
   if (n === null || n === undefined || isNaN(n)) return '';
@@ -23882,8 +24052,18 @@ function eventsRenderList() {
   const pageSize = parseInt(document.getElementById('events-pagesize')?.value || '10', 10);
   _eventsState.pageSize = pageSize;
 
+  // Hidden by default: an event with zero decklists AND zero replay
+  // coverage anywhere (ev.hasAnyData === false, computed server-side — see
+  // GET /api/events' own comment) isn't a real tournament "found on Format
+  // Library or imported from a CSV" with any actual content — it's just a
+  // stray event-ID string from an imported file's Event ID column that got
+  // registered as a code (POST /api/events/:code/ensure runs for every
+  // distinct value it sees, real or not) with nothing real ever landing
+  // under it. Hidden, not deleted, so nothing is lost — the "Show empty
+  // entries" checkbox above still surfaces them for cleanup/review.
   let rows = _eventsState.list.filter(ev =>
-    !q || (ev.code||'').toLowerCase().includes(q) || (ev.name||'').toLowerCase().includes(q)
+    (_eventsState.showEmpty || ev.hasAnyData !== false) &&
+    (!q || (ev.code||'').toLowerCase().includes(q) || (ev.name||'').toLowerCase().includes(q))
   );
 
   rows = [...rows].sort((a,b) => {
@@ -24001,23 +24181,36 @@ async function exportEventReplaysXLSX(code) {
     const trackedDecks = decks.filter(d => d.trackedPlayer);
     if (!trackedDecks.length) { st('No tracked players (with Duel Tools profiles) for this event.', 'var(--amber)'); return; }
 
-    // One fetch of every batch (alias data included) — same cached
-    // /batches/all-full path the bulk admin tools already use, instead of
-    // one request per tracked player (a 54-entrant event would otherwise
-    // mean 54 separate fetches just to build this one file).
-    const allFull = await getAllBatchesFull().catch(() => []);
-    // An empty result here almost always means the fetch itself failed
-    // (see getAllBatchesFull's own comment on why a load failure no longer
-    // gets cached as "zero batches") rather than every tracked player in
-    // this event genuinely having no replays on record anywhere — the
-    // Players tab's own ✓/✗ Replays column is computed server-side per
-    // event and would already be showing ✗ for everyone if that were
-    // really true. Report it as a load failure, worth just retrying,
-    // instead of silently falling through to the misleading "no replays
-    // on record for any tracked player" message at the end of this loop.
-    if (!allFull.length) {
-      st('Could not load the replay dataset from the server — try clicking Export again in a moment.', 'var(--red)');
-      return;
+    // Scoped to exactly the batches THIS event's tracked players own
+    // (trackedPlayerBatchIds, computed server-side once per request — see
+    // GET /api/events/:code's own comment) via POST /api/batches/bulk
+    // (getBatchesByIds) — one request for every tracked player's batches
+    // combined, not one per player, and critically NOT GET /api/batches/
+    // all-full, which pulls the ENTIRE system's replay data (500+MB and
+    // still growing) just to build one event's export. That full-dataset
+    // fetch is exactly what was failing outright ("Could not load the
+    // replay dataset") — the real fix is not depending on it here at all,
+    // the same scoped-fetch pattern Player Profiles, Team Profiles and
+    // Deck Scrapes already use for the identical reason.
+    const allBatchIds = [...new Set(trackedDecks.flatMap(d => d.trackedPlayerBatchIds || []))];
+    let allFull;
+    if (allBatchIds.length) {
+      allFull = await getBatchesByIds(allBatchIds);
+      if (!allFull.length) {
+        st('Could not load replay data for this event\'s players — try clicking Export again in a moment.', 'var(--red)');
+        return;
+      }
+    } else {
+      // Fallback only: trackedPlayerBatchIds came back empty for every
+      // tracked player — either this event's detail was loaded before that
+      // field existed server-side (re-opening the event picks up the new
+      // field), or every tracked player genuinely has zero batches yet.
+      // Either way the old whole-dataset path is still a safety net here.
+      allFull = await getAllBatchesFull().catch(() => []);
+      if (!allFull.length) {
+        st('Could not load the replay dataset from the server — try clicking Export again in a moment.', 'var(--red)');
+        return;
+      }
     }
 
     const wb = XLSX.utils.book_new();
