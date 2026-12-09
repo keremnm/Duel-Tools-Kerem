@@ -4929,6 +4929,7 @@ async function deletePlayerBatches(e, batches) {
   }
   if (failed) st(`Could not delete ${failed}/${batches.length} batch${batches.length!==1?'es':''} for ${player}: ${lastErr}`, 'var(--red)');
   else st(`Deleted all batches for ${player}`, 'var(--green)');
+  if (failed < batches.length) invalidateReplayDataCaches();
   loadBatches();
 }
 
@@ -10502,6 +10503,7 @@ function renameBatch(e, id, currentPlayer) {
       const pb = _allProfileBatches.find(b => b.id === id);
       if (pb) { pb.name = name; pb.player = player; }
     }
+    invalidateReplayDataCaches();
     loadBatches();
     st('Player updated to: '+player, 'var(--green)');
   }).catch(e => { st('Rename failed: '+e.message,'var(--red)'); });
@@ -10530,6 +10532,7 @@ async function deleteBatch(e, id) {
     document.getElementById('deck-empty').style.display='flex';
     document.getElementById('deck-display').style.display='none';
   }
+  invalidateReplayDataCaches();
   loadBatches();
 }
 
@@ -11388,6 +11391,7 @@ async function createProfileOnly(btn) {
         window._playerRegistry[playerNorm] = pEntry;
       }
     } catch(e) { console.warn('[createProfileOnly] player registry sync failed:', e.message); }
+    invalidateReplayDataCaches();
     st('Profile created for '+player+' — paste replays for them anytime from New Batch.', 'var(--green)');
     clearForm();
     closeBatchPanel();
@@ -11805,7 +11809,7 @@ async function flConfirmImport() {
               fetch(API+'/events/'+encodeURIComponent(eventId)+'/deck/'+encodeURIComponent(deckId)+'/decktype', {
                 method: 'PATCH', headers: authHeaders(),
                 body: JSON.stringify({ deckTypeName: deckClass.dc, source: 'decklist' })
-              }).catch(()=>{});
+              }).then(() => invalidateReplayDataCaches()).catch(()=>{});
             }
             try { entry.ydkData = btoa(unescape(encodeURIComponent(ydkText))); } catch(e) { entry.ydkData = btoa(ydkText); }
             entry.ydkFileName = eventId + '.ydk';
@@ -12512,6 +12516,7 @@ function flRenderUnsureMatches(progressEl, log, unsureMatches) {
         applied++;
       } catch(e) {}
     }
+    if (applied > 0) invalidateReplayDataCaches();
     applyBtn.textContent = 'Applied '+applied+' — re-run this import to pull in their replays';
     log('<div style="margin-top:4px;color:var(--green)">✓ '+applied+' alias(es) saved from the review above. Re-run this import (same event ID) to pull in their replays under the right profile.</div>');
     progressEl.scrollTop = progressEl.scrollHeight;
@@ -13821,6 +13826,7 @@ function renderRPS() {
       }
       if (failed > 0) st(`Removed locally — ${failed} server deletes failed`, 'var(--amber)');
       else st(`Removed ${notFoundIds.length} replays`, 'var(--green)');
+      if (failed < notFoundIds.length) invalidateReplayDataCaches();
       renderRPS(); buildDeck();
     };
     s5hdr.appendChild(rmAllBtn);
@@ -13880,6 +13886,7 @@ function _renderRpsLogList(container, sortedLog, query) {
             if (_activeBatch.id) {
               try { const _rr = await fetch(`${API}/batches/${_activeBatch.id}/replay`, { method:'POST', headers: authHeaders(), body:JSON.stringify({replayId:rid,plays:_rpa,allPlays:[],timedOut:false,oppName:_oppName,player1:result.player1||null,player2:result.player2||null,parsed:_psa}) }); if(!_rr.ok) console.warn('Retry save failed:', _rr.status); } catch(e){ console.warn('Retry save error:', e.message); }
             }
+            invalidateReplayDataCaches();
             st('Retry successful: '+rid, 'var(--green)');
             renderRPS(); buildDeck();
           } catch(e) { retryBtn.disabled=false; retryBtn.textContent='↺'; st('Retry failed: '+e.message, 'var(--red)'); }
@@ -13909,6 +13916,7 @@ function _renderRpsLogList(container, sortedLog, query) {
           st('Replay removed', 'var(--green)');
           _batchLocalEdits = false;
         }
+        invalidateReplayDataCaches();
         renderRPS(); buildDeck();
       };
       row.appendChild(xBtn);
@@ -14086,6 +14094,14 @@ async function retryOneReplay(r) {
     // is re-opened this session, without needing a full page reload.
     window._gfwlBatchCache = window._gfwlBatchCache || {};
     window._gfwlBatchCache[_activeBatch.id] = _activeBatch;
+
+    // Also drop the system-wide caches Profile/Deck Viewer/RPS/Study (via
+    // _allBatchesFullCache) and Format Data (via _globalRecords) read from —
+    // see invalidateReplayDataCaches's own comment. Without this, a refresh
+    // here saved fine on the server but a Profile opened right after could
+    // still show the pre-refresh deck type/result, since Profile resolves
+    // through _allBatchesFullCache first.
+    invalidateReplayDataCaches();
 
     return { ok:true };
   } catch(e) {
@@ -14431,6 +14447,7 @@ function buildDeck() {
           if (_activeBatch.id) {
             await fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(r.replayId)}`, { method:'DELETE', headers: authHeaders() }).catch(()=>{});
           }
+          invalidateReplayDataCaches();
           row.remove();
           buildDeck();
         };
@@ -14549,6 +14566,7 @@ async function reparseReplay(replayId) {
       localReplay.parsed = parsedStore;
     }
 
+    invalidateReplayDataCaches();
     st('Re-parsed successfully — reopen match to see cards', 'var(--green)');
     return true;
   } catch(e) {
@@ -14670,6 +14688,7 @@ async function eventDetailResyncFromCsv(code) {
       if (!r.ok) {
         st('Replay data re-synced, but decklist cross-reference failed: '+(result.error||r.status), 'var(--amber)');
       } else {
+        if ((result.added||0) > 0 || (result.updated||0) > 0) invalidateReplayDataCaches();
         st('Re-sync complete — '+result.resolvedProfiles+' tracked player(s) matched, '+result.added+' decklist(s) added, '+result.updated+' updated.', 'var(--green)');
       }
     } catch(e) {
@@ -14987,10 +15006,16 @@ async function processEventXLSX(arrayBuf, filename) {
 
   // Run crosslink scan automatically after bulk import
   if (totalImported > 0) {
+    // totalImported new replays alone (regardless of whether the crosslink
+    // scan below succeeds) means Profile/Deck Viewer/GFWL Archive/Format
+    // Data need fresh data next time any of them are opened, not whatever
+    // was cached before this bulk import ran.
+    invalidateReplayDataCaches();
     st('Running crosslink scan...', 'var(--muted)');
     try {
       const clRes = await fetch(API+'/crosslink/scan', { method:'POST', headers: authHeaders() });
       const clData = await clRes.json();
+      invalidateReplayDataCaches();
       st('Event import complete — '+totalImported+' replays imported, '+totalFailed+' failed. Crosslinked: '+clData.linked+' replays.'+(failRows.length?' (failures exported)':''), totalFailed > 0 ? 'var(--amber)' : 'var(--green)');
     } catch(e) {
       st('Event import complete — '+totalImported+' replays imported, '+totalFailed+' failed. (Crosslink scan failed: '+e.message+')'+(failRows.length?' (failures exported)':''), 'var(--amber)');
@@ -15109,6 +15134,7 @@ async function findOrPromptPlayer(playerName, replayIds) {
           body: JSON.stringify({ aliases: newAliases })
         }).catch(()=>{});
         batch.aliases = newAliases;
+        invalidateReplayDataCaches();
       }
       resolve({ batchId: batch.id, player: batch.player, existing: true, dbName: playerName });
     };
@@ -15157,6 +15183,7 @@ async function findOrPromptPlayer(playerName, replayIds) {
         const newBatch = await res.json();
         // Also refresh _allProfileBatches
         if (window._allProfileBatches) _allProfileBatches.push({ id: newBatch.id, player: nameToUse, aliases: aliasToAdd ? [aliasToAdd] : [] });
+        invalidateReplayDataCaches();
         resolve({ batchId: newBatch.id, player: nameToUse, existing: false, dbName: detectedDbName });
       } catch(e) { resolve(null); }
     };
@@ -15247,6 +15274,7 @@ function importEventDecks() {
 
     if (failRows.length) exportFailureXLSX(failRows, 'deck_import_failures.xlsx');
     st('Deck import complete — '+imported+'/'+files.length+' decks saved'+(failRows.length?' ('+failRows.length+' failed)':''), imported < files.length ? 'var(--amber)' : 'var(--green)');
+    if (imported > 0) invalidateReplayDataCaches();
     loadBatches();
     // Learn the calendar date for any event code among the YDKs just
     // imported that we don't already know — see learnUnknownEventDates
@@ -16576,6 +16604,11 @@ async function deleteMatch(idx, m) {
         console.warn('Some server deletes may have failed');
         st(`Match removed locally — server error: ${m.oppName||'?'}`, 'var(--amber)');
       }
+      // At least one server delete was attempted above — invalidate so
+      // Profile/GFWL Archive/Format Data don't keep showing this deleted
+      // match until a full reload, even if one of several cross-linked
+      // copies above failed to delete.
+      invalidateReplayDataCaches();
     } catch(e) {
       st(`Match removed locally — could not reach server`, 'var(--amber)');
       console.warn('Server delete failed:', e.message);
@@ -16748,6 +16781,7 @@ async function editDeckType(m, isOpp, badgeEl, refreshFn) {
         }
       }
     }
+    invalidateReplayDataCaches();
     if (hardFailures.length) {
       // A real save failure is a much more specific, more actionable problem
       // than "not found" — always show it, even if some OTHER batch in
@@ -17423,6 +17457,7 @@ function openAddMatchModal() {
       if (!res.ok || !d.ok) { errEl.textContent = d.error || 'Failed to save match.'; saveBtn.disabled = false; saveBtn.textContent = 'Save Match'; return; }
       overlay.remove();
       st('Match added to both profiles.', 'var(--green)');
+      invalidateReplayDataCaches();
       // Two caches can go stale the moment this POST lands, and both need
       // invalidating by batch ID (not by comparing player name strings,
       // which can mismatch on casing — e.g. the profile header shows
@@ -17770,6 +17805,7 @@ async function applyResultOverride(m, payload) {
     }
   }
 
+  invalidateReplayDataCaches();
   if (hardFailures.length) {
     // A real save failure is far more specific and actionable than "not
     // found" — always surface it, loudly, even if some OTHER batch in
@@ -17909,6 +17945,7 @@ async function applyYearOverride(m, yearOverrideValue) {
     }
   }
 
+  invalidateReplayDataCaches();
   if (hardFailures.length) {
     st('NOT SAVED: ' + hardFailures[0], 'var(--red)');
     console.error('[YearOverride] Did NOT durably save:', hardFailures);
@@ -18818,6 +18855,7 @@ async function mergeReplayIntoMatch(m, newId, gameNums) {
       cb.replays = cb.replays.filter(rep => rep.replayId !== newId);
     }
 
+    invalidateReplayDataCaches();
     st('Replay merged — ' + remapped.length + ' game(s) added', 'var(--green)');
     buildDeck();
     renderMatchSidebar((document.getElementById('dsearch')||{value:''}).value||'');
@@ -19782,6 +19820,28 @@ async function getAllBatchesFull(force) {
 // a Profile/GFWL/Events view opened right after doesn't show stale data.
 // Cheap and safe to call liberally; it doesn't fetch anything itself.
 function invalidateAllBatchesFullCache() { _allBatchesFullCache = null; }
+
+// Single place to call after ANY replay-level edit — refresh/re-parse,
+// deck-type override, result override, year override, merge replay, delete
+// — so Player Profiles, Deck Viewer, RPS Analysis, Study, GFWL Archive, AND
+// Format Data all pick up the change the next time any of them read data,
+// instead of each page needing its own bespoke cache-sync logic bolted on
+// after the fact (which is how this went stale before: several of these
+// edit paths were already carefully keeping window._gfwlBatchCache in sync
+// so GFWL Archive wouldn't show old data, and the admin Check & Fix Data
+// tools were already clearing _globalRecords so Format Data wouldn't — but
+// neither of those touches _allBatchesFullCache, which is what Player
+// Profiles/Deck Viewer/RPS/Study actually read via getBatchesByIds, so an
+// edit could be fully saved and visible everywhere else while a Profile
+// opened right after still showed the pre-edit version). Both halves below
+// are pure cache drops — nothing is fetched here — so this is cheap enough
+// to call unconditionally after every edit, including from inside a tight
+// bulk-retry loop.
+function invalidateReplayDataCaches() {
+  invalidateAllBatchesFullCache();
+  _globalRecords = [];
+  _globalRecordsLoadPromise = null;
+}
 
 // Full batch objects (WITH replays) for ONLY the batches belonging to one
 // player — never cached, always a fresh server round trip, because unlike
@@ -25312,7 +25372,7 @@ function saveEventLabel(bar, match, label) {
         fetch(API+'/batches/'+_activeBatch.id+'/replay/'+match.replayId+'/label', {
           method:'PATCH', headers:authHeaders(),
           body: JSON.stringify({ eventLabel: label })
-        });
+        }).then(() => invalidateReplayDataCaches());
       } catch(e) {}
     }
   }
@@ -25543,7 +25603,7 @@ async function flImportYdkForProfile() {
             fetch(API+'/events/'+encodeURIComponent(eventId)+'/deck/'+encodeURIComponent(found.deckId)+'/decktype', {
               method: 'PATCH', headers: authHeaders(),
               body: JSON.stringify({ deckTypeName: deckClass.dc, source: 'decklist' })
-            }).catch(()=>{});
+            }).then(() => invalidateReplayDataCaches()).catch(()=>{});
           }
           try { entry.ydkData = btoa(unescape(encodeURIComponent(ydkText))); } catch(e) { entry.ydkData = btoa(ydkText); }
           entry.ydkFileName = player+'-'+eventId+'.ydk';
@@ -26473,6 +26533,12 @@ async function showIgnoreDecklistsModal(ev) {
       ev.status = data.status;
       ev.missingPlayers = data.missingPlayers || [];
       ev.incompleteData = data.incompleteData || [];
+      // Toggling this changes which deck-type source (decklist vs. replay-
+      // card-derived) wins for every deck in this event — see the priority
+      // comment in eventsRenderDeckCards — so anywhere deck types are shown
+      // system-wide needs to re-derive rather than keep showing whichever
+      // source was authoritative before this flip.
+      invalidateReplayDataCaches();
       eventsRenderList();
       overlay.remove();
     } catch(e) {
@@ -27654,6 +27720,7 @@ async function eventsRenderDeckCards(container, deck, eventCode, trackedPlayer) 
         deck.deckTypeSource = 'profile';
         const titleEl = document.getElementById('events-deck-title');
         if (titleEl) titleEl.textContent = profileOverride;
+        invalidateReplayDataCaches();
       }
     } catch(e) { console.warn('[events] profile-override deck type sync failed:', e.message); }
   }
@@ -27694,6 +27761,7 @@ async function eventsRenderDeckCards(container, deck, eventCode, trackedPlayer) 
             deck.deckTypeName = deckClass.dc;
             const titleEl = document.getElementById('events-deck-title');
             if (titleEl) titleEl.textContent = deckClass.dc;
+            invalidateReplayDataCaches();
           }
         }
       } catch(e) { console.warn('[events] replay-based deck classification failed:', e.message); }
@@ -27754,6 +27822,7 @@ async function eventsRenderDeckCards(container, deck, eventCode, trackedPlayer) 
           deck.deckTypeName = deckClass.dc;
           const titleEl = document.getElementById('events-deck-title');
           if (titleEl) titleEl.textContent = deckClass.dc;
+          invalidateReplayDataCaches();
         }
       }
     } catch(e) { console.warn('[events] deck classification failed:', e.message); }
@@ -28455,6 +28524,7 @@ function eventsPollBackfillStatus() {
       } else {
         if (statusEl) statusEl.textContent = 'Backfill complete — reloading events…';
         if (btn) btn.disabled = false;
+        invalidateReplayDataCaches();
         setTimeout(() => { if (statusEl) statusEl.style.display = 'none'; loadEventsTab(true); }, 1500);
       }
     } catch(e) {
@@ -29566,6 +29636,7 @@ async function backfillMissingRounds(batchId, searchNames, preloadedBatch) {
       if (pres.ok) backfilled++;
     } catch(e) { console.warn('[backfillMissingRounds] PATCH failed for', r.replayId, ':', e.message); }
   }
+  if (backfilled > 0) invalidateReplayDataCaches();
   return backfilled;
 }
 
@@ -30697,6 +30768,7 @@ async function deleteProfileFromServer() {
 
   if (window._playerRegistry) delete window._playerRegistry[player.toLowerCase()];
   if (_activeBatch && batches.some(b => b.id === _activeBatch.id)) _activeBatch = null;
+  invalidateReplayDataCaches();
   closeProfile();
   loadBatches();
 }
@@ -30806,6 +30878,7 @@ async function retryFailed(btn) {
   } else {
     st('All retried successfully!', 'var(--green)');
   }
+  if (ids.length > stillFailing.length) invalidateReplayDataCaches();
   _batchLocalEdits = true;
   renderRPS();
   buildDeck();
@@ -30827,6 +30900,7 @@ Continue?`;
     const res = await fetch(`${API}/batches/${_activeBatch.id}/cleanup`, { method:'POST' });
     const data = await res.json();
     if (data.removed > 0) {
+      invalidateReplayDataCaches();
       st(`Cleaned batch — removed ${data.removed} invalid replay(s), ${data.kept} remain`, 'var(--green)');
       // Reload the batch
       await loadSpecificBatch(_activeBatch.id);
@@ -30878,6 +30952,7 @@ async function cleanBatchFromDeck() {
       const res = await fetch(`${API}/batches/${_activeBatch.id}/cleanup`, { method:'POST' });
       const data = await res.json();
       if (data.removed > 0) {
+        invalidateReplayDataCaches();
         st(`Cleaned — removed ${data.removed} invalid replay(s), ${data.kept} remain`, 'var(--green)');
         _batchLocalEdits = false;
         await selectBatch(_activeBatch.id);
@@ -30915,6 +30990,7 @@ async function cleanBatchFromDeck() {
   } else {
     st(`Cleaned — removed ${mismatchedReplayIds.length} mismatched replay(s)`, 'var(--green)');
   }
+  if (serverFailed < mismatchedReplayIds.length) invalidateReplayDataCaches();
   renderRPS(); buildDeck();
 }
 
@@ -30930,6 +31006,7 @@ async function removeTimedOutReplays() {
       try { await fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' }); } catch(e) {}
     }
   }
+  invalidateReplayDataCaches();
   st(`Removed ${timedOut.length} timed-out replay(s)`, 'var(--green)');
   renderRPS();
   buildDeck();
@@ -30992,6 +31069,7 @@ async function manualRetryTimedOut() {
   } else {
     st('All retries successful!', 'var(--green)');
   }
+  if (stillFailing.length < timedOut.length) invalidateReplayDataCaches();
   _batchLocalEdits = true;
   renderRPS();
   buildDeck();
@@ -31582,6 +31660,7 @@ function importBatch() {
       if (addBtn) addBtn.style.display = 'block';
     const _cb = document.getElementById('clean-batch-btn'); if (_cb) _cb.style.display = 'block';
 
+      invalidateReplayDataCaches();
       loadBatches();
       renderRPS();
       buildDeck();
@@ -34583,6 +34662,7 @@ async function revertReplayFromLog(replayId, btn) {
     const res = await fetch(`${API}/changelog/revert/${encodeURIComponent(replayId)}`, { method:'DELETE', headers: authHeaders() });
     const d = await res.json().catch(()=>null);
     if (res.ok && d && d.ok) {
+      invalidateReplayDataCaches();
       st(`Reverted replay ${replayId} from ${d.reverted} batch(es)`, 'var(--green)');
       loadEditLog();
     } else {
@@ -35104,6 +35184,11 @@ async function adminEventsDelete(ev) {
     // showing this now-deleted event until something else happens to
     // force-refresh it.
     if (typeof _eventsState !== 'undefined') _eventsState.list = [];
+    // This strips replays/decklists system-wide across every profile that
+    // had them — the whole-system replay/record caches (Profile, Deck
+    // Viewer, Format Data, GFWL Archive, Study) need to drop too, same as
+    // any other replay-removing action.
+    invalidateReplayDataCaches();
   } catch(e) {
     if (statusEl) { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Error: '+e.message; }
   }
@@ -35267,6 +35352,7 @@ async function adminBackfillCardTiming() {
     statusEl.textContent = `Working… ${computed} computed, ${totalReplays} replays scanned so far`;
   }
 
+  if (computed > 0) invalidateReplayDataCaches();
   statusEl.style.color = 'var(--green)';
   statusEl.textContent = `✓ Done — ${computed} replay(s) computed, ${alreadyDone} already had it, `
     + `${noCache} skipped (not in the replay cache — would need a live re-fetch), `
@@ -35411,6 +35497,7 @@ async function adminCacheNonCachedReplays() {
     await new Promise(res2 => setTimeout(res2, 1000)); // polite pacing between live fetches
   }
 
+  if (computed > 0) invalidateReplayDataCaches();
   statusEl.style.color = 'var(--green)';
   statusEl.textContent = `✓ Done — ${computed} cached & computed, `
     + `${confirmedEmpty} confirmed empty on DuelingBook (won't be retried), `
@@ -35617,6 +35704,12 @@ async function adminResolveUnknownEventDate(saveBtn) {
     // isEventConfirmedPre2025 / isEventDateUnknown all see this immediately
     // — no page reload needed for the other tools above to pick it up.
     await loadEventDates();
+    // This event's calendar date feeds Year/Season grouping everywhere
+    // records are shown (Format Data, Leaderboard, Power Rankings, Profile) —
+    // drop the whole-system caches so they re-derive with the now-known date
+    // instead of leaving this event's replays stuck under whatever
+    // year/season bucket they fell into while the date was unknown.
+    invalidateReplayDataCaches();
     const row = document.getElementById('admin-unknown-date-row-' + code);
     if (row && row.parentElement) row.parentElement.removeChild(row);
     _adminUnknownEventDatesState.codes = _adminUnknownEventDatesState.codes.filter(c => c.code !== code);
@@ -35876,6 +35969,7 @@ async function runDataCheck() {
           fixSummary = ' Auto-fixed: linked ' + fd.linked + ' replay' + (fd.linked!==1?'s':'') + ' across ' + fd.batchesUpdated + ' batch' + (fd.batchesUpdated!==1?'es':'') + '.';
           if (fd.skipped) fixSummary += ' ' + fd.skipped + ' couldn\'t be linked (opponent already had data, or a self/alias conflict).';
           if (fd.errors) fixSummary += ' ' + fd.errors + ' errored — check server logs.';
+          if (fd.linked > 0) invalidateReplayDataCaches();
         } else {
           fixSummary = ' ⚠ Auto-fix attempt failed: ' + (fd.error||'unknown error') + '.';
         }
@@ -36546,7 +36640,11 @@ async function adminReparseReplay(playerName, replayId, btn, quiet) {
     // what "the export buttons don't do anything" turned out to be. The
     // button's own "re-run Check & Fix Data" text is what tells the user the
     // on-screen list is stale; nothing needed the cache itself to go null.
-    _globalRecords = [];
+    // Also drop _allBatchesFullCache (Profile/Deck Viewer/GFWL Archive's
+    // cache) — this used to clear _globalRecords only, which kept Format
+    // Data current but left Profile showing the pre-reparse data since
+    // Profile reads through getBatchesByIds -> _allBatchesFullCache instead.
+    invalidateReplayDataCaches();
     return true;
   } catch (e) {
     say('Re-parse error: ' + e.message, 'var(--red)');
@@ -36598,8 +36696,9 @@ async function adminOmitReplay(playerName, replayId, btn, omit, quiet) {
     say((omit ? 'Omitted' : 'Un-omitted') + ' ' + playerName + '\'s match (' + replayId + ') ' + (omit ? 'from' : 'back into') + ' Format Data', 'var(--green)');
     if (btn) { btn.textContent = omit ? '✓ Omitted — re-run Check & Fix Data' : '✓ Un-omitted — re-run Check & Fix Data'; btn.style.background = 'var(--green)'; btn.style.color = '#050508'; }
     // Stale cache would otherwise keep showing this match counted (or not)
-    // the old way in both Format Data and the next Check & Fix Data run.
-    _globalRecords = [];
+    // the old way in both Format Data and the next Check & Fix Data run —
+    // and, via _allBatchesFullCache, in Profile/Deck Viewer/GFWL Archive too.
+    invalidateReplayDataCaches();
     return true;
   } catch (e) {
     say((omit?'Omit':'Un-omit') + ' error: ' + e.message, 'var(--red)');
@@ -36645,7 +36744,7 @@ async function adminApplyResultOverride(m, payload) {
     const d = await res.json().catch(() => null);
     if (!res.ok || !d || !d.ok) { st('Failed to save override: ' + (d && d.error || 'unknown error'), 'var(--red)'); return false; }
     st('Override saved for ' + m.player + ' vs ' + (m.oppName||'opponent') + ' — re-run Check & Fix Data to see the result', 'var(--green)');
-    _globalRecords = [];
+    invalidateReplayDataCaches();
     return true;
   } catch (e) {
     st('Override error: ' + e.message, 'var(--red)');
@@ -36678,7 +36777,7 @@ async function adminConfirmYdkDeck(playerName, replayId, side, deck, btn, quiet)
     if (!res.ok || !d || !d.ok) { say('Failed to confirm YDK deck: ' + (d && d.error || 'unknown error'), 'var(--red)'); return false; }
     say('Set ' + (side==='my'?playerName:'opponent') + '\'s deck to ' + deck + ' for ' + replayId, 'var(--green)');
     if (btn) { btn.textContent = '✓ Confirmed — re-run Check & Fix Data'; btn.style.background = 'var(--green)'; btn.style.color = '#050508'; }
-    _globalRecords = [];
+    invalidateReplayDataCaches();
     return true;
   } catch (e) {
     say('Confirm YDK error: ' + e.message, 'var(--red)');
@@ -36736,6 +36835,7 @@ async function runCrosslinkGameRepair() {
     if (r.ok) {
       res.style.color = 'var(--green)';
       res.textContent = 'Done: ' + d.repaired + ' replays repaired across ' + d.batchesUpdated + ' batches. ' + d.checked + ' checked, ' + d.noOriginal + ' had no original on file, ' + d.errors + ' errors.';
+      if (d.repaired > 0) invalidateReplayDataCaches();
     } else {
       res.style.color = 'var(--red)';
       res.textContent = '✗ Failed: ' + (d.error||'unknown error');
@@ -36759,6 +36859,7 @@ async function runCrosslinkScan() {
     if (r.ok) {
       res.style.color = 'var(--green)';
       res.textContent = 'Done: ' + d.linked + ' replays cross-linked to ' + d.batchesUpdated + ' batches. ' + d.skipped + ' skipped. ' + d.errors + ' errors.';
+      if (d.linked > 0) invalidateReplayDataCaches();
     } else {
       res.style.color = 'var(--red)';
       res.textContent = '✗ Failed: ' + (d.error||'unknown error');
@@ -36940,6 +37041,13 @@ async function runDeckTypeRecheck() {
       }
     }
     await Promise.all(Array.from({ length: Math.max(1, Math.min(PL_CONCURRENCY, playerNamesToCheck.length)) }, plWorker));
+
+    // Both passes above can re-save deck types that propagate onto replays
+    // server-side (event brackets) or feed getEventDeckType() directly
+    // (player decklists) — drop the whole-system caches so Profile/Deck
+    // Viewer/GFWL Archive/Format Data pick up whatever changed instead of
+    // serving their pre-recheck snapshot for the rest of the session.
+    if (evUpdated > 0 || plUpdated > 0) invalidateReplayDataCaches();
 
     res.style.color = 'var(--green)';
     res.textContent =
