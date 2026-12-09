@@ -298,6 +298,8 @@ select{cursor:pointer}
   input, select, textarea { font-size: 16px !important; } /* prevent iOS auto-zoom */
   button { -webkit-tap-highlight-color: transparent; }
   .study-top-grid { grid-template-columns: 1fr !important; }
+  .study-deck-cols { grid-template-columns: 1fr !important; }
+  .study-deck-cols > div:last-child { border-left: none !important; padding-left: 0 !important; margin-top: 14px; }
 
   /* ── App shell ───────────────────────────────────────────────── */
   .sidebar { display: none !important; }
@@ -23260,23 +23262,29 @@ async function studyComputeTechCards(deckType, matches) {
 
 // ── RPS summary for the Study page ──────────────────────────────────────
 // Reuses the exact same per-replay RPS-tally algorithm RPS Analysis's own
-// renderRPS() uses (same z3()/calcOc()/rpsLbl() primitives, same "first
-// throw of the game" vs "every throw" distinction) — just generalized to
-// walk ALL of this player's batches (renderRPS only ever looks at one
-// _activeBatch at a time) and scoped by the Study page's own filterKeys, so
-// this always reflects the same checked seasons/years as everything else on
-// the page. `windowCount` caps the result to the same N used by the Deck
-// Usage window above, for one consistent "last N" across the whole page.
-// A record only has `rpsResult` (win/loss/tie of the already-resolved
-// sequence) — not the actual Rock/Paper/Scissors thrown — so this reads
-// each batch's raw `replays[].plays` directly (same raw source renderRPS
-// reads), not `_activeProfile.records`.
+// renderRPS() uses (same z3()/calcOc()/rpsLbl() primitives, same pick/
+// first-pick/after-a-tie tracking) — just generalized to walk ALL of this
+// player's batches (renderRPS only ever looks at one _activeBatch at a
+// time) and scoped by the Study page's own filterKeys, so this always
+// reflects the same checked seasons/years as everything else on the page.
+// `windowCount` caps the result to the last N GAMES (not rounds) — the same
+// N used by the Deck Usage window above, for one consistent "last N" across
+// the whole page. A record only has `rpsResult` (win/loss/tie of the
+// already-resolved sequence) — not the actual Rock/Paper/Scissors thrown —
+// so this reads each batch's raw `replays[].plays` directly (same raw
+// source renderRPS reads), not `_activeProfile.records`.
+//
+// Per explicit feedback, this does NOT report a Win/Lose/Tie "how many
+// games did they win the RPS" summary (not wanted) — it reports the same
+// three breakdowns RPS Analysis's own SUMMARY section shows: total pick
+// distribution (every throw, including re-throws after a tie), first-pick
+// distribution (what they opened with each game), and what they throw
+// immediately after a tied round.
 function studyComputeRpsData(playerName, batches, filterKeys, windowCount) {
   const pl = (playerName||'').toLowerCase().trim();
   const regEntry = window._playerRegistry && window._playerRegistry[pl];
   const regAliases = regEntry ? (regEntry.aliases||[]).map(a=>a.toLowerCase()) : [];
-  const picks = z3(), fp = z3();
-  const log = [];
+  const games = []; // { eventLabel, replayId, rounds: [{my,their,oc}] }
   (batches||[]).forEach(b => {
     const batchAliases = (b.aliases||[]).map(a=>a.toLowerCase());
     const names = new Set([pl, ...batchAliases, ...regAliases].filter(Boolean));
@@ -23303,26 +23311,40 @@ function studyComputeRpsData(playerName, batches, filterKeys, windowCount) {
           player2_choice: p.player2_choice||p.p2pick||null,
         }));
       if (!rps.length) return;
-      let fd = false;
+      const roundsArr = [];
       for (const p of rps) {
         const is1 = isPlayer(p.player1), is2 = isPlayer(p.player2);
         if (!is1 && !is2) continue;
         const my = rpsLbl(is1 ? p.player1_choice : p.player2_choice);
         const their = rpsLbl(is1 ? p.player2_choice : p.player1_choice);
         if (!my || !their) continue;
-        picks[my]++;
-        const oc = calcOc(my, their); // 'Win' | 'Lose' | 'Tie' — outcome of THIS throw
-        if (!fd) { fd = true; fp[my]++; log.push({ replayId:r.replayId, my, their, oc, eventLabel:r.eventLabel||'' }); }
+        roundsArr.push({ my, their, oc: calcOc(my, their) }); // oc: 'Win' | 'Lose' | 'Tie'
       }
+      if (roundsArr.length) games.push({ eventLabel: r.eventLabel||'', replayId: r.replayId, rounds: roundsArr });
     });
   });
-  log.sort(compareRecordsRecentFirst);
+  games.sort(compareRecordsRecentFirst);
   const n = Math.max(1, parseInt(windowCount,10) || STUDY_DEFAULT_WINDOW);
-  const last = log.slice(0, n);
-  const outcomes = { Win:0, Lose:0, Tie:0 };
-  const fpWindow = z3();
-  last.forEach(e => { outcomes[e.oc] = (outcomes[e.oc]||0) + 1; fpWindow[e.my] = (fpWindow[e.my]||0) + 1; });
-  return { last, outcomes, firstPicks: fpWindow, total: last.length };
+  const windowGames = games.slice(0, n);
+
+  const picks = z3(), fp = z3(), aft = z3();
+  const abp = { Rock: z3(), Paper: z3(), Scissors: z3() };
+  const aftW = z3(), aftL = z3(), aftT = z3();
+  const dots = []; // first-throw outcome per game, newest first — feeds studyRpsDotsHtml
+  let rounds = 0, tat = 0;
+  windowGames.forEach(g => {
+    let pp = null, po = null, fd = false;
+    g.rounds.forEach(rd => {
+      rounds++; picks[rd.my]++;
+      if (!fd) { fd = true; fp[rd.my]++; dots.push({ my: rd.my, their: rd.their, oc: rd.oc, eventLabel: g.eventLabel }); }
+      if (po === 'Tie' && pp) {
+        aft[rd.my]++; abp[pp][rd.my]++; tat++;
+        if (rd.oc === 'Win') aftW[rd.my]++; else if (rd.oc === 'Lose') aftL[rd.my]++; else aftT[rd.my]++;
+      }
+      pp = rd.my; po = rd.oc;
+    });
+  });
+  return { total: windowGames.length, rounds, picks, fp, aft, abp, aftW, aftL, aftT, tat, dots };
 }
 
 // Compact, correctly-colored "last N games" dot strip for the Study page's
@@ -23436,33 +23458,58 @@ async function renderStudyPage() {
   if (!rpsData.total) {
     rpsSec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:12px', textContent:'No RPS play data on record for the checked seasons/years.' }));
   } else {
-    const outcomeRow = document.createElement('div');
-    outcomeRow.style.cssText = 'display:flex;gap:18px;margin-bottom:12px';
-    outcomeRow.innerHTML = [['Win','var(--green)'],['Lose','var(--red)'],['Tie','var(--dim)']].map(([k,color]) => {
-      const v = rpsData.outcomes[k]||0;
-      const p = rpsData.total ? Math.round(v/rpsData.total*100) : 0;
-      return '<div><div style="font-size:20px;font-weight:bold;color:'+color+'">'+v+'</div>'+
-        '<div style="font-size:11px;color:var(--muted);letter-spacing:.06em">'+k.toUpperCase()+' ('+p+'%)</div></div>';
-    }).join('');
-    rpsSec.appendChild(outcomeRow);
+    // Same 3 breakdowns RPS Analysis's own SUMMARY section shows (reusing
+    // its exact S()/mk()/E()/bar() building blocks and .pgrid/.pcard/.tr2
+    // CSS — not a reimplementation) — deliberately NOT a Win/Lose/Tie count
+    // of the overall RPS sequence, per explicit feedback that isn't wanted
+    // here: this is about what they actually THROW, not who won the RPS.
+    const totalPicks = sv(rpsData.picks), totalFp = sv(rpsData.fp);
+    const s2 = S(rpsSec, 'OVERALL PICK DISTRIBUTION  ('+rpsData.rounds+' rounds)');
+    const pg = mk(s2, 'pgrid');
+    ['Rock','Paper','Scissors'].forEach(pick => {
+      const n = rpsData.picks[pick], p = pct(n, totalPicks);
+      const card = mk(pg, 'pcard');
+      const h = mk(card, 'ph'); E(h,'span',IC[pick],'pi'); E(h,'span',pick,'pn');
+      const ns = mk(card, 'pnum'); E(ns,'span',n+'x','pct'); E(ns,'span',p+'%','ppc');
+      bar(card, p, PC[pick], '6px', '6px');
+      const ar = mk(card, 'ar'); E(ar,'span','After tie:','al');
+      ['Rock','Paper','Scissors'].forEach(k => { const ac = mk(ar,'ac'); ac.textContent = IC[k]+' '+(rpsData.abp[pick][k]||0)+'x'; });
+    });
 
-    const pickLbl = document.createElement('div');
-    pickLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.1em;margin-bottom:6px';
-    pickLbl.textContent = '1ST PICKS';
-    rpsSec.appendChild(pickLbl);
-    const pickRow = document.createElement('div');
-    pickRow.style.cssText = 'display:flex;gap:16px;margin-bottom:12px';
-    pickRow.innerHTML = ['Rock','Paper','Scissors'].map(k =>
-      '<div style="display:flex;align-items:center;gap:5px;font-size:14px;color:var(--text);font-weight:bold">'+IC[k]+' '+(rpsData.firstPicks[k]||0)+'</div>'
-    ).join('');
-    rpsSec.appendChild(pickRow);
+    const s3 = S(rpsSec, 'FIRST PICK — WHAT DID THEY OPEN WITH?  ('+totalFp+' games)');
+    const fg = mk(s3, 'pgrid');
+    ['Rock','Paper','Scissors'].forEach(pick => {
+      const n = rpsData.fp[pick], p = pct(n, totalFp);
+      const card = mk(fg, 'pcard');
+      const h = mk(card, 'ph'); E(h,'span',IC[pick],'pi'); E(h,'span',pick,'pn');
+      const ns = mk(card, 'pnum'); E(ns,'span',n+'x','pct'); E(ns,'span',p+'%','ppc');
+      bar(card, p, PC[pick], '6px', '0');
+    });
+
+    if (rpsData.tat > 0) {
+      const s4 = S(rpsSec, 'AFTER A TIE — 2ND PICK  ('+rpsData.tat+' instances)');
+      ['Rock','Paper','Scissors'].forEach(pick => {
+        const n = rpsData.aft[pick]||0, p = pct(n, rpsData.tat);
+        const w = rpsData.aftW[pick]||0, l = rpsData.aftL[pick]||0, t = rpsData.aftT[pick]||0;
+        const wPct = n>0 ? Math.round(w/n*100) : 0;
+        const row = mk(s4, 'tr2'); const nm = mk(row,'tn'); nm.textContent = IC[pick]+' '+pick;
+        const tb2 = mk(row, 'tb'); const f = mk(tb2, 'tfi'); f.style.width = p+'%'; f.style.background = PC[pick];
+        E(row,'span',n+'x  '+p+'%','ts');
+        if (n > 0) {
+          const ol = document.createElement('span');
+          ol.style.cssText = 'font-size:10px;margin-left:12px;color:var(--muted);font-family:monospace';
+          ol.innerHTML = '<span style="color:var(--green)">'+w+'W</span> <span style="color:var(--red)">'+l+'L</span>'+(t?' <span style="color:var(--dim)">'+t+'T</span>':'')+' <span style="color:var(--muted)">('+wPct+'% win)</span>';
+          row.appendChild(ol);
+        }
+      });
+    }
 
     const dotsLbl = document.createElement('div');
-    dotsLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.1em;margin-bottom:6px';
+    dotsLbl.style.cssText = 'font-size:11px;color:var(--muted);letter-spacing:.1em;margin:12px 0 6px;font-weight:bold';
     dotsLbl.textContent = 'LAST '+rpsData.total+' GAMES — MOST RECENT FIRST';
     rpsSec.appendChild(dotsLbl);
     const dotsWrap = document.createElement('div');
-    dotsWrap.innerHTML = studyRpsDotsHtml(rpsData.last);
+    dotsWrap.innerHTML = studyRpsDotsHtml(rpsData.dots);
     rpsSec.appendChild(dotsWrap);
   }
 
@@ -23617,10 +23664,25 @@ async function renderStudyPage() {
     // represented deck (default rank 1st) loads its tiles automatically on
     // open, and clicking a different ranked deck re-builds and re-renders
     // these tiles right away, no extra click needed.
-    studyTileRow(builderOut, 'MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')', built.main.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
-    studyTileRow(builderOut, 'SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')', built.side.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+    //
+    // Split visually in half, per explicit feedback: Main (always up to 40
+    // cards = 4 rows of 10 at the Study-scoped 60px tile size) on the left
+    // in a column sized to fit exactly 10 tiles per row, Side + Possible
+    // Side stacked on the right in the remaining width — rather than all
+    // three stacked full-width one under another.
+    const deckCols = document.createElement('div');
+    deckCols.className = 'study-deck-cols';
+    deckCols.style.cssText = 'display:grid;grid-template-columns:630px 1fr;gap:24px;align-items:start;margin-top:4px';
+    const mainCol = document.createElement('div');
+    const sideCol = document.createElement('div');
+    sideCol.style.cssText = 'border-left:1px solid var(--border);padding-left:24px';
+    deckCols.appendChild(mainCol);
+    deckCols.appendChild(sideCol);
+    builderOut.appendChild(deckCols);
+    studyTileRow(mainCol, 'MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')', built.main.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+    studyTileRow(sideCol, 'SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')', built.side.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
     if (built.possibleSide.length) {
-      studyTileRow(builderOut, 'POSSIBLE SIDE CARDS — lower representation', built.possibleSide.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
+      studyTileRow(sideCol, 'POSSIBLE SIDE CARDS — lower representation', built.possibleSide.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
     }
     const genBtn = document.createElement('button');
     genBtn.textContent = '🖼 Generate Expected Decklist Image';
