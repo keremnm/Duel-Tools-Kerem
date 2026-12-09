@@ -16350,28 +16350,41 @@ function classifyFromCards(cards) {
   // MST, etc. — cards with an empty {} weight map on purpose, intentionally
   // excluded from classification entirely) is never counted as weird either
   // way; it's deck-agnostic by definition, not evidence against anything.
-  const dcName = sorted[0][0];
-  const _weirdSeen = new Set();
-  let _weirdUniqueCount = 0, _nonStapleUniqueCount = 0;
+  // Corrected per explicit user feedback after this rule's first version
+  // over-fired (988 decks wrongly sent to Other once Thunder Clap was
+  // retired, including well-known, well-represented cards like Blade
+  // Knight, Call of the Haunted, Premature Burial, Royal Decree — all of
+  // which DO have a real TFIDF_WEIGHTS entry, just not one for whichever
+  // archetype happened to win the argmax in a given case). "Weird" is NOT
+  // "doesn't score well for the winning archetype" — a card can be a
+  // completely normal, common card that simply belongs to a DIFFERENT
+  // archetype than the one this particular hand scored highest for. The
+  // correct bar, per the user directly: a card the classifier has NEVER
+  // associated with ANY deck type at all (no TFIDF_WEIGHTS entry
+  // whatsoever — e.g. Fusion Gate, Mystic Shine Ball), run in multiples —
+  // not a one-of tech/side card, which is completely normal in any deck.
+  const _unknownSeen = new Set();
+  let _unknownMultiplesCount = 0;
   for (const card of cards) {
     const n = card.name.toLowerCase().trim();
-    if (_weirdSeen.has(n)) continue;
-    _weirdSeen.add(n);
+    if (_unknownSeen.has(n)) continue;
+    _unknownSeen.add(n);
     let wmap = null;
     for (const [wname, wm] of Object.entries(TFIDF_WEIGHTS)) {
       if (n === wname || n.includes(wname.slice(0,16))) { wmap = wm; break; }
     }
-    if (wmap && Object.keys(wmap).length === 0) continue; // explicit universal staple — never weird, don't count either way
-    _nonStapleUniqueCount++;
-    const weightForWinner = wmap ? (wmap[dcName]||0) : 0;
-    if (weightForWinner < 0.15) _weirdUniqueCount++;
+    if (wmap) continue; // known to the classifier at all (even just for a different archetype, or an explicit {} staple) — never weird
+    const copies = card.displayCount || 1;
+    if (copies >= 2) _unknownMultiplesCount++;
   }
   // Only override when there's actually "most of the deck" to judge from
   // (a thin hand of 2-3 cards is just missing data, not evidence of a
-  // misclassification) AND over half of what IS known doesn't fit the
-  // archetype the scoring above picked.
-  if (cards.length >= 10 && _nonStapleUniqueCount >= 6 && _weirdUniqueCount / _nonStapleUniqueCount >= 0.5) {
-    return { dc: 'Other', score: top, conf: 'Low', top5: sorted.slice(0,5), needsReview: true, weirdCount: _weirdUniqueCount, weirdTotal: _nonStapleUniqueCount };
+  // misclassification) AND it takes MULTIPLE distinct never-seen-anywhere
+  // cards, each itself run in multiples — per explicit user correction,
+  // Other is never a default/fallback and a single rare tech card proves
+  // nothing on its own.
+  if (cards.length >= 10 && _unknownMultiplesCount >= 2) {
+    return { dc: 'Other', score: top, conf: 'Low', top5: sorted.slice(0,5), needsReview: true, weirdCount: _unknownMultiplesCount, weirdTotal: _unknownSeen.size };
   }
 
   return { dc: sorted[0][0], score: top, conf, top5: sorted.slice(0,5) };
@@ -19664,8 +19677,35 @@ async function buildGlobalRecordsFromBatches(batchList, onProgress) {
       ? (window._playerRegistry[player.toLowerCase()].aliases||[]) : (full.aliases||[]);
     full.replays.forEach((rep, idx) => work.push({ rep, player, aliases, full, idx }));
   }
-  for (let i = 0; i < work.length; i++) {
-    const { rep, player, aliases, full, idx } = work[i];
+  // De-duplicate: the SAME player's SAME replay (by replayId) can end up in
+  // more than one of their own batches — pulling data "from everywhere"
+  // must not double-count that as two separate matches. This is NOT the
+  // same thing as a cross-linked match (the SAME replayId saved once by
+  // EACH of two DIFFERENT players, from their own sides) — those two sides
+  // are legitimately two different records (see reconcileCrossLinkedDeckLabels
+  // below, which specifically relies on both existing) and must both
+  // survive, so the dedup key is (player, replayId), never replayId alone.
+  // Entries with no replayId (manual match entries) are never deduped
+  // against anything — each is its own standalone record.
+  const _byPlayerReplay = new Map();
+  const dedupedWork = [];
+  for (const w of work) {
+    const rid = w.rep && w.rep.replayId;
+    if (!rid) { dedupedWork.push(w); continue; }
+    const key = (w.player||'').toLowerCase() + '|' + rid;
+    const existing = _byPlayerReplay.get(key);
+    if (!existing) {
+      _byPlayerReplay.set(key, w);
+      dedupedWork.push(w);
+    } else if (pickBetterReplayCopy(existing.rep, w.rep) === w.rep) {
+      // Same player, same replay, found again in another batch — keep
+      // whichever raw copy is more complete/authoritative (same rule
+      // already used when merging a player's own batches elsewhere).
+      existing.rep = w.rep; existing.full = w.full; existing.idx = w.idx;
+    }
+  }
+  for (let i = 0; i < dedupedWork.length; i++) {
+    const { rep, player, aliases, full, idx } = dedupedWork[i];
     const rec = buildMatchRecord(rep, player, aliases, full);
     if (rec) {
       // NOTE: there is no true per-replay "added to server" timestamp
@@ -19682,11 +19722,11 @@ async function buildGlobalRecordsFromBatches(batchList, onProgress) {
       records.push(rec);
     }
     if ((i + 1) % GLOBAL_RECORDS_CHUNK_SIZE === 0) {
-      if (onProgress) onProgress(i + 1, work.length);
+      if (onProgress) onProgress(i + 1, dedupedWork.length);
       await _yieldToBrowser();
     }
   }
-  if (onProgress) onProgress(work.length, work.length);
+  if (onProgress) onProgress(dedupedWork.length, dedupedWork.length);
   reconcileCrossLinkedDeckLabels(records);
   return records;
 }
@@ -34572,15 +34612,21 @@ async function gateLogin() {
     // returned the unfiltered list. Re-fetch now that we're authenticated
     // so the sidebar reflects this account's actual permissions.
     // loadBatches() also kicks off the sidebar's own lazy S10-roster load
-    // (ensureSidebarDirectoryLoaded, see loadBatches' own comment) — nothing
-    // else needs to be eagerly pulled here. Every page that reads
-    // _globalRecords (Format Data, Top Cards, Leaderboard, Power Rankings,
-    // Home, Study, Card Win Rate, Events, In-Game Tools matchups, ...)
-    // already has its own `if (!_globalRecords.length) await loadGlobalRecords()`
-    // guard and fetches it itself the first time it's actually needed — see
-    // "Make each page fetch only what it needs" below.
+    // (ensureSidebarDirectoryLoaded, see loadBatches' own comment).
     loadBatches();
     checkPendingDtImport();
+    // Per explicit user request: Format Data (and every other page reading
+    // _globalRecords — Top Cards, Leaderboard, Power Rankings, Home, Study,
+    // Card Win Rate, Events, In-Game Tools matchups) should begin loading
+    // as soon as the site is accessed, not wait for whichever page happens
+    // to be clicked into first. Fired here in the BACKGROUND, NOT awaited —
+    // this does not block login/first paint, same non-blocking pattern the
+    // fixes-115 profile-open preload already uses. Each page's own
+    // `if (!_globalRecords.length) await loadGlobalRecords()` guard still
+    // stands and simply finds the data already there (or already in
+    // flight, via the shared `_globalRecordsLoadPromise` single-flight
+    // guard) by the time it's needed.
+    if (!_globalRecords.length) loadGlobalRecords();
   } catch(e) { gateMsg('Network error'); btn.textContent='Sign In'; btn.disabled=false; }
 }
 
@@ -37448,6 +37494,8 @@ async function initAuth() {
         _routeFromURLOnce();
         loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin) — also lazily loads the sidebar's S10 roster data, see its own comment
         checkPendingDtImport();
+        // Background, non-blocking — see the matching comment in gateLogin().
+        if (!_globalRecords.length) loadGlobalRecords();
         return;
       }
     } catch(e) {}
