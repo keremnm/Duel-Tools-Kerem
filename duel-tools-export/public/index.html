@@ -3371,10 +3371,26 @@ function _tabFromURL() {
 // resolve to anything this account can reach gets quietly corrected back
 // to "/" instead, so the address bar never shows a URL whose content it
 // didn't actually get.
+// The ONE place that decides and triggers the very first active tab, now
+// that initApp() itself no longer does (see its own comment on why: so a
+// bookmarked /formatdata-style link doesn't also pay for Home's load just
+// because Home used to switchTab() unconditionally before the real route
+// was known). Called once the account's role is actually confirmed
+// (gateLogin()/initAuth()) — whichever tab this resolves to is the only one
+// whose data fetches fire at all; everything else stays untouched until the
+// user actually clicks into it.
 function _routeFromURLOnce() {
   const tab = _tabFromURL();
-  if (tab && tab !== 'home') switchTab(tab, _navBtnForTab(tab), true);
-  else if (location.pathname !== '/' && !tab) history.replaceState({ tab: 'home' }, '', '/');
+  if (tab && tab !== 'home') { switchTab(tab, _navBtnForTab(tab), true); return; }
+  if (location.pathname !== '/' && !tab) history.replaceState({ tab: 'home' }, '', '/');
+  // applyRoleUI() always runs before this (see gateLogin()/initAuth()) and,
+  // for a 'limited' account, already redirects off Home onto Deck Viewer
+  // (Home's nav tab and sidebar are hidden entirely for that role) — if
+  // something already picked a different active page, respect it instead of
+  // switching back to Home out from under it.
+  const activePage = document.querySelector('.page.on');
+  if (activePage && activePage.id !== 'pg-home') return;
+  switchTab('home', _navBtnForTab('home'), true);
 }
 // Browser back/forward between tabs. e.state is set by switchTab's own
 // pushState above when present (the normal case); falling back to
@@ -4631,9 +4647,28 @@ let _lastVisitedProfileName = null;
 // the directory but has nothing to do with the batch list on the server.
 // Calling loadBatches() again for that would just re-fetch the exact same
 // /api/batches response a second (really: third) time on every single
-// login for no reason — see gateLogin()/initAuth()'s own comments on this.
+// login for no reason — see loadBatches()'s own comment on this.
 function rerenderBatchList() {
   renderBatchList(_lastBatchListCache, (document.getElementById('player-search')||{}).value||'');
+}
+
+// Lazily loads the S10 roster data the sidebar's own player directory (and
+// Home page's GFWL S10 Coverage/Format Snapshot sections) need — called
+// from loadBatches() below rather than unconditionally at login, so a
+// 'limited' account (whose sidebar renderBatchList() never shows the
+// directory at all) never fetches a whole season's roster/schedule data it
+// will never use. gfwlEnsureDataLoaded() caches itself (checks
+// Object.keys(_gfwlData).length first), so calling this from every
+// loadBatches() refresh — not just the first, login-time one — is a cheap
+// no-op once the real fetch has already resolved once this session.
+// `!_authToken` also skips this during initApp()'s own pre-login
+// loadBatches() call (_userRole isn't known to be 'limited' or anything
+// else yet at that point — it's simply unset — so that check alone
+// wouldn't catch it): no sense fetching roster data for an account that
+// might not even end up signed in.
+function ensureSidebarDirectoryLoaded() {
+  if (!_authToken || _userRole === 'limited') return;
+  gfwlEnsureDataLoaded().then(rerenderBatchList);
 }
 
 async function loadBatches() {
@@ -4652,6 +4687,7 @@ async function loadBatches() {
     _lastBatchListCache = list;
     const q = (document.getElementById('player-search')||{value:''}).value || '';
     renderBatchList(list, q);
+    ensureSidebarDirectoryLoaded();
   } catch(e) { console.error('loadBatches:', e); renderBatchList([]); }
 }
 
@@ -23448,15 +23484,20 @@ async function renderStudyPage() {
     filterSec.appendChild(pillWrap);
   }
 
-  // ── RPS summary — fills what used to be a dead-space strip to the right
-  // of the filter card (per explicit feedback circling that empty space).
-  // Scoped by the same filterKeys and capped to the same windowCount as the
-  // Deck Usage section below, so "last N" means one consistent thing across
-  // the whole page.
-  const rpsSec = gfwlMakeSection('RPS SUMMARY — LAST '+_studyState.windowCount+' GAMES');
+  // ── RPS summary — split into independent cards instead of one tall block
+  // (per explicit feedback: "the RPS doesn't have to be all together...
+  // split the rps data to fit below on the left, and on the right so the
+  // space is used properly"). Each piece below is its own card and they all
+  // flow together with Data Filter in ONE dense auto-fill grid (built below
+  // as `topGrid`) — a card that's naturally short (Data Filter) gets
+  // backfilled by whichever RPS card fits in the leftover space instead of
+  // leaving a blank gap under it.
   const rpsData = studyComputeRpsData(player, _activeProfile.batches||[], _studyState.filterKeys, _studyState.windowCount);
+  const rpsCards = [];
   if (!rpsData.total) {
-    rpsSec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:12px', textContent:'No RPS play data on record for the checked seasons/years.' }));
+    const noRpsSec = gfwlMakeSection('RPS SUMMARY — LAST '+_studyState.windowCount+' GAMES');
+    noRpsSec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:12px', textContent:'No RPS play data on record for the checked seasons/years.' }));
+    rpsCards.push(noRpsSec);
   } else {
     // Same 3 breakdowns RPS Analysis's own SUMMARY section shows (reusing
     // its exact S()/mk()/E()/bar() building blocks and .pgrid/.pcard/.tr2
@@ -23464,8 +23505,13 @@ async function renderStudyPage() {
     // of the overall RPS sequence, per explicit feedback that isn't wanted
     // here: this is about what they actually THROW, not who won the RPS.
     const totalPicks = sv(rpsData.picks), totalFp = sv(rpsData.fp);
-    const s2 = S(rpsSec, 'OVERALL PICK DISTRIBUTION  ('+rpsData.rounds+' rounds)');
-    const pg = mk(s2, 'pgrid');
+
+    // Each of these 2 holds a 3-wide .pgrid (Rock/Paper/Scissors side by
+    // side) — spans 2 grid cells so those 3 tiles keep a comfortable width
+    // instead of being squeezed into one narrow column.
+    const pickDistSec = gfwlMakeSection('OVERALL PICK DISTRIBUTION — LAST '+_studyState.windowCount+' GAMES  ('+rpsData.rounds+' rounds)');
+    pickDistSec.style.gridColumn = 'span 2';
+    const pg = mk(pickDistSec, 'pgrid');
     ['Rock','Paper','Scissors'].forEach(pick => {
       const n = rpsData.picks[pick], p = pct(n, totalPicks);
       const card = mk(pg, 'pcard');
@@ -23475,9 +23521,11 @@ async function renderStudyPage() {
       const ar = mk(card, 'ar'); E(ar,'span','After tie:','al');
       ['Rock','Paper','Scissors'].forEach(k => { const ac = mk(ar,'ac'); ac.textContent = IC[k]+' '+(rpsData.abp[pick][k]||0)+'x'; });
     });
+    rpsCards.push(pickDistSec);
 
-    const s3 = S(rpsSec, 'FIRST PICK — WHAT DID THEY OPEN WITH?  ('+totalFp+' games)');
-    const fg = mk(s3, 'pgrid');
+    const firstPickSec = gfwlMakeSection('FIRST PICK — WHAT DID THEY OPEN WITH?  ('+totalFp+' games)');
+    firstPickSec.style.gridColumn = 'span 2';
+    const fg = mk(firstPickSec, 'pgrid');
     ['Rock','Paper','Scissors'].forEach(pick => {
       const n = rpsData.fp[pick], p = pct(n, totalFp);
       const card = mk(fg, 'pcard');
@@ -23485,9 +23533,16 @@ async function renderStudyPage() {
       const ns = mk(card, 'pnum'); E(ns,'span',n+'x','pct'); E(ns,'span',p+'%','ppc');
       bar(card, p, PC[pick], '6px', '0');
     });
+    rpsCards.push(firstPickSec);
 
+    // After-a-tie + the Last N Games dot strip share one compact card — both
+    // small enough on their own that giving each a full separate card would
+    // just create more fragments to pack rather than more clarity. This is
+    // the card most likely to land under Data Filter in the dense grid,
+    // since both are narrow/short.
+    const tailSec = gfwlMakeSection(rpsData.tat > 0 ? 'AFTER A TIE + RECENT GAMES' : 'RECENT GAMES');
     if (rpsData.tat > 0) {
-      const s4 = S(rpsSec, 'AFTER A TIE — 2ND PICK  ('+rpsData.tat+' instances)');
+      const s4 = S(tailSec, 'AFTER A TIE — 2ND PICK  ('+rpsData.tat+' instances)');
       ['Rock','Paper','Scissors'].forEach(pick => {
         const n = rpsData.aft[pick]||0, p = pct(n, rpsData.tat);
         const w = rpsData.aftW[pick]||0, l = rpsData.aftL[pick]||0, t = rpsData.aftT[pick]||0;
@@ -23503,21 +23558,25 @@ async function renderStudyPage() {
         }
       });
     }
-
     const dotsLbl = document.createElement('div');
-    dotsLbl.style.cssText = 'font-size:11px;color:var(--muted);letter-spacing:.1em;margin:12px 0 6px;font-weight:bold';
+    dotsLbl.style.cssText = 'font-size:11px;color:var(--muted);letter-spacing:.1em;margin:'+(rpsData.tat>0?'12px':'0')+' 0 6px;font-weight:bold';
     dotsLbl.textContent = 'LAST '+rpsData.total+' GAMES — MOST RECENT FIRST';
-    rpsSec.appendChild(dotsLbl);
+    tailSec.appendChild(dotsLbl);
     const dotsWrap = document.createElement('div');
     dotsWrap.innerHTML = studyRpsDotsHtml(rpsData.dots);
-    rpsSec.appendChild(dotsWrap);
+    tailSec.appendChild(dotsWrap);
+    rpsCards.push(tailSec);
   }
 
+  // Dense auto-fill grid: Data Filter + every RPS card above flow together
+  // as independent tiles (grid-auto-flow:dense packs a later, smaller card
+  // into any gap left by an earlier, taller one) instead of a rigid 2-column
+  // split where one side's leftover height was just blank page background.
   const topGrid = document.createElement('div');
   topGrid.className = 'study-top-grid';
-  topGrid.style.cssText = 'display:grid;grid-template-columns:1.3fr 1fr;gap:16px;align-items:start;margin-bottom:18px';
+  topGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));grid-auto-flow:dense;align-items:start;gap:16px;margin-bottom:18px';
   topGrid.appendChild(filterSec);
-  topGrid.appendChild(rpsSec);
+  rpsCards.forEach(c => topGrid.appendChild(c));
   out.appendChild(topGrid);
 
   // ── Deck usage window controls + pie + compact recent-matches list ──
@@ -33653,14 +33712,21 @@ async function initApp() {
   // main cause of slow post-sign-in loads: it fires one GET /api/batches/:id
   // per batch, in parallel, for everyone, every time — competing with
   // loadBatches()/loadProfiles() for the same server and connection pool.
-  // Home is the landing page — skipPushState:true because this is just
-  // the pre-auth default (the auth-gate overlay covers it either way); the
-  // REAL URL-based routing decision happens once the account's role is
-  // known, in _routeFromURLOnce() (called from gateLogin()/initAuth()). If
-  // this call pushed state too, it would stomp the incoming URL (e.g.
-  // someone opening a bookmarked /formatdata link) before that later
-  // routing step ever got to read it.
-  switchTab('home', _navBtnForTab('home'), true);
+  // Deliberately does NOT call switchTab('home', ...) (or any tab) here
+  // anymore — pg-home is already the statically-marked-"on" page in the raw
+  // HTML (see its div's class), so nothing visibly changes behind the still-
+  // closed auth gate either way, and calling it here used to mean
+  // loadHomePage() -> homeStartFormatSnapshotCycle()/homeRenderS10Coverage()
+  // fired immediately on EVERY page load, before login, which themselves
+  // trigger loadGlobalRecords() (the full system-wide replay archive) and
+  // gfwlEnsureDataLoaded() (the whole season's GFWL roster) regardless of
+  // whether the visitor ever actually lands on Home (e.g. a bookmarked
+  // /formatdata link) — exactly the "pulling the whole system's data on
+  // every load" behavior this round removes. _routeFromURLOnce() (called
+  // from gateLogin()/initAuth() once the account's role is actually known)
+  // is now the ONLY place that decides and triggers the initial tab —
+  // either the bookmarked route, or Home by default — so a page's data only
+  // ever loads once that page is the one actually being opened.
 }
 
 initApp();
@@ -33726,31 +33792,16 @@ async function gateLogin() {
     // endpoint like GET /api/batches had no way to know who was asking and
     // returned the unfiltered list. Re-fetch now that we're authenticated
     // so the sidebar reflects this account's actual permissions.
+    // loadBatches() also kicks off the sidebar's own lazy S10-roster load
+    // (ensureSidebarDirectoryLoaded, see loadBatches' own comment) — nothing
+    // else needs to be eagerly pulled here. Every page that reads
+    // _globalRecords (Format Data, Top Cards, Leaderboard, Power Rankings,
+    // Home, Study, Card Win Rate, Events, In-Game Tools matchups, ...)
+    // already has its own `if (!_globalRecords.length) await loadGlobalRecords()`
+    // guard and fetches it itself the first time it's actually needed — see
+    // "Make each page fetch only what it needs" below.
     loadBatches();
     checkPendingDtImport();
-    // Eager, non-blocking background load of _globalRecords (every saved
-    // batch's full replay data) right after the essentials above have
-    // already kicked off — NOT awaited, so the Profiles landing page still
-    // appears exactly as fast as before. By the time the user clicks into
-    // Format Data/Top Cards/Matchups/Leaderboard/Power Rankings, this is
-    // either already done (instant render) or close to it; each of those
-    // pages' own `if (!_globalRecords.length) await loadGlobalRecords()`
-    // guard is the fallback if a tab is clicked in the first second or two
-    // before this finishes — it shares this exact in-flight fetch (see
-    // _globalRecordsLoadPromise) rather than starting a second one, and
-    // shows its existing "Loading replay data…" placeholder in the
-    // meantime. A later explicit Recompute still always does a genuine full
-    // refetch regardless of what this populated.
-    loadGlobalRecords();
-    // Same eager-background pattern for the S10 roster data the sidebar
-    // player directory and Home page both need — without this they'd sit
-    // empty/incomplete until the user happened to open GFWL Archive first.
-    // Not force:true — happy to reuse whatever's cached by the time either
-    // of those actually renders. Just a client-side re-render once this
-    // resolves (rerenderBatchList, NOT loadBatches) — the batch list itself
-    // hasn't changed, only which S10 roster names are now known, so there's
-    // no reason to hit GET /api/batches a third time on every single login.
-    gfwlEnsureDataLoaded().then(rerenderBatchList);
   } catch(e) { gateMsg('Network error'); btn.textContent='Sign In'; btn.disabled=false; }
 }
 
@@ -36579,10 +36630,8 @@ async function initAuth() {
         if (gate) gate.remove();
         applyRoleUI();
         _routeFromURLOnce();
-        loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin)
+        loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin) — also lazily loads the sidebar's S10 roster data, see its own comment
         checkPendingDtImport();
-        loadGlobalRecords(); // eager, non-blocking background load — see the matching call in gateLogin() for why
-        gfwlEnsureDataLoaded().then(rerenderBatchList); // ditto, for the S10 roster sidebar/Home data — re-render only, no re-fetch (see gateLogin)
         return;
       }
     } catch(e) {}
