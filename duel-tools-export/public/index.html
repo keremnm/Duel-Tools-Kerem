@@ -29877,92 +29877,93 @@ async function openProfile(player, batches, records, skipPushState) {
   if (_pvMatchesEarly) _pvMatchesEarly.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:20px">Loading '+_escapeHtml(player)+'\'s matches…</div>';
   await new Promise(res => requestAnimationFrame(res));
 
-  // Use _matches directly if this is the active player — fastest and most accurate
-  if (_matches && _matches.length && _activeBatch && _activeBatch.player === player) {
-    // Bug fixed: this used to always reclassify myDeck/oppDeck straight from
-    // raw cards via classifyFromCards() for any non-manual match, silently
-    // throwing away m.myDeckOverride/m.oppDeckOverride — the manual deck-type
-    // correction made via Deck Viewer's own "edit deck type" control
-    // (editDeckType(), DECK_TYPE_LIST). Since this fast path only runs when
-    // the player whose Profile is being opened is ALSO the player currently
-    // loaded in Deck Viewer, this was exactly the common case of "I just
-    // fixed a deck type in Deck Viewer, then checked the Profile page" —
-    // Profile's All Matches list would show the old/raw classified deck
-    // instead of the corrected one, disagreeing with Deck Viewer for the
-    // identical match. buildDeck() (which builds _matches) already resolves
-    // m.myDeck/m.oppDeck to the override when one is set (see its own
-    // `if (m.myDeckOverride) m.myDeck = m.myDeckOverride;` lines) and leaves
-    // them unset otherwise — so preferring m.myDeck/m.oppDeck first, with
-    // m.myDeckOverride/m.oppDeckOverride as a redundant safety net, and only
-    // falling back to classifyFromCards() when neither exists, mirrors
-    // EXACTLY the same override-first precedence Deck Viewer's own match
-    // sidebar uses for its deck label (see the `myDeckLabel` computation in
-    // the sidebar renderer) — making this list match Deck Viewer, not a
-    // second, independently-computed guess.
-    records = _matches.map(m => ({
-      replayId: m.replayId, player, oppName: m.oppName,
-      eventLabel: m.eventLabel || '',
-      // A manual entry (see POST /api/matches/manual) has no card data to
-      // classify a deck from — use the deck it was recorded with instead of
-      // reclassifying from an empty hand, which would just come back Unknown.
-      myDeck:  m.isManual ? (m.myDeck  || 'Unknown') : (m.myDeck  || m.myDeckOverride  || (classifyFromCards(m.allMine)||{dc:'Unknown'}).dc),
-      oppDeck: m.isManual ? (m.oppDeck || 'Unknown') : (m.oppDeck || m.oppDeckOverride || (classifyFromCards(m.allOpp)||{dc:'Unknown'}).dc),
-      matchWon: m.result==='w', matchLost: m.result==='l',
-      result: m.result, score: m.score, myW: m.myW, oppW: m.oppW, draws: m.draws,
-      allMine: m.allMine, allOpp: m.allOpp,
-      allMyCards: m.allMine.map(x=>x.name.toLowerCase()),
-      isManual: !!m.isManual, manualForfeit: !!m.manualForfeit, manualNote: m.manualNote || '',
-    }));
-    // Make sure active batch is in the list
-    if (!batches.find(b => b.id === _activeBatch.id)) batches = [_activeBatch, ...batches];
-  } else {
-    // Resolve full batch data for exactly THIS player's batches via
-    // getBatchesByIds — zero live Postgres round trips (same cheap,
-    // memory-only server read getAllBatchesFull uses), but scoped to only
-    // the ids this profile actually needs instead of every batch for
-    // every player system-wide. The first version of this fix used
-    // getAllBatchesFull() here, which traded N slow per-batch live-DB
-    // round trips for ONE very large whole-system transfer — faster on a
-    // small dataset, but on a server that's accumulated a lot of batches
-    // that single transfer got big and slow enough to make profiles look
-    // freshly broken again. This id-scoped version is the actual fix.
-    const needIds = batches.filter(b => !(b.replays && b.replays.length)).map(b => b.id);
-    const owned = await getBatchesByIds(needIds);
-    const fullById = {};
-    for (const b of owned) fullById[b.id] = b;
-    batches = batches.map(b => (b.replays && b.replays.length > 0) ? b : (fullById[b.id] || b));
-    records = [];
-    // Use cached player registry instead of fetching /players again
-    const _openAliases = (() => {
-      const key = player.toLowerCase();
-      return (window._playerRegistry && window._playerRegistry[key])
-        ? (window._playerRegistry[key].aliases||[]) : [];
-    })();
-    // Yielded every _yieldEvery replays below — a veteran player with a
-    // long history can have thousands of replays here, and buildMatchRecord
-    // isn't free (it can self-heal legacy raw data, classify decks, etc.).
-    // Running that whole loop in one uninterrupted synchronous block used
-    // to freeze the tab for the entire duration with nothing on screen but
-    // the "Loading…" text painted above — long enough, on a big enough
-    // profile, to look indistinguishable from the tab having crashed, and a
-    // long enough main-thread block is exactly the kind of thing that makes
-    // Chrome's own memory/responsiveness watchdogs more likely to actually
-    // kill the tab. A short `setTimeout(0)` yield periodically hands control
-    // back to the browser (paint, GC, input) without changing anything
-    // about what gets built or in what order.
-    const _yieldEvery = 150;
-    let _recBuiltCount = 0;
-    for (const batch of batches) {
-      for (const r of (batch.replays||[])) {
-        // Pass the batch so any still-legacy (raw allPlays, un-migrated)
-        // replay gets self-healed to the fast pre-parsed format right here —
-        // same mechanism as loadGlobalRecords(). Without this, a profile
-        // with old data re-pays the full parse cost on every single open,
-        // by every user, forever.
-        const m = buildMatchRecord(r, player, _openAliases, batch);
-        if (m) records.push(m);
-        if (++_recBuiltCount % _yieldEvery === 0) await new Promise(res => setTimeout(res, 0));
-      }
+  // Resolve full batch data for exactly THIS player's batches — ALWAYS,
+  // freshly, every time a profile is opened. This used to branch into a
+  // "fast path" that reused whatever _matches/_activeBatch were already in
+  // memory whenever they already belonged to this player, on the theory
+  // that they were "fastest and most accurate." Two separate real bugs
+  // traced back to exactly that shortcut:
+  //   1. (fixes-118) The fast path rebuilt myDeck/oppDeck by reclassifying
+  //      raw cards from scratch, silently discarding any myDeckOverride/
+  //      oppDeckOverride set via Deck Viewer's own "edit deck type"
+  //      control — Profile's All Matches list disagreed with Deck Viewer
+  //      for the identical match.
+  //   2. (this round) "see after refresh they load, but then in deck
+  //      viewer they dont" / "refrreshed again and see. its just not
+  //      loading properly" — reported against a player with 2 batches: one
+  //      load showed 174 replays everywhere, the very next refresh showed
+  //      only 15. Root cause was actually TWO compounding bugs below this
+  //      block (see the profileBatch merge further down for the first);
+  //      this one is the resolution path itself: whenever the lightweight
+  //      batch list this profile was opened from didn't already carry full
+  //      replay data, it used to call getBatchesByIds(), which checks
+  //      _allBatchesFullCache FIRST — a whole-system snapshot fetched ONCE
+  //      per session and reused for the rest of it, no matter how stale it
+  //      gets (see getAllBatchesFull()'s own comment). If that snapshot was
+  //      taken earlier in the session (Home's own background preload,
+  //      Format Data, anything) before this player's batch received its
+  //      most recent replays, every entry point into a profile EXCEPT the
+  //      direct /profile/<name> URL (which already used the always-fresh,
+  //      never-cached getBatchesByPlayer() — see _openPlayerFromURL()'s own
+  //      comment) would silently keep serving that stale, smaller replay
+  //      count for the rest of the session. Always resolving through
+  //      getBatchesByPlayer() here — a fresh server round trip scoped to
+  //      just this player, cheap no matter how big the system-wide dataset
+  //      gets (see its own comment) — makes opening a profile behave
+  //      identically and correctly no matter how it was reached, every
+  //      time, not just via a deep link.
+  const _openAliases = (() => {
+    const key = player.toLowerCase();
+    return (window._playerRegistry && window._playerRegistry[key])
+      ? (window._playerRegistry[key].aliases||[]) : [];
+  })();
+  if (batches.some(b => !(b.replays && b.replays.length))) {
+    let fresh = [];
+    try { fresh = await getBatchesByPlayer([player, ..._openAliases]); } catch(e) {}
+    const freshById = {};
+    (fresh||[]).forEach(b => { if (b && b.id) freshById[b.id] = b; });
+    batches = batches.map(b => freshById[b.id] || b);
+    // A batch created/attached to this player after whatever lightweight
+    // list this profile was opened from was captured — include it too, so
+    // a brand new batch shows up without needing a full page reload.
+    (fresh||[]).forEach(b => { if (b && b.id && !batches.some(x => x.id === b.id)) batches.push(b); });
+    // Safety net: anything STILL missing replay data (getBatchesByPlayer
+    // itself failed, or a hidden/legacy batch it didn't return) falls back
+    // to the old id-scoped lookup rather than silently showing partial
+    // data for just that one batch.
+    const stillNeedIds = batches.filter(b => !(b.replays && b.replays.length)).map(b => b.id);
+    if (stillNeedIds.length) {
+      const owned = await getBatchesByIds(stillNeedIds);
+      const fullById = {};
+      for (const b of owned) fullById[b.id] = b;
+      batches = batches.map(b => (b.replays && b.replays.length > 0) ? b : (fullById[b.id] || b));
+    }
+  }
+  records = [];
+  // Yielded every _yieldEvery replays below — a veteran player with a
+  // long history can have thousands of replays here, and buildMatchRecord
+  // isn't free (it can self-heal legacy raw data, classify decks, etc.).
+  // Running that whole loop in one uninterrupted synchronous block used
+  // to freeze the tab for the entire duration with nothing on screen but
+  // the "Loading…" text painted above — long enough, on a big enough
+  // profile, to look indistinguishable from the tab having crashed, and a
+  // long enough main-thread block is exactly the kind of thing that makes
+  // Chrome's own memory/responsiveness watchdogs more likely to actually
+  // kill the tab. A short `setTimeout(0)` yield periodically hands control
+  // back to the browser (paint, GC, input) without changing anything
+  // about what gets built or in what order.
+  const _yieldEvery = 150;
+  let _recBuiltCount = 0;
+  for (const batch of batches) {
+    for (const r of (batch.replays||[])) {
+      // Pass the batch so any still-legacy (raw allPlays, un-migrated)
+      // replay gets self-healed to the fast pre-parsed format right here —
+      // same mechanism as loadGlobalRecords(). Without this, a profile
+      // with old data re-pays the full parse cost on every single open,
+      // by every user, forever.
+      const m = buildMatchRecord(r, player, _openAliases, batch);
+      if (m) records.push(m);
+      if (++_recBuiltCount % _yieldEvery === 0) await new Promise(res => setTimeout(res, 0));
     }
   }
   // No filter active by default on a newly opened profile — show this
@@ -29996,10 +29997,49 @@ async function openProfile(player, batches, records, skipPushState) {
   if (!_globalRecords.length) loadGlobalRecords();
   if (!Object.keys(_gfwlData).length) gfwlEnsureDataLoaded();
 
-  // Load this player's batch into the analyzer (RPS + Deck Viewer)
-  // Use the most recently created batch for this player
-  const profileBatch = batches.filter(b=>b.replays&&b.replays.length).sort((a,b)=>b.createdAt-a.createdAt)[0];
-  if (profileBatch && (!_activeBatch || _activeBatch.id !== profileBatch.id)) {
+  // Load ALL of this player's batches into the analyzer (RPS + Deck Viewer)
+  // as ONE merged synthetic batch. This used to pick just the single
+  // most-recently-created batch with replays and hand THAT alone to Deck
+  // Viewer/RPS Analysis/Study (all three only ever read _activeBatch.replays
+  // directly) — the other half of the "deck viewer doesn't match
+  // profile"/"refreshed again and its just not loading properly" bug
+  // reported this round: a player with more than one batch (this one has 2)
+  // would have Profile's own stat chips/matchup table correctly show ALL of
+  // their records (built from every batch above) while Deck Viewer/RPS/Study
+  // silently only ever showed whichever ONE batch happened to be newest —
+  // for this exact player, 15 replays out of a real 174. `batches` at this
+  // point already has every batch's full replay data resolved above, so
+  // this merge costs nothing extra (no additional fetch) — same
+  // dedupe-by-replayId + "prefer the copy with more info" logic
+  // selectPlayerBatches()'s own multi-batch merge already uses elsewhere in
+  // this file, reused here via the same pickBetterReplayCopy() helper.
+  const batchesWithReplays = batches.filter(b => b.replays && b.replays.length);
+  let profileBatch = null;
+  if (batchesWithReplays.length) {
+    const primary = [...batchesWithReplays].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0))[0];
+    const seenReplayIds = new Set();
+    const mergedReplays = [];
+    for (const b of batchesWithReplays) {
+      for (const r of (b.replays||[])) {
+        if (!seenReplayIds.has(r.replayId)) {
+          seenReplayIds.add(r.replayId);
+          mergedReplays.push(r);
+        } else {
+          const idx = mergedReplays.findIndex(mr => mr.replayId === r.replayId);
+          if (idx >= 0) mergedReplays[idx] = pickBetterReplayCopy(mergedReplays[idx], r);
+        }
+      }
+    }
+    profileBatch = { ...primary, replays: mergedReplays, replayCount: mergedReplays.length, _mergedIds: batchesWithReplays.map(b=>b.id) };
+  }
+  // No more "skip if _activeBatch already looks like this batch" shortcut —
+  // that exact kind of "looks the same, don't bother re-merging" check is
+  // what let a stale/incomplete _activeBatch survive from one profile visit
+  // to the next in the first place (see the big comment above). Re-merging
+  // and re-rendering every time a profile opens is cheap (no network calls —
+  // batches are already resolved above) and guarantees Deck Viewer/RPS
+  // Analysis are always rebuilt from exactly what Profile itself just showed.
+  if (profileBatch) {
     _activeBatch = profileBatch;
     _matches = records.filter(r=>r.allMine); // use already-parsed records
     renderRPS();
@@ -30682,9 +30722,43 @@ async function loadSpecificBatch(batchId) {
 
 function loadProfileBatch() {
   if (!_activeProfile || !_activeProfile.batches.length) return;
-  // Load the most recent batch for this player
-  const latest = _activeProfile.batches.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0))[0];
-  loadSpecificBatch(latest.id);
+  // Merge EVERY one of this player's batches with replay data into one
+  // synthetic batch — same reasoning, and the same dedupe-by-replayId +
+  // pickBetterReplayCopy() merge, as openProfile()'s own profileBatch
+  // block uses. This used to load just the single most-recently-created
+  // batch (loadSpecificBatch(latest.id)) — the "▶ Load into Analyzer"
+  // button's own copy of the exact bug fixed there: a player with more
+  // than one batch would only ever get ONE of them loaded into Deck
+  // Viewer/RPS Analysis this way. _activeProfile.batches already has every
+  // batch's full replay data resolved (openProfile() just finished doing
+  // that), so this is a client-side merge only — no network call.
+  const withReplays = _activeProfile.batches.filter(b => b.replays && b.replays.length);
+  if (!withReplays.length) { st('No replay data for this player yet', 'var(--amber)'); return; }
+  const primary = [...withReplays].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0))[0];
+  const seenReplayIds = new Set();
+  const mergedReplays = [];
+  for (const b of withReplays) {
+    for (const r of (b.replays||[])) {
+      if (!seenReplayIds.has(r.replayId)) {
+        seenReplayIds.add(r.replayId);
+        mergedReplays.push(r);
+      } else {
+        const idx = mergedReplays.findIndex(mr => mr.replayId === r.replayId);
+        if (idx >= 0) mergedReplays[idx] = pickBetterReplayCopy(mergedReplays[idx], r);
+      }
+    }
+  }
+  _activeBatch = { ...primary, replays: mergedReplays, replayCount: mergedReplays.length, _mergedIds: withReplays.map(b=>b.id) };
+  loadBatches();
+  renderRPS();
+  buildDeck();
+  st('Loaded: '+(_activeBatch.player||_activeBatch.name||'batch')+' ('+mergedReplays.length+' replays across '+withReplays.length+' batch'+(withReplays.length!==1?'es':'')+')', 'var(--green)');
+  // Switch to RPS tab
+  const rpsBtn = document.querySelector(".ntab");
+  if (rpsBtn) switchTab('rps', rpsBtn);
+  // Show add panel
+  const ap = document.getElementById('add-panel');
+  if (ap) ap.style.display='block';
 }
 
 
