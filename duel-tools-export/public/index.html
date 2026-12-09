@@ -10424,6 +10424,13 @@ async function selectPlayerBatches(ids) {
     const mergedReplays = [];
     for (const b of batches) {
       for (const r of (b.replays||[])) {
+        // Tag with which real server-side batch this copy actually lives
+        // in — once merged, _activeBatch.id is just whichever batch was
+        // picked "primary" for display; an edit to THIS replay must still
+        // PATCH back to its own real batch id (see resolveReplayOwnerBatchId),
+        // not _activeBatch.id, or the save silently targets the wrong batch
+        // and never sticks for a multi-batch player.
+        r._ownerBatchId = b.id;
         if (!seenIds.has(r.replayId)) {
           seenIds.add(r.replayId);
           mergedReplays.push(r);
@@ -10687,6 +10694,10 @@ async function go() {
         const mergedReplays = [];
         for (const b of [primary, ...orderedBatches.filter(b => b.id !== primary.id)]) {
           for (const r of (b.replays||[])) {
+            // See resolveReplayOwnerBatchId's own comment — tag each copy
+            // with its real owning batch id so a later edit PATCHes back to
+            // where this replay actually lives, not just _activeBatch.id.
+            r._ownerBatchId = b.id;
             if (!seenIds.has(r.replayId)) {
               seenIds.add(r.replayId);
               mergedReplays.push(r);
@@ -10780,7 +10791,11 @@ async function go() {
         _existingEntry.eventLabel = _newLabel;
         _didUpdate = true;
         try {
-          const _saveId = (_activeBatch._mergedIds && _activeBatch._mergedIds[0]) || _activeBatch.id;
+          // Resolve the replay's TRUE owner batch — _mergedIds[0] is just
+          // whichever batch happened to merge first, not necessarily where
+          // this specific replay actually lives (see resolveReplayOwnerBatchId's
+          // own comment).
+          const _saveId = resolveReplayOwnerBatchId(_existingEntry) || _activeBatch.id;
           const _lblRes = await fetch(API+'/batches/'+_saveId+'/replay/'+encodeURIComponent(_idNow)+'/label', {
             method:'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: _newLabel })
           });
@@ -13809,12 +13824,17 @@ function renderRPS() {
       if (!_activeBatch) return;
       if (!confirm('Remove '+notFoundIds.length+' "Player not found" replays from this batch?')) return;
       rmAllBtn.disabled = true; rmAllBtn.textContent = 'Removing…';
+      // Resolve each replay's real owning batch id BEFORE filtering it out
+      // of _activeBatch.replays below — once removed, resolveReplayOwnerBatchId
+      // can no longer find its ._ownerBatchId tag (see that helper's comment).
+      const _ownerByRid = {};
+      notFoundIds.forEach(rid => { _ownerByRid[rid] = resolveReplayOwnerBatchId(rid); });
       _activeBatch.replays = (_activeBatch.replays||[]).filter(r => !notFoundIds.includes(r.replayId));
       _batchLocalEdits = true;
       let failed = 0;
       if (_activeBatch.id && !_activeBatch.id.startsWith('local-')) {
         const deletes = notFoundIds.map(rid =>
-          fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' })
+          fetch(`${API}/batches/${_ownerByRid[rid] || _activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' })
             .then(r => r.ok ? null : rid)
             .catch(() => rid)
         );
@@ -13873,6 +13893,13 @@ function _renderRpsLogList(container, sortedLog, query) {
           if (!_activeBatch) return;
           retryBtn.disabled = true; retryBtn.textContent = '…';
           const rid = item.id;
+          // Resolve BEFORE this replay is filtered out of _activeBatch.replays
+          // below — its ._ownerBatchId tag (if any) lives only on that
+          // object. This is a PATCH-equivalent (re-saving an existing,
+          // already-erroring entry), not a brand-new replay, so it must
+          // land back on the batch that actually owns it — see
+          // resolveReplayOwnerBatchId's own comment.
+          const _ownerId = resolveReplayOwnerBatchId(rid);
           try {
             const result = await loadReplay(rid);
             if (result.timedOut) { retryBtn.disabled=false; retryBtn.textContent='↺'; st('Still timing out — try again later', 'var(--red)'); return; }
@@ -13881,10 +13908,11 @@ function _renderRpsLogList(container, sortedLog, query) {
             const _psa = _ppa ? { games:_ppa.games, allMine:_ppa.allMine, allOpp:_ppa.allOpp, oppName:_ppa.oppName, myW:_ppa.myW, oppW:_ppa.oppW, draws:_ppa.draws, score:_ppa.score, result:_ppa.result } : null;
             _activeBatch.replays = (_activeBatch.replays||[]).filter(r => r.replayId !== rid);
             const _oppName = _ppa ? _ppa.oppName : '';
-            const entry = { replayId:rid, plays:_rpa, allPlays:[], timedOut:false, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psa, eventLabel:(_activeBatch.replays.find(r=>r.replayId===rid)||{}).eventLabel||'' };
+            const entry = { replayId:rid, plays:_rpa, allPlays:[], timedOut:false, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_psa, eventLabel:(_activeBatch.replays.find(r=>r.replayId===rid)||{}).eventLabel||'', _ownerBatchId: _ownerId||undefined };
             _activeBatch.replays.push(entry);
-            if (_activeBatch.id) {
-              try { const _rr = await fetch(`${API}/batches/${_activeBatch.id}/replay`, { method:'POST', headers: authHeaders(), body:JSON.stringify({replayId:rid,plays:_rpa,allPlays:[],timedOut:false,oppName:_oppName,player1:result.player1||null,player2:result.player2||null,parsed:_psa}) }); if(!_rr.ok) console.warn('Retry save failed:', _rr.status); } catch(e){ console.warn('Retry save error:', e.message); }
+            const _targetId = _ownerId || _activeBatch.id;
+            if (_targetId) {
+              try { const _rr = await fetch(`${API}/batches/${_targetId}/replay`, { method:'POST', headers: authHeaders(), body:JSON.stringify({replayId:rid,plays:_rpa,allPlays:[],timedOut:false,oppName:_oppName,player1:result.player1||null,player2:result.player2||null,parsed:_psa}) }); if(!_rr.ok) console.warn('Retry save failed:', _rr.status); } catch(e){ console.warn('Retry save error:', e.message); }
             }
             invalidateReplayDataCaches();
             st('Retry successful: '+rid, 'var(--green)');
@@ -13901,11 +13929,14 @@ function _renderRpsLogList(container, sortedLog, query) {
       xBtn.onclick = async () => {
         if (!_activeBatch) return;
         const rid = item.id;
+        // Resolve before filtering strips its ._ownerBatchId tag (see
+        // resolveReplayOwnerBatchId's own comment).
+        const _ownerId = resolveReplayOwnerBatchId(rid) || _activeBatch.id;
         _activeBatch.replays = (_activeBatch.replays||[]).filter(r => r.replayId !== rid);
         _batchLocalEdits = true;
-        if (_activeBatch.id && !_activeBatch.id.startsWith('local-')) {
+        if (_ownerId && !_ownerId.startsWith('local-')) {
           try {
-            const delRes = await fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' });
+            const delRes = await fetch(`${API}/batches/${_ownerId}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' });
             if (delRes.ok) {
               const delData = await delRes.json();
               if (delData.removed === 0) st('Warning: replay not found on server', 'var(--amber)');
@@ -14082,8 +14113,19 @@ async function retryOneReplay(r) {
     const updateFields = { plays:_rpa, allPlays:[], timedOut:false, player1:result.player1||null, player2:result.player2||null, oppName:_ppa.oppName||'', parsed:_psa };
     if (localReplay) Object.assign(localReplay, updateFields);
 
-    if (_activeBatch.id) {
-      const saveRes = await fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(rid)}`, {
+    // Resolve the batch this replay actually lives in on the server — for a
+    // multi-batch player, _activeBatch is a merge (see openProfile()/
+    // selectPlayerBatches()'s own merge blocks) and _activeBatch.id is just
+    // whichever batch got picked "primary" for display, not necessarily
+    // where THIS replay's real record lives. PATCHing the wrong batch id
+    // here is exactly how a refresh can show success in the UI (the
+    // in-memory `localReplay` above really did update) while the edit never
+    // actually reaches the server record Profile/Format Data re-read from —
+    // the refresh "doesn't stick."
+    const _ownerBatchId = resolveReplayOwnerBatchId(localReplay || rid) || _activeBatch.id;
+
+    if (_ownerBatchId) {
+      const saveRes = await fetch(`${API}/batches/${_ownerBatchId}/replay/${encodeURIComponent(rid)}`, {
         method:'PATCH', headers: authHeaders(), body: JSON.stringify(updateFields)
       });
       if (!saveRes.ok) return { ok:false, error:'Re-fetched OK but save to server failed' };
@@ -14093,7 +14135,7 @@ async function retryOneReplay(r) {
     // deck charts, round reports) reflect the fix immediately if that season
     // is re-opened this session, without needing a full page reload.
     window._gfwlBatchCache = window._gfwlBatchCache || {};
-    window._gfwlBatchCache[_activeBatch.id] = _activeBatch;
+    window._gfwlBatchCache[_ownerBatchId] = _activeBatch;
 
     // Also drop the system-wide caches Profile/Deck Viewer/RPS/Study (via
     // _allBatchesFullCache) and Format Data (via _globalRecords) read from —
@@ -14443,9 +14485,10 @@ function buildDeck() {
         delBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--dim);font-family:monospace;font-size:10px;padding:1px 6px;border-radius:3px;cursor:pointer;flex-shrink:0';
         delBtn.onclick = async () => {
           if (!confirm('Remove replay '+r.replayId+' from batch?')) return;
+          const _ownerId = resolveReplayOwnerBatchId(r) || _activeBatch.id;
           _activeBatch.replays = (_activeBatch.replays||[]).filter(rep => rep.replayId !== r.replayId);
-          if (_activeBatch.id) {
-            await fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(r.replayId)}`, { method:'DELETE', headers: authHeaders() }).catch(()=>{});
+          if (_ownerId) {
+            await fetch(`${API}/batches/${_ownerId}/replay/${encodeURIComponent(r.replayId)}`, { method:'DELETE', headers: authHeaders() }).catch(()=>{});
           }
           invalidateReplayDataCaches();
           row.remove();
@@ -14505,8 +14548,16 @@ async function fetchCardImageUrl(serial, name) {
 async function reparseReplay(replayId) {
   if (!_activeBatch || _activeBatch.isTemp) return false;
   try {
+    // Resolve which real server-side batch this replay actually lives in —
+    // for a multi-batch player _activeBatch is a merge (see
+    // resolveReplayOwnerBatchId's own comment) and _activeBatch.id is just
+    // whichever batch got picked "primary" for display; GETting/PATCHing
+    // the wrong batch id here either 404s ("Replay not found in batch" even
+    // though it really does exist, just under a different batch) or saves
+    // nowhere useful.
+    const _ownerBatchId = resolveReplayOwnerBatchId(replayId) || _activeBatch.id;
     // Get the batch to find stored allPlays
-    const batchRes = await fetch(API+'/batches/'+_activeBatch.id, { headers: authHeaders() });
+    const batchRes = await fetch(API+'/batches/'+_ownerBatchId, { headers: authHeaders() });
     const batch = await batchRes.json();
     const replay = (batch.replays||[]).find(r => r.replayId === replayId);
     if (!replay) { st('Replay not found in batch', 'var(--red)'); return false; }
@@ -14544,7 +14595,7 @@ async function reparseReplay(replayId) {
     const parsedStore = { games:parsed.games, allMine:parsed.allMine, allOpp:parsed.allOpp,
       oppName:parsed.oppName, myW:parsed.myW, oppW:parsed.oppW, draws:parsed.draws,
       score:parsed.score, result:parsed.result };
-    const saveRes = await fetch(API+'/batches/'+_activeBatch.id+'/replay/'+encodeURIComponent(replayId)+'/parsed', {
+    const saveRes = await fetch(API+'/batches/'+_ownerBatchId+'/replay/'+encodeURIComponent(replayId)+'/parsed', {
       method:'PATCH', headers: authHeaders(),
       body: JSON.stringify({ parsed: parsedStore })
     });
@@ -19841,6 +19892,31 @@ function invalidateReplayDataCaches() {
   invalidateAllBatchesFullCache();
   _globalRecords = [];
   _globalRecordsLoadPromise = null;
+}
+
+// When _activeBatch is a merge of several real server-side batches
+// (_mergedIds has more than one id — see selectPlayerBatches()/go()'s
+// add-to-existing-batch path/openProfile()/loadProfileBatch()'s own merge
+// blocks, which each now tag every merged replay with ._ownerBatchId at
+// merge time), a given replay inside _activeBatch.replays can actually
+// live on the SERVER under any one of those batch ids — _activeBatch.id
+// itself is just whichever batch happened to be picked "primary" for
+// display. PATCHing an EXISTING replay's edit (refresh, re-parse, a
+// deck-type/result/year override, a delete, ...) to _activeBatch.id
+// blindly is only correct for a replay that happens to live in the
+// primary batch; for any replay that actually lives in one of the OTHER
+// merged batches it either 404s or silently lands nowhere useful — which
+// is exactly how "the refresh succeeds in the UI but doesn't stick" can
+// happen for any player with more than one batch. Always resolve through
+// this helper before PATCHing/DELETEing an existing replay; it falls back
+// to _activeBatch.id for an untagged replay (the ordinary single-batch
+// case, or a replay merged before this tagging existed in a given
+// session) so nothing regresses for the common case.
+function resolveReplayOwnerBatchId(replayOrId) {
+  const r = (typeof replayOrId === 'string')
+    ? (_activeBatch && (_activeBatch.replays||[]).find(x => x.replayId === replayOrId))
+    : replayOrId;
+  return (r && r._ownerBatchId) || (_activeBatch && _activeBatch.id) || null;
 }
 
 // Full batch objects (WITH replays) for ONLY the batches belonging to one
@@ -25270,7 +25346,8 @@ async function addToBatch() {
     try {
       if (newLabel && newLabel !== rep.eventLabel) {
         rep.eventLabel = newLabel;
-        const _labelRes = await fetch(API+'/batches/'+_activeBatch.id+'/replay/'+encodeURIComponent(id)+'/label', {
+        const _labelOwnerId = resolveReplayOwnerBatchId(rep) || _activeBatch.id;
+        const _labelRes = await fetch(API+'/batches/'+_labelOwnerId+'/replay/'+encodeURIComponent(id)+'/label', {
           method:'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: newLabel })
         });
         if (!_labelRes.ok) throw new Error('label update HTTP '+_labelRes.status);
@@ -25367,9 +25444,12 @@ function saveEventLabel(bar, match, label) {
     const r = _activeBatch.replays.find(r => r.replayId === match.replayId);
     if (r) {
       r.eventLabel = label;
-      // Use lightweight PATCH endpoint — just update the label, no replay data needed
+      // Use lightweight PATCH endpoint — just update the label, no replay data needed.
+      // resolveReplayOwnerBatchId: for a multi-batch (merged) player, this
+      // replay's real server batch may not be _activeBatch.id itself.
+      const _ownerId = resolveReplayOwnerBatchId(r) || _activeBatch.id;
       try {
-        fetch(API+'/batches/'+_activeBatch.id+'/replay/'+match.replayId+'/label', {
+        fetch(API+'/batches/'+_ownerId+'/replay/'+match.replayId+'/label', {
           method:'PATCH', headers:authHeaders(),
           body: JSON.stringify({ eventLabel: label })
         }).then(() => invalidateReplayDataCaches());
@@ -30092,6 +30172,10 @@ async function openProfile(player, batches, records, skipPushState) {
     const mergedReplays = [];
     for (const b of batchesWithReplays) {
       for (const r of (b.replays||[])) {
+        // See resolveReplayOwnerBatchId's own comment — tag each copy with
+        // its real owning batch id so a later edit PATCHes back to where
+        // this replay actually lives, not just _activeBatch.id.
+        r._ownerBatchId = b.id;
         if (!seenReplayIds.has(r.replayId)) {
           seenReplayIds.add(r.replayId);
           mergedReplays.push(r);
@@ -30811,6 +30895,10 @@ function loadProfileBatch() {
   const mergedReplays = [];
   for (const b of withReplays) {
     for (const r of (b.replays||[])) {
+      // See resolveReplayOwnerBatchId's own comment — tag each copy with
+      // its real owning batch id so a later edit PATCHes back to where
+      // this replay actually lives, not just _activeBatch.id.
+      r._ownerBatchId = b.id;
       if (!seenReplayIds.has(r.replayId)) {
         seenReplayIds.add(r.replayId);
         mergedReplays.push(r);
@@ -30858,11 +30946,16 @@ async function retryFailed(btn) {
     const _oppName2 = [result.player1, result.player2].filter(Boolean).find(u=>!_isP2(u)) || '';
     const _existing2 = (_activeBatch.replays||[]).find(r=>r.replayId===result.id);
     const _evLabel2 = (_existing2 && _existing2.eventLabel) || '';
+    // Resolve before filtering strips _existing2's ._ownerBatchId tag — this
+    // is re-saving an existing (previously timed-out) replay, not creating
+    // a brand-new one, so it must land back on the batch that actually owns
+    // it for a multi-batch (merged) player — see resolveReplayOwnerBatchId.
+    const _ownerId2 = resolveReplayOwnerBatchId(_existing2 || result.id) || _activeBatch.id;
 
     _activeBatch.replays = (_activeBatch.replays||[]).filter(r=>r.replayId!==result.id);
-    _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,player1:result.player1||null,player2:result.player2||null,oppName:_oppName2,parsed:_ps2,eventLabel:_evLabel2});
+    _activeBatch.replays.push({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,player1:result.player1||null,player2:result.player2||null,oppName:_oppName2,parsed:_ps2,eventLabel:_evLabel2,_ownerBatchId:_ownerId2||undefined});
     try {
-      await fetch(`${API}/batches/${_activeBatch.id}/replay`, {
+      await fetch(`${API}/batches/${_ownerId2}/replay`, {
         method:'POST', headers: authHeaders(),
         body: JSON.stringify({replayId:result.id,plays:_rp2,allPlays:[],timedOut:result.timedOut,player1:result.player1||null,player2:result.player2||null,oppName:_oppName2,parsed:_ps2,eventLabel:_evLabel2})
       });
@@ -30897,11 +30990,21 @@ This fixes replays that were cross-linked from other players' batches.
 Continue?`;
   if (!confirm(msg)) return;
   try {
-    const res = await fetch(`${API}/batches/${_activeBatch.id}/cleanup`, { method:'POST' });
-    const data = await res.json();
-    if (data.removed > 0) {
+    // /cleanup operates on one whole batch server-side — for a multi-batch
+    // (merged) _activeBatch (see resolveReplayOwnerBatchId's own comment),
+    // its own .id is only the "primary" constituent, so run this against
+    // EVERY merged batch id, not just that one.
+    const _cleanupIds = (_activeBatch._mergedIds && _activeBatch._mergedIds.length) ? _activeBatch._mergedIds : [_activeBatch.id];
+    let totalRemoved = 0, totalKept = 0;
+    for (const bid of _cleanupIds) {
+      const res = await fetch(`${API}/batches/${bid}/cleanup`, { method:'POST' });
+      const data = await res.json();
+      totalRemoved += (data.removed||0);
+      totalKept += (data.kept||0);
+    }
+    if (totalRemoved > 0) {
       invalidateReplayDataCaches();
-      st(`Cleaned batch — removed ${data.removed} invalid replay(s), ${data.kept} remain`, 'var(--green)');
+      st(`Cleaned batch — removed ${totalRemoved} invalid replay(s), ${totalKept} remain`, 'var(--green)');
       // Reload the batch
       await loadSpecificBatch(_activeBatch.id);
     } else {
@@ -30947,13 +31050,24 @@ async function cleanBatchFromDeck() {
   }).map(r => r.replayId);
 
   if (mismatchedReplayIds.length === 0 && _activeBatch.id && !_activeBatch.id.startsWith('local-')) {
-    // Fall back to server cleanup which may catch things client missed
+    // Fall back to server cleanup which may catch things client missed.
+    // /cleanup operates on one whole batch server-side — for a multi-batch
+    // (merged) player (see resolveReplayOwnerBatchId's own comment),
+    // _activeBatch.id alone is only the "primary" batch, so run it against
+    // EVERY constituent batch id, not just that one, or a mismatched replay
+    // sitting in one of the other merged batches would never get cleaned.
+    const _cleanupIds = (_activeBatch._mergedIds && _activeBatch._mergedIds.length) ? _activeBatch._mergedIds : [_activeBatch.id];
     try {
-      const res = await fetch(`${API}/batches/${_activeBatch.id}/cleanup`, { method:'POST' });
-      const data = await res.json();
-      if (data.removed > 0) {
+      let totalRemoved = 0, totalKept = 0;
+      for (const bid of _cleanupIds) {
+        const res = await fetch(`${API}/batches/${bid}/cleanup`, { method:'POST' });
+        const data = await res.json();
+        totalRemoved += (data.removed||0);
+        totalKept += (data.kept||0);
+      }
+      if (totalRemoved > 0) {
         invalidateReplayDataCaches();
-        st(`Cleaned — removed ${data.removed} invalid replay(s), ${data.kept} remain`, 'var(--green)');
+        st(`Cleaned — removed ${totalRemoved} invalid replay(s), ${totalKept} remain`, 'var(--green)');
         _batchLocalEdits = false;
         await selectBatch(_activeBatch.id);
       } else {
@@ -30967,6 +31081,11 @@ async function cleanBatchFromDeck() {
     st('No invalid replays found — batch is clean ✓', 'var(--green)'); return;
   }
 
+  // Resolve each mismatched replay's real owning batch id BEFORE filtering
+  // it out below strips its ._ownerBatchId tag (see resolveReplayOwnerBatchId).
+  const _mismatchOwnerByRid = {};
+  mismatchedReplayIds.forEach(rid => { _mismatchOwnerByRid[rid] = resolveReplayOwnerBatchId(rid); });
+
   // Remove locally
   _activeBatch.replays = (_activeBatch.replays||[]).filter(r => !mismatchedReplayIds.includes(r.replayId));
   _batchLocalEdits = true;
@@ -30975,7 +31094,7 @@ async function cleanBatchFromDeck() {
   let serverFailed = 0;
   if (_activeBatch.id && !_activeBatch.id.startsWith('local-')) {
     const deletes = mismatchedReplayIds.map(rid =>
-      fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' })
+      fetch(`${API}/batches/${_mismatchOwnerByRid[rid] || _activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' })
         .then(r => r.ok ? null : rid).catch(() => rid)
     );
     const results = await Promise.all(deletes);
@@ -31001,9 +31120,13 @@ async function removeTimedOutReplays() {
   if (!timedOut.length) return;
   if (!confirm(`Remove ${timedOut.length} timed-out replay(s) from this batch?`)) return;
   for (const rid of timedOut) {
+    // Resolve before filtering strips this replay's ._ownerBatchId tag —
+    // see resolveReplayOwnerBatchId's own comment (matters for a
+    // multi-batch/merged player).
+    const _ownerId = resolveReplayOwnerBatchId(rid) || _activeBatch.id;
     _activeBatch.replays = _activeBatch.replays.filter(r => r.replayId !== rid);
-    if (_activeBatch.id) {
-      try { await fetch(`${API}/batches/${_activeBatch.id}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' }); } catch(e) {}
+    if (_ownerId) {
+      try { await fetch(`${API}/batches/${_ownerId}/replay/${encodeURIComponent(rid)}`, { method:'DELETE' }); } catch(e) {}
     }
   }
   invalidateReplayDataCaches();
@@ -31042,19 +31165,23 @@ async function manualRetryTimedOut() {
     // Update eventLabel from the stored timed-out replay
     const _existingReplay = _activeBatch.replays.find(r => r.replayId === result.id);
     const _eventLabel = (_existingReplay && _existingReplay.eventLabel) || '';
+    // Resolve BEFORE the filter below strips this replay's ._ownerBatchId tag —
+    // see resolveReplayOwnerBatchId's own comment (matters for a
+    // multi-batch/merged player, e.g. a 2-batch profile).
+    const _ownerId = resolveReplayOwnerBatchId(_existingReplay || result.id) || _activeBatch.id;
 
     _activeBatch.replays = _activeBatch.replays.filter(r => r.replayId !== result.id);
 
     if (result.timedOut) {
       // Still timing out — put it back as timed-out, keep event label
-      _activeBatch.replays.push({ replayId:result.id, plays:_rp5, allPlays:[], timedOut:true, player1:null, player2:null, oppName:'', parsed:null, eventLabel:_eventLabel });
+      _activeBatch.replays.push({ replayId:result.id, plays:_rp5, allPlays:[], timedOut:true, player1:null, player2:null, oppName:'', parsed:null, eventLabel:_eventLabel, _ownerBatchId:_ownerId||undefined });
       stillFailing.push(result.id);
       st(`${i+1}/${timedOut.length} still timed out, continuing…`, 'var(--amber)');
     } else {
-      _activeBatch.replays.push({ replayId:result.id, plays:_rp5, allPlays:[], timedOut:false, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_ps5, eventLabel:_eventLabel });
+      _activeBatch.replays.push({ replayId:result.id, plays:_rp5, allPlays:[], timedOut:false, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_ps5, eventLabel:_eventLabel, _ownerBatchId:_ownerId||undefined });
       // Save to server
       try {
-        await fetch(`${API}/batches/${_activeBatch.id}/replay`, {
+        await fetch(`${API}/batches/${_ownerId}/replay`, {
           method: 'POST', headers: authHeaders(),
           body: JSON.stringify({ replayId:result.id, plays:_rp5, allPlays:[], timedOut:false, player1:result.player1||null, player2:result.player2||null, oppName:_oppName, parsed:_ps5, eventLabel:_eventLabel })
         });
