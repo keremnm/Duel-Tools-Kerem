@@ -29879,14 +29879,34 @@ async function openProfile(player, batches, records, skipPushState) {
 
   // Use _matches directly if this is the active player — fastest and most accurate
   if (_matches && _matches.length && _activeBatch && _activeBatch.player === player) {
+    // Bug fixed: this used to always reclassify myDeck/oppDeck straight from
+    // raw cards via classifyFromCards() for any non-manual match, silently
+    // throwing away m.myDeckOverride/m.oppDeckOverride — the manual deck-type
+    // correction made via Deck Viewer's own "edit deck type" control
+    // (editDeckType(), DECK_TYPE_LIST). Since this fast path only runs when
+    // the player whose Profile is being opened is ALSO the player currently
+    // loaded in Deck Viewer, this was exactly the common case of "I just
+    // fixed a deck type in Deck Viewer, then checked the Profile page" —
+    // Profile's All Matches list would show the old/raw classified deck
+    // instead of the corrected one, disagreeing with Deck Viewer for the
+    // identical match. buildDeck() (which builds _matches) already resolves
+    // m.myDeck/m.oppDeck to the override when one is set (see its own
+    // `if (m.myDeckOverride) m.myDeck = m.myDeckOverride;` lines) and leaves
+    // them unset otherwise — so preferring m.myDeck/m.oppDeck first, with
+    // m.myDeckOverride/m.oppDeckOverride as a redundant safety net, and only
+    // falling back to classifyFromCards() when neither exists, mirrors
+    // EXACTLY the same override-first precedence Deck Viewer's own match
+    // sidebar uses for its deck label (see the `myDeckLabel` computation in
+    // the sidebar renderer) — making this list match Deck Viewer, not a
+    // second, independently-computed guess.
     records = _matches.map(m => ({
       replayId: m.replayId, player, oppName: m.oppName,
       eventLabel: m.eventLabel || '',
       // A manual entry (see POST /api/matches/manual) has no card data to
       // classify a deck from — use the deck it was recorded with instead of
       // reclassifying from an empty hand, which would just come back Unknown.
-      myDeck:  m.isManual ? (m.myDeck  || 'Unknown') : (classifyFromCards(m.allMine)||{dc:'Unknown'}).dc,
-      oppDeck: m.isManual ? (m.oppDeck || 'Unknown') : (classifyFromCards(m.allOpp)||{dc:'Unknown'}).dc,
+      myDeck:  m.isManual ? (m.myDeck  || 'Unknown') : (m.myDeck  || m.myDeckOverride  || (classifyFromCards(m.allMine)||{dc:'Unknown'}).dc),
+      oppDeck: m.isManual ? (m.oppDeck || 'Unknown') : (m.oppDeck || m.oppDeckOverride || (classifyFromCards(m.allOpp)||{dc:'Unknown'}).dc),
       matchWon: m.result==='w', matchLost: m.result==='l',
       result: m.result, score: m.score, myW: m.myW, oppW: m.oppW, draws: m.draws,
       allMine: m.allMine, allOpp: m.allOpp,
