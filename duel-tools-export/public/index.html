@@ -23054,6 +23054,14 @@ let _studyState = {
   filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS),
   deckRank: 0,
   oppDeckFilter: '',
+  // When true, the Expected Decklist section switches from the normal
+  // Main/Side reconstruction (see studyBuildExpectedDecklist) to the G2/G3
+  // post-board reconstruction (see studyBuildG2G3Decklist) — "what did they
+  // actually run once the match reached Game 2/3 against this matchup,"
+  // built ONLY from cards observed in Game 2/3 of tracked replays, not from
+  // saved pre-board decklists. Reset on profile open, same as deckRank/
+  // oppDeckFilter below.
+  g2g3Mode: false,
 };
 
 // ── Team lookup: "Current (S10) or Last Team" ───────────────────────────
@@ -23338,6 +23346,95 @@ async function studyBuildExpectedDecklist(playerName, deckType, records, oppDeck
   };
 }
 
+// ── G2/G3 (post-board) decklist builder ─────────────────────────────────
+// A different question than studyBuildExpectedDecklist above: not "what do
+// they normally main," but "what did they actually have in play once a
+// tracked match against this specific matchup reached Game 2 or 3" — the
+// real post-sideboard 40, for this opponent deck specifically. Per explicit
+// request: "only looks at scrapes of g2/g3 and based on matchup gives an
+// output of the main deck in that g2/g3."
+//
+// Deliberately does NOT touch saved YDK decklists as evidence here (unlike
+// the Main/Side builder above) — a saved decklist is the single PRE-board
+// 40, the same for every opponent, so it can't tell us anything
+// matchup-specific about what got sided in/out for Game 2/3. This is built
+// entirely from buildMatchRecord's own per-game `myCards`/`myCardsQty`
+// (see studyCardGameNums' own comment on that shape), restricted to games
+// with gameNum >= 2 — i.e. matches that were actually tracked reaching a
+// decisive Game 2 or Game 3, not just "won 2-0 and never sided."
+// matches/oppDeckFilter/filterKeys scoping is identical to
+// studyBuildExpectedDecklist so switching modes doesn't also change which
+// underlying records are in play.
+async function studyBuildG2G3Decklist(playerName, deckType, records, oppDeckFilter, filterKeys) {
+  const matches = (records||[]).filter(r => (r.myDeck||'Unknown') === deckType && (!oppDeckFilter || r.oppDeck === oppDeckFilter));
+
+  const cand = {}; // lowercase name -> { name, id, qty, gameCount }
+  let sourceGameCount = 0, sourceMatchCount = 0;
+  matches.forEach(m => {
+    const g2g3Games = (m.games||[]).filter(g => g.gameNum >= 2 && g.myCards && g.myCards.length);
+    if (!g2g3Games.length) return;
+    sourceMatchCount++;
+    // allMine carries this match's own real card names/ids (whole-match,
+    // not per-game) — used purely to recover proper casing + a passcode for
+    // each lowercase key in myCards, same lookup mergeCardsFromMatches does.
+    const idMap = {};
+    (m.allMine||[]).forEach(c => { const k = (c.name||'').toLowerCase(); if (k && !idMap[k]) idMap[k] = c; });
+    g2g3Games.forEach(g => {
+      sourceGameCount++;
+      const qtyMap = g.myCardsQty || {};
+      new Set(g.myCards||[]).forEach(key => {
+        if (!key) return;
+        if (!cand[key]) {
+          const known = idMap[key];
+          cand[key] = { name: known ? known.name : key, id: known ? (known.id||null) : null, qty: 1, gameCount: 0 };
+        }
+        const c = cand[key];
+        if (!c.id && idMap[key] && idMap[key].id) c.id = idMap[key].id;
+        const qty = qtyMap[key] || 1;
+        if (qty > c.qty) c.qty = qty;
+        c.gameCount++;
+      });
+    });
+  });
+
+  const all = Object.values(cand);
+  // Rank by how consistently a card showed up across the G2/G3 games that
+  // actually got tracked for this matchup — not just "ever seen once."
+  const sorted = all.sort((a,b) => b.gameCount - a.gameCount || b.qty - a.qty);
+
+  function fill(list, target) {
+    const picked = []; let total = 0; let i = 0;
+    for (; i < list.length; i++) {
+      const c = list[i];
+      if (total >= target) break;
+      const qty = Math.max(1, Math.min(c.qty || 1, banLimit(c.name), target - total));
+      if (qty <= 0) continue;
+      picked.push({ name: c.name, id: c.id, qty });
+      total += qty;
+    }
+    return { picked, total, leftover: list.slice(i).map(c => ({ name: c.name, id: c.id, qty: 1 })) };
+  }
+
+  const deckFill = fill(sorted, STUDY_MAIN_TARGET);
+  const possibleExtra = deckFill.leftover.slice(0, STUDY_POSSIBLE_SIDE_COUNT);
+
+  const needIds = [...deckFill.picked, ...possibleExtra].filter(c => !c.id);
+  if (needIds.length) {
+    try {
+      const r = await fetch('https://db.ygoprodeck.com/api/v7/cardinfo.php?name='+needIds.slice(0,50).map(c=>encodeURIComponent(c.name)).join('%7C'));
+      const d = await r.json();
+      (d.data||[]).forEach(cd => { const entry = needIds.find(x => x.name.toLowerCase() === cd.name.toLowerCase()); if (entry) entry.id = cd.id; });
+    } catch(e) {}
+  }
+
+  return {
+    deck: sortCardsByTypeThenName(deckFill.picked, c => c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : ''),
+    possibleExtra,
+    deckTotal: deckFill.total,
+    sourceMatchCount, sourceGameCount,
+  };
+}
+
 // ── Tech Cards ───────────────────────────────────────────────────────────
 // Format-wide inclusion rate for a card within one deck type (across EVERY
 // player's decided matches tracked for that deck, not just this player's)
@@ -23490,7 +23587,7 @@ async function renderStudyPage() {
   const player = _activeProfile.player;
   if (playerLbl) playerLbl.textContent = player;
   if (_studyState.player !== player) {
-    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS), deckRank: 0, oppDeckFilter: '' };
+    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS), deckRank: 0, oppDeckFilter: '', g2g3Mode: false };
   }
   const records = _activeProfile.records || [];
 
@@ -23799,11 +23896,21 @@ async function renderStudyPage() {
   rankRow.appendChild(oppWrap);
   oppWrap.querySelector('select').onchange = function() { _studyState.oppDeckFilter = this.value; renderStudyPage(); };
 
+  // Toggle between the normal pre-board Main/Side reconstruction and the
+  // G2/G3 post-board one (studyBuildG2G3Decklist) — "what did they actually
+  // play once the match reached Game 2/3 against this matchup," built only
+  // from Game 2/3 replay evidence, not saved pre-board decklists.
+  const g2g3Wrap = document.createElement('label');
+  g2g3Wrap.style.cssText = 'display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;margin-left:4px;white-space:nowrap';
+  g2g3Wrap.innerHTML = '<input type="checkbox" id="study-g2g3-toggle" style="cursor:pointer"'+(_studyState.g2g3Mode?' checked':'')+'/> G2/G3 Decklist (post-board)';
+  rankRow.appendChild(g2g3Wrap);
+  g2g3Wrap.querySelector('input').onchange = function() { _studyState.g2g3Mode = this.checked; renderStudyPage(); };
+
   const deckMatches = deckMatchesAll.filter(r => !_studyState.oppDeckFilter || r.oppDeck === _studyState.oppDeckFilter);
 
   const builderOut = document.createElement('div');
   builderOut.style.cssText = 'margin-top:10px';
-  builderOut.innerHTML = '<div style="color:var(--muted);font-size:11px">Building expected decklist for '+_escapeHtml(selectedDeck)+'…</div>';
+  builderOut.innerHTML = '<div style="color:var(--muted);font-size:11px">Building '+(_studyState.g2g3Mode?'Game 2/3 (post-board) decklist':'expected decklist')+' for '+_escapeHtml(selectedDeck)+'…</div>';
   sec3.appendChild(builderOut);
 
   const sec4 = gfwlMakeSection('TECH CARDS');
@@ -23835,49 +23942,76 @@ async function renderStudyPage() {
     buildGrid(grid, cards, 'S', false, badgeFn||null);
   }
 
-  studyBuildExpectedDecklist(player, selectedDeck, filteredRecords, _studyState.oppDeckFilter, _studyState.filterKeys).then(built => {
-    builderOut.innerHTML = '';
-    const summary = document.createElement('div');
-    summary.style.cssText = 'font-size:13px;color:var(--text);line-height:1.6;margin-bottom:10px';
-    const gfwlOnlySelected = [..._studyState.filterKeys].every(k => isGFWLSeason(k));
-    summary.innerHTML = 'Main: <span style="color:'+(built.mainTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.mainTotal+' / '+STUDY_MAIN_TARGET+'</span> &nbsp; Side: <span style="color:'+(built.sideTotal>=STUDY_SIDE_TARGET?'var(--green)':'var(--amber)')+'">'+built.sideTotal+' / '+STUDY_SIDE_TARGET+'</span> — reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) for '+_escapeHtml(selectedDeck)+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+'.' +
-      (built.sourceDecklistCount===0 && gfwlOnlySelected ? '<br><span style="color:var(--dim)">ℹ Only GFWL season(s) are checked above — GFWL seasons have no saved decklists on file, only parsed replay data, so this is built from replays alone.</span>' : '') +
-      ((built.mainTotal<STUDY_MAIN_TARGET||built.sideTotal<STUDY_SIDE_TARGET) ? '<br><span style="color:var(--amber)">⚠ Incomplete — not enough tracked data to fill every slot. More replays or a saved decklist for this deck would improve it.</span>' : '');
-    builderOut.appendChild(summary);
-    if (!built.main.length && !built.side.length) {
-      builderOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No card data available to reconstruct a decklist for this deck type.' }));
-      return;
-    }
-    // Main/Side render as real card-image tiles immediately — the most-
-    // represented deck (default rank 1st) loads its tiles automatically on
-    // open, and clicking a different ranked deck re-builds and re-renders
-    // these tiles right away, no extra click needed.
-    //
-    // Split visually in half, per explicit feedback: Main (always up to 40
-    // cards = 4 rows of 10 at the Study-scoped 60px tile size) on the left
-    // in a column sized to fit exactly 10 tiles per row, Side + Possible
-    // Side stacked on the right in the remaining width — rather than all
-    // three stacked full-width one under another.
-    const deckCols = document.createElement('div');
-    deckCols.className = 'study-deck-cols';
-    deckCols.style.cssText = 'display:grid;grid-template-columns:630px 1fr;gap:24px;align-items:start;margin-top:4px';
-    const mainCol = document.createElement('div');
-    const sideCol = document.createElement('div');
-    sideCol.style.cssText = 'border-left:1px solid var(--border);padding-left:24px';
-    deckCols.appendChild(mainCol);
-    deckCols.appendChild(sideCol);
-    builderOut.appendChild(deckCols);
-    studyTileRow(mainCol, 'MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')', built.main.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
-    studyTileRow(sideCol, 'SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')', built.side.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
-    if (built.possibleSide.length) {
-      studyTileRow(sideCol, 'POSSIBLE SIDE CARDS — lower representation', built.possibleSide.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
-    }
-    const genBtn = document.createElement('button');
-    genBtn.textContent = '🖼 Generate Expected Decklist Image';
-    genBtn.style.cssText = 'margin-top:12px;background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:6px 14px;border-radius:6px;cursor:pointer';
-    genBtn.onclick = () => studyRenderExpectedDecklistWindow(player, selectedDeck, built);
-    builderOut.appendChild(genBtn);
-  });
+  if (_studyState.g2g3Mode) {
+    // ── G2/G3 (post-board) mode ─────────────────────────────────────────
+    studyBuildG2G3Decklist(player, selectedDeck, filteredRecords, _studyState.oppDeckFilter, _studyState.filterKeys).then(built => {
+      builderOut.innerHTML = '';
+      const summary = document.createElement('div');
+      summary.style.cssText = 'font-size:13px;color:var(--text);line-height:1.6;margin-bottom:10px';
+      summary.innerHTML = 'Game 2/3 Decklist: <span style="color:'+(built.deckTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.deckTotal+' / '+STUDY_MAIN_TARGET+'</span> — reconstructed from '+built.sourceGameCount+' tracked Game 2/3 (across '+built.sourceMatchCount+' match(es)) for '+_escapeHtml(selectedDeck)+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+'.' +
+        (!_studyState.oppDeckFilter ? '<br><span style="color:var(--dim)">ℹ No specific opponent deck is selected above — this combines Game 2/3 data against every opponent faced. Pick an opponent deck in the "vs" dropdown for a matchup-specific reconstruction.</span>' : '') +
+        (built.deckTotal<STUDY_MAIN_TARGET ? '<br><span style="color:var(--amber)">⚠ Incomplete — not enough tracked Game 2/3 data to fill all 40 slots. More replays that reach Game 2/3 against this matchup would improve it. Unlike the normal Expected Decklist above, this mode does not fall back to saved pre-board decklists — a Game 2/3 reconstruction has to come from actual sided games.</span>' : '');
+      builderOut.appendChild(summary);
+      if (!built.deck.length) {
+        builderOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No tracked replays have reached Game 2 or 3 for this deck'+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+' yet.' }));
+        return;
+      }
+      studyTileRow(builderOut, 'GAME 2/3 DECKLIST ('+built.deckTotal+'/'+STUDY_MAIN_TARGET+')', built.deck.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+      if (built.possibleExtra.length) {
+        studyTileRow(builderOut, 'ALSO SEEN IN GAME 2/3 — lower representation', built.possibleExtra.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
+      }
+      const genBtn = document.createElement('button');
+      genBtn.textContent = '🖼 Generate Decklist Image';
+      genBtn.style.cssText = 'margin-top:12px;background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:6px 14px;border-radius:6px;cursor:pointer';
+      genBtn.onclick = () => studyRenderG2G3DecklistWindow(player, selectedDeck, _studyState.oppDeckFilter, built);
+      builderOut.appendChild(genBtn);
+    });
+  } else {
+    // ── Normal pre-board Main/Side mode ─────────────────────────────────
+    studyBuildExpectedDecklist(player, selectedDeck, filteredRecords, _studyState.oppDeckFilter, _studyState.filterKeys).then(built => {
+      builderOut.innerHTML = '';
+      const summary = document.createElement('div');
+      summary.style.cssText = 'font-size:13px;color:var(--text);line-height:1.6;margin-bottom:10px';
+      const gfwlOnlySelected = [..._studyState.filterKeys].every(k => isGFWLSeason(k));
+      summary.innerHTML = 'Main: <span style="color:'+(built.mainTotal>=STUDY_MAIN_TARGET?'var(--green)':'var(--amber)')+'">'+built.mainTotal+' / '+STUDY_MAIN_TARGET+'</span> &nbsp; Side: <span style="color:'+(built.sideTotal>=STUDY_SIDE_TARGET?'var(--green)':'var(--amber)')+'">'+built.sideTotal+' / '+STUDY_SIDE_TARGET+'</span> — reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) for '+_escapeHtml(selectedDeck)+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+'.' +
+        (built.sourceDecklistCount===0 && gfwlOnlySelected ? '<br><span style="color:var(--dim)">ℹ Only GFWL season(s) are checked above — GFWL seasons have no saved decklists on file, only parsed replay data, so this is built from replays alone.</span>' : '') +
+        ((built.mainTotal<STUDY_MAIN_TARGET||built.sideTotal<STUDY_SIDE_TARGET) ? '<br><span style="color:var(--amber)">⚠ Incomplete — not enough tracked data to fill every slot. More replays or a saved decklist for this deck would improve it.</span>' : '');
+      builderOut.appendChild(summary);
+      if (!built.main.length && !built.side.length) {
+        builderOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No card data available to reconstruct a decklist for this deck type.' }));
+        return;
+      }
+      // Main/Side render as real card-image tiles immediately — the most-
+      // represented deck (default rank 1st) loads its tiles automatically on
+      // open, and clicking a different ranked deck re-builds and re-renders
+      // these tiles right away, no extra click needed.
+      //
+      // Split visually in half, per explicit feedback: Main (always up to 40
+      // cards = 4 rows of 10 at the Study-scoped 60px tile size) on the left
+      // in a column sized to fit exactly 10 tiles per row, Side + Possible
+      // Side stacked on the right in the remaining width — rather than all
+      // three stacked full-width one under another.
+      const deckCols = document.createElement('div');
+      deckCols.className = 'study-deck-cols';
+      deckCols.style.cssText = 'display:grid;grid-template-columns:630px 1fr;gap:24px;align-items:start;margin-top:4px';
+      const mainCol = document.createElement('div');
+      const sideCol = document.createElement('div');
+      sideCol.style.cssText = 'border-left:1px solid var(--border);padding-left:24px';
+      deckCols.appendChild(mainCol);
+      deckCols.appendChild(sideCol);
+      builderOut.appendChild(deckCols);
+      studyTileRow(mainCol, 'MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')', built.main.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+      studyTileRow(sideCol, 'SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')', built.side.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+      if (built.possibleSide.length) {
+        studyTileRow(sideCol, 'POSSIBLE SIDE CARDS — lower representation', built.possibleSide.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
+      }
+      const genBtn = document.createElement('button');
+      genBtn.textContent = '🖼 Generate Expected Decklist Image';
+      genBtn.style.cssText = 'margin-top:12px;background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:6px 14px;border-radius:6px;cursor:pointer';
+      genBtn.onclick = () => studyRenderExpectedDecklistWindow(player, selectedDeck, built);
+      builderOut.appendChild(genBtn);
+    });
+  }
 
   studyComputeTechCards(selectedDeck, deckMatches).then(result => {
     techOut.innerHTML = '';
@@ -23952,6 +24086,55 @@ function studyRenderExpectedDecklistWindow(playerName, deckType, built) {
     sectionHtml(built.main)+
     '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin:18px 0 8px;border-bottom:1px solid #333;padding-bottom:4px">SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')</div>'+
     sectionHtml(built.side)+
+    '<script>'+fallbackScript+'<\/script></body></html>');
+  win.document.close();
+}
+
+// Same printable-popup pattern as studyRenderExpectedDecklistWindow above,
+// for the G2/G3 (post-board) mode — one section instead of Main/Side, since
+// this `built` is already the single post-sideboard 40 for one matchup, not
+// a pre-board Main/Side split. sectionHtml is duplicated rather than shared
+// with studyRenderExpectedDecklistWindow's own copy (it's a nested function
+// there, not hoisted to outer scope) — same "don't touch working code to
+// extract a shared helper" call made elsewhere in this file.
+function studyRenderG2G3DecklistWindow(playerName, deckType, oppDeckFilter, built) {
+  const SECTION_NAMES = ['MONSTERS', 'SPELLS', 'TRAPS', 'OTHER'];
+  function sectionHtml(cards) {
+    const bySection = [[], [], [], []];
+    cards.forEach(c => {
+      const cardType = c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : '';
+      bySection[cardTypeSortOrder(cardType)].push(c);
+    });
+    let html = '';
+    SECTION_NAMES.forEach((label, i) => {
+      const sec = bySection[i];
+      if (!sec.length) return;
+      const count = sec.reduce((a,c)=>a+c.qty,0);
+      const exp = []; sec.forEach(c => { for (let k=0;k<c.qty;k++) exp.push(c); });
+      const tiles = exp.map(c => {
+        const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
+        return imgId
+          ? '<img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover;margin:2px;vertical-align:top"/>'
+          : '<div style="width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box">'+_escapeHtml(c.name)+'</div>';
+      }).join('');
+      html += '<div style="margin-bottom:16px"><div style="font-size:13px;font-weight:700;color:#00e596;letter-spacing:2px;margin-bottom:6px">'+label+' ('+count+')</div><div style="line-height:0">'+tiles+'</div></div>';
+    });
+    return html || '<div style="color:#666;font-size:11px">None reconstructed.</div>';
+  }
+
+  const win = window.open('', '_blank', 'width=900,height=800');
+  if (!win) { st('Allow popups', 'var(--amber)'); return; }
+  const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
+  const matchupLabel = oppDeckFilter ? (' vs ' + _escapeHtml(oppDeckFilter)) : ' (all opponents combined)';
+  const disclosure = built.deckTotal < STUDY_MAIN_TARGET
+    ? '<div style="color:#f5a623;font-size:11px;margin-bottom:12px">⚠ Incomplete reconstruction — '+built.deckTotal+'/'+STUDY_MAIN_TARGET+'. Based on '+built.sourceGameCount+' tracked Game 2/3 (across '+built.sourceMatchCount+' match(es)); not a confirmed decklist. Built from Game 2/3 replay evidence only — no saved pre-board decklist is used here.</div>'
+    : '<div style="color:#8a8a9a;font-size:11px;margin-bottom:12px">Reconstructed from '+built.sourceGameCount+' tracked Game 2/3 (across '+built.sourceMatchCount+' match(es)) — a best-effort estimate, not a confirmed decklist.</div>';
+  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+_escapeHtml(playerName)+' — '+_escapeHtml(deckType)+' Game 2/3</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:8px}@media print{.btn{display:none}body{padding:0}}</style></head><body>'+
+    '<div class="hdr">📖 '+_escapeHtml(playerName)+' — '+_escapeHtml(deckType)+' Game 2/3'+matchupLabel+'</div>'+
+    disclosure+
+    '<button class="btn" onclick="window.print()">Print / Save as Image</button>'+
+    '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">GAME 2/3 DECKLIST ('+built.deckTotal+'/'+STUDY_MAIN_TARGET+')</div>'+
+    sectionHtml(built.deck)+
     '<script>'+fallbackScript+'<\/script></body></html>');
   win.document.close();
 }
