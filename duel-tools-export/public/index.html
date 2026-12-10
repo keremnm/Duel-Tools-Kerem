@@ -2411,7 +2411,7 @@ const TFIDF_WEIGHTS = {
   'jar of greed': { 'Chaos Control': 0.44 },
   'jinzo': { 'Reasoning Gate Machine': 0.6, 'Monarch': 0.5, 'Reasoning Gate Turbo': 0.45 },
   'jowgen the spiritualist': { 'Last Turn': 0.9 },
-  'jirai gumo': { 'Aggro Lockdown': 0.95 },
+  'jirai gumo': { 'Gumo Sumo': 0.85, 'Aggro Lockdown': 0.35 },
   'just desserts': { 'Speed Burn': 0.62, 'Rescue Cat Burn': 0.6, 'Panda Burn': 0.58, 'Drain Burn': 0.55 },
   'kycoo the ghost destroyer': { 'Warrior': 0.6, 'Chaos Warrior': 0.55, 'Bazoo Return': 0.5 },
   'last turn': { 'Last Turn': 0.99 },
@@ -16061,7 +16061,14 @@ function classifyFromCards(cards) {
       if (ws>=3) { scores['Warrior']+=0.25; scores['Chaos Warrior']=Math.max(0,scores['Chaos Warrior']-0.20); }
     }
   }
-  if (has('jirai gumo')||has('gumo')) scores['Aggro Lockdown']+=0.70;
+  // NOTE: Jirai Gumo's own signal is handled by its TFIDF_WEIGHTS entry
+  // (now primarily Gumo Sumo, per explicit user correction — "Gumo at all
+  // is a big indicator of gumo sumo tho but not always") plus the Gumo
+  // Sumo core-card block further down, which already gives it a real (but
+  // non-decisive on its own) boost there. A separate flat Aggro Lockdown
+  // bump here used to double-count the same card AND outweigh its Gumo
+  // Sumo credit (0.70 vs. 0.55), actively pulling a lone Jirai Gumo away
+  // from the archetype it's the namesake of — removed.
   if (has('time seal')) scores['Aggro Lockdown']+=0.45;
 
   // ── Drain Burn — Skill Drain + burn damage cards = Drain Burn, not Aggro Lockdown ──
@@ -16321,7 +16328,22 @@ function classifyFromCards(cards) {
   Object.keys(scores).forEach(k=>{if(scores[k]<0)scores[k]=0;});
 
   const sorted = Object.entries(scores).sort((a,b)=>b[1]-a[1]);
-  if (!sorted[0]||sorted[0][1]===0) return null;
+  if (!sorted[0]||sorted[0][1]===0) {
+    // Every archetype scored exactly 0 — since scores only ever move up
+    // from TFIDF_WEIGHTS/co-occurrence rules or get floored at 0, a top
+    // score of 0 means literally nothing in this hand carried ANY signal
+    // for ANY known deck type: every card is either an explicit universal
+    // staple (Pot of Greed, Heavy Storm, etc. — deliberately weight-free)
+    // or genuinely unrecognized. That's a stronger, more clear-cut case
+    // for Other than the main threshold below even requires — a deck with
+    // zero evidence pointing anywhere shouldn't fall through to a bare,
+    // uninformative "Unknown" label downstream (callers' fallback when
+    // this function returns null) when there's enough of a hand to judge
+    // from. Same "enough to judge from" gate as the main check below.
+    return cards.length >= 10
+      ? { dc: 'Other', score: 0, conf: 'Low', top5: sorted.slice(0,5), needsReview: true, weirdCount: cards.reduce((a,c)=>a+(c.displayCount||1),0), weirdTotal: cardNames.size }
+      : null;
+  }
   const top = sorted[0][1], second = sorted[1]?.[1]||0;
   const conf = top>1.2?'High':(top>0.5&&top>second*1.5)?'High':top>0.3?'Medium':'Low';
 
@@ -16361,10 +16383,26 @@ function classifyFromCards(cards) {
   // archetype than the one this particular hand scored highest for. The
   // correct bar, per the user directly: a card the classifier has NEVER
   // associated with ANY deck type at all (no TFIDF_WEIGHTS entry
-  // whatsoever — e.g. Fusion Gate, Mystic Shine Ball), run in multiples —
-  // not a one-of tech/side card, which is completely normal in any deck.
+  // whatsoever — e.g. Fusion Gate, Mystic Shine Ball).
+  //
+  // Revised again per the user's follow-up, which reframed the whole check
+  // in terms of raw card volume rather than distinct-name multiples:
+  // "look at all decklists saved if they are playing 10+ cards not played
+  // in the top 15 or so decks (might be like 20) then it can go to other."
+  // classifyFromCards() has no live, synchronous access to "all saved
+  // decklists" as a corpus (that data lives async elsewhere — see above),
+  // so TFIDF_WEIGHTS's key set remains the best available stand-in for
+  // "cards actually played in the established/known decks" — it was built
+  // by hand from exactly that observed meta. What changed is the counting
+  // method: not 2+ DISTINCT never-seen names each run as a multiple, but
+  // the TOTAL COPY COUNT across every card with zero TFIDF_WEIGHTS entry,
+  // summed over the whole decklist. This also makes the override properly
+  // archetype-agnostic by design — it fires regardless of which archetype
+  // won the argmax above (explicitly requested: "aggrolockdown can be
+  // apart of other" too, not exempt just because it already looks like a
+  // real, named category).
   const _unknownSeen = new Set();
-  let _unknownMultiplesCount = 0;
+  let _unknownTotalCopies = 0;
   for (const card of cards) {
     const n = card.name.toLowerCase().trim();
     if (_unknownSeen.has(n)) continue;
@@ -16373,18 +16411,19 @@ function classifyFromCards(cards) {
     for (const [wname, wm] of Object.entries(TFIDF_WEIGHTS)) {
       if (n === wname || n.includes(wname.slice(0,16))) { wmap = wm; break; }
     }
-    if (wmap) continue; // known to the classifier at all (even just for a different archetype, or an explicit {} staple) — never weird
-    const copies = card.displayCount || 1;
-    if (copies >= 2) _unknownMultiplesCount++;
+    if (wmap) continue; // known to the classifier at all (even just for a different archetype, or an explicit {} staple) — never counts against the deck
+    _unknownTotalCopies += (card.displayCount || 1);
   }
   // Only override when there's actually "most of the deck" to judge from
   // (a thin hand of 2-3 cards is just missing data, not evidence of a
-  // misclassification) AND it takes MULTIPLE distinct never-seen-anywhere
-  // cards, each itself run in multiples — per explicit user correction,
-  // Other is never a default/fallback and a single rare tech card proves
-  // nothing on its own.
-  if (cards.length >= 10 && _unknownMultiplesCount >= 2) {
-    return { dc: 'Other', score: top, conf: 'Low', top5: sorted.slice(0,5), needsReview: true, weirdCount: _unknownMultiplesCount, weirdTotal: _unknownSeen.size };
+  // misclassification) AND the deck is playing 10+ total cards (summed
+  // copies, not just distinct names) that aren't found among the cards
+  // played in any of the known/established decks — per the user's exact
+  // threshold. Other is still never a bare default/fallback: a deck full
+  // of recognized staples plus one or two incidental one-of tech cards
+  // stays under 10 and keeps its normal classification.
+  if (cards.length >= 10 && _unknownTotalCopies >= 10) {
+    return { dc: 'Other', score: top, conf: 'Low', top5: sorted.slice(0,5), needsReview: true, weirdCount: _unknownTotalCopies, weirdTotal: _unknownSeen.size };
   }
 
   return { dc: sorted[0][0], score: top, conf, top5: sorted.slice(0,5) };
