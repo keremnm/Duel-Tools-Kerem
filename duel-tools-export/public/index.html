@@ -35837,7 +35837,39 @@ function loadAdminToolsSection(el) {
     '</div>' +
     '<button id="admin-unknown-dates-btn" class="btn-go" onclick="adminScanUnknownEventDates()" style="font-size:14px;padding:10px 18px">🔍 Scan for Unknown Event Dates</button>' +
     '<div id="admin-unknown-dates-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
-    '<div id="admin-unknown-dates-list" style="display:flex;flex-direction:column;margin-top:4px"></div>';
+    '<div id="admin-unknown-dates-list" style="display:flex;flex-direction:column;margin-top:4px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>DB Ladder Scrape</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'Imports a compiled list of DuelingBook ladder matches (captured by the lobby watcher) ' +
+        'and attaches each replay to the right player profile, creating a new public profile ' +
+        'automatically when the target player has no profile/alias yet. Every replay is tagged ' +
+        'with event ID <b>DBLADDER-&lt;year&gt;</b>, and the year+month are saved as that replay\'s ' +
+        'Year (the same field the "Set Year" tool elsewhere already uses, just with the real month ' +
+        'instead of always Jan 1) so matches sort by actual recency, not just by year — the ' +
+        'opponent\'s profile (if they have one) picks the match up automatically via this app\'s ' +
+        'existing cross-linking, so only ONE profile per match needs to be resolved here. ' +
+        'Re-running with the same rows is safe — a replay already saved under the target\'s batch ' +
+        'is skipped, never duplicated.' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--dim);margin-top:8px;font-family:monospace">' +
+        'One match per line: <b>replayId, targetName, opponentName, ranked|unranked, year, month</b> ' +
+        '(month as 1-12 — comma or tab separated; a header row is fine and auto-skipped).' +
+      '</div>' +
+    '</div>' +
+    '<textarea id="dbladder-import-input" placeholder="e.g.\nABCDEF123, Mirage666, SomeOpponent, ranked, 2026, 3\nGHIJKL456, SuperDuck, AnotherOpponent, unranked, 2026, 11" ' +
+      'style="width:100%;min-height:120px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:8px;border-radius:6px;box-sizing:border-box;resize:vertical"></textarea>' +
+    '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
+      '<button id="dbladder-import-btn" class="btn-go" onclick="dbLadderImportRun()" style="font-size:14px;padding:10px 18px">▶ Run Import</button>' +
+      '<label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" id="dbladder-import-dryrun"/> Dry run (resolve/log only, no writes)' +
+      '</label>' +
+    '</div>' +
+    '<div id="dbladder-import-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
+    '<div id="dbladder-import-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:360px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>';
 }
 
 async function adminBackfillCardTiming() {
@@ -36294,6 +36326,236 @@ async function adminResolveUnknownEventDate(saveBtn) {
     alert('Error saving date for ' + code + ': ' + e.message);
     saveBtn.disabled = false;
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// DB LADDER SCRAPE — imports a compiled list of DuelingBook ladder matches
+// (one row per match: replayId, targetName, opponentName, ranked/unranked,
+// year) captured by the separate lobby-watcher process, and attaches each
+// replay to the right player profile. See the Admin Tools panel's own
+// description above for the full behavior; this is the parsing + run logic.
+//
+// Row shape, deliberately asymmetric (targetName / opponentName, not just
+// player1/player2): only targetName is ever auto-created a new profile when
+// missing — the watcher only emits a row because targetName matched our
+// known players/aliases list OR the current DB Rankings Top 200 snapshot,
+// so that side is always something we explicitly want tracked. opponentName
+// is NOT auto-created — most opponents are neither, and this app's existing
+// server-side crossLinkReplay() (see flEventImportRun's identical save call)
+// already mirrors the match onto the opponent's profile for free if THEY
+// separately turn out to already have one. A match between two tracked
+// players should be emitted by the watcher as two rows (once per target)
+// rather than relying on cross-linking both directions.
+// ══════════════════════════════════════════════════════════════════════
+
+// Parses the pasted/uploaded DB Ladder Scrape list into row objects.
+// Tolerant of comma OR tab separation, blank lines, and an optional header
+// row (detected by the first cell not matching a plausible DuelingBook
+// replay id — real ids are alphanumeric with no spaces; a header's first
+// cell is a word like "replayId" or "replay_id" which still matches that
+// shape, so the header is instead recognized by its year column not being a
+// 4-digit number).
+function dbLadderParseRows(text) {
+  const rows = [];
+  const errors = [];
+  const lines = (text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    const cells = raw.split(/\t|,/).map(s => s.trim());
+    if (cells.length < 6) {
+      if (i === 0) continue; // tolerate a short/garbled header line silently
+      errors.push({ line: i + 1, raw, reason: 'Expected 6 columns (replayId, targetName, opponentName, ranked/unranked, year, month), got ' + cells.length });
+      continue;
+    }
+    const [replayId, targetName, opponentName, matchTypeRaw, yearRaw, monthRaw] = cells;
+    if (!/^\d{4}$/.test(yearRaw)) {
+      // Not a valid 4-digit year — almost certainly a header row (e.g.
+      // "Year" in that column) rather than a malformed data row, since every
+      // real row's watcher-written year is always a plain 4-digit number.
+      if (i === 0) continue;
+      errors.push({ line: i + 1, raw, reason: 'Year column ("' + yearRaw + '") is not a 4-digit year' });
+      continue;
+    }
+    const year = parseInt(yearRaw, 10);
+    const month = parseInt(monthRaw, 10);
+    if (!month || month < 1 || month > 12) {
+      if (i === 0) continue; // header row (e.g. "Month") — same tolerance as the year column above
+      errors.push({ line: i + 1, raw, reason: 'Month column ("' + monthRaw + '") is not 1-12' });
+      continue;
+    }
+    const matchType = /unrank/i.test(matchTypeRaw) ? 'unranked' : 'ranked';
+    if (!replayId || !targetName) {
+      errors.push({ line: i + 1, raw, reason: 'Missing replayId or targetName' });
+      continue;
+    }
+    rows.push({ replayId, targetName, opponentName: opponentName || '', matchType, year, month, lineNo: i + 1 });
+  }
+  return { rows, errors };
+}
+
+// Resolves a target player name to an existing profile (exact name/alias
+// match, then a single-confident close-name match that also saves the new
+// handle as an alias — same two-step flFindMatchingProfileKeys logic
+// flEventImportRun uses for FL bracket builders), auto-creating a new public
+// profile only when genuinely nothing matches. Mirrors flEventImportRun's
+// own "no existing profile → create one" block (see its comment there for
+// why this is safe to do unattended: every downstream step then runs
+// through the exact same "already has a profile" path as a pre-existing
+// match, no separate pending/promotion logic needed).
+async function dbLadderResolveTarget(name, batchIdByRegKey, log) {
+  const key = name.trim().toLowerCase();
+  if (batchIdByRegKey[key]) {
+    const reg = window._playerRegistry[key] || { name, aliases: [] };
+    return { batchId: batchIdByRegKey[key], playerName: reg.name || name, aliases: reg.aliases || [], created: false };
+  }
+  const closeKeys = flFindMatchingProfileKeys(name);
+  if (closeKeys.length === 1) {
+    const matchKey = closeKeys[0];
+    const reg = (window._playerRegistry && window._playerRegistry[matchKey]) || { name: matchKey, aliases: [] };
+    const profileName = reg.name || matchKey;
+    const batchId = batchIdByRegKey[matchKey] || batchIdByRegKey[profileName.toLowerCase()];
+    if (batchId) {
+      const mergedAliases = [...new Set([...(reg.aliases || []), name])];
+      try {
+        await fetch(API + '/players/' + encodeURIComponent(profileName) + '/aliases', { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases }) });
+        await fetch(API + '/batches/' + batchId, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases }) });
+        if (!window._playerRegistry) window._playerRegistry = {};
+        window._playerRegistry[matchKey] = { ...reg, name: profileName, aliases: mergedAliases };
+        batchIdByRegKey[key] = batchId;
+        log('<span style="color:var(--blue)">🔗 ' + _escapeHtml(name) + ' looks like existing profile <b>' + _escapeHtml(profileName) + '</b> (close name match) — saving "' + _escapeHtml(name) + '" as a new alias.</span>');
+        return { batchId, playerName: profileName, aliases: mergedAliases, created: false };
+      } catch (e) {
+        log('<span style="color:var(--amber)">⚠ Found a close name match for ' + _escapeHtml(name) + ' (' + _escapeHtml(profileName) + ') but failed to save the alias: ' + _escapeHtml(e.message) + '. Creating a separate new profile instead.</span>');
+      }
+    }
+  } else if (closeKeys.length > 1) {
+    const candidateNames = closeKeys.map(k => (window._playerRegistry[k] || {}).name || k);
+    log('<span style="color:var(--amber)">❓ ' + _escapeHtml(name) + ' is a close name match to ' + closeKeys.length + ' existing profiles (' + candidateNames.map(_escapeHtml).join(', ') + ') — not sure which, if any, so creating a separate new profile rather than guessing.</span>');
+  }
+  // Genuinely no match (or an ambiguous one skipped above) — create a real,
+  // visible profile right now, same POST /api/batches a manual "Create new
+  // batch" import uses.
+  const cbRes = await fetch(API + '/batches', {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ name, player: name, aliases: [] }),
+  });
+  if (!cbRes.ok) {
+    const errData = await cbRes.json().catch(() => ({}));
+    throw new Error('Could not create a profile for ' + name + ': ' + (errData.error || ('HTTP ' + cbRes.status)));
+  }
+  const newBatch = await cbRes.json();
+  if (!window._playerRegistry) window._playerRegistry = {};
+  window._playerRegistry[key] = { name, aliases: [] };
+  batchIdByRegKey[key] = newBatch.id;
+  log('<span style="color:var(--blue)">＋ ' + _escapeHtml(name) + ': no existing profile — created a new public profile.</span>');
+  return { batchId: newBatch.id, playerName: name, aliases: [], created: true };
+}
+
+async function dbLadderImportRun() {
+  const inputEl = document.getElementById('dbladder-import-input');
+  const btn = document.getElementById('dbladder-import-btn');
+  const statusEl = document.getElementById('dbladder-import-status');
+  const logEl = document.getElementById('dbladder-import-log');
+  const dryRun = document.getElementById('dbladder-import-dryrun').checked;
+  const { rows, errors } = dbLadderParseRows(inputEl.value);
+
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  const log = (html) => { const d = document.createElement('div'); d.innerHTML = html; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; };
+
+  if (errors.length) {
+    for (const e of errors) log('<span style="color:var(--red)">⚠ Line ' + e.line + ': ' + _escapeHtml(e.reason) + ' — "' + _escapeHtml(e.raw) + '"</span>');
+  }
+  if (!rows.length) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = errors.length ? 'No valid rows parsed — see errors below.' : 'Paste a list of matches first.';
+    return;
+  }
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading player registry and existing batches…';
+
+  let allBatches = [];
+  try {
+    allBatches = await getAllBatchesFull(true);
+  } catch (e) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Failed to load batches: ' + e.message;
+    if (btn) { btn.disabled = false; btn.textContent = '▶ Run Import'; }
+    return;
+  }
+  const batchIdByRegKey = {};
+  const existingReplayIdsByBatch = {};
+  allBatches.forEach(b => {
+    const names = [(b.player || '').trim().toLowerCase(), ...((b.aliases || []).map(a => (a || '').trim().toLowerCase()))];
+    names.forEach(n => { if (n && !batchIdByRegKey[n]) batchIdByRegKey[n] = b.id; });
+    existingReplayIdsByBatch[b.id] = new Set((b.replays || []).map(r => r.replayId));
+  });
+
+  let created = 0, attached = 0, skippedDup = 0, errorCount = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    statusEl.textContent = 'Processing ' + (i + 1) + '/' + rows.length + ' — ' + row.targetName + ' (' + row.replayId + ')…';
+    let resolved;
+    try {
+      resolved = dryRun
+        ? { batchId: batchIdByRegKey[row.targetName.trim().toLowerCase()] || '(would create)', playerName: row.targetName, aliases: [], created: !batchIdByRegKey[row.targetName.trim().toLowerCase()] }
+        : await dbLadderResolveTarget(row.targetName, batchIdByRegKey, log);
+    } catch (e) {
+      log('<span style="color:var(--red)">✗ ' + _escapeHtml(row.targetName) + ' (' + _escapeHtml(row.replayId) + '): ' + _escapeHtml(e.message) + '</span>');
+      errorCount++;
+      continue;
+    }
+    if (resolved.created) created++;
+
+    if (!dryRun && existingReplayIdsByBatch[resolved.batchId] && existingReplayIdsByBatch[resolved.batchId].has(row.replayId)) {
+      log('<span style="color:var(--muted)">↷ ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved on this profile — skipped.</span>');
+      skippedDup++;
+      continue;
+    }
+
+    const eventLabel = 'DBLADDER-' + row.year;
+    // Same yearOverride field the existing "Set Year" tool uses elsewhere
+    // (see applyYearOverride) — that tool only ever lets an admin pick a
+    // year and silently stores "<year>-01-01", since it has no better date
+    // to offer. Here the watcher DOES know the real month a match was
+    // played, so storing "<year>-<month>-01" instead costs nothing (every
+    // existing consumer already slices to the first 4 characters for
+    // "year") while making DB Ladder matches sort by actual recency rather
+    // than all landing on a fake January 1st.
+    const yearOverrideValue = row.year + '-' + String(row.month).padStart(2, '0') + '-01';
+    if (dryRun) {
+      log('<span style="color:var(--green)">(dry run) would attach ' + row.replayId + ' → <b>' + _escapeHtml(resolved.playerName) + '</b> (vs ' + _escapeHtml(row.opponentName || '?') + ', ' + row.matchType + ') as ' + eventLabel + ' (' + yearOverrideValue + ')' + (resolved.created ? ' — new profile' : '') + '</span>');
+      continue;
+    }
+    try {
+      const r = await flFetchAndParseReplay(row.replayId, resolved.playerName, resolved.aliases, eventLabel, '');
+      if (r.timedOut) {
+        log('<span style="color:var(--red)">✗ ' + row.replayId + ': failed to load from DuelingBook.</span>');
+        errorCount++;
+        continue;
+      }
+      const saveRes = await fetch(API + '/batches/' + resolved.batchId + '/replay', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ ...r.data, yearOverride: yearOverrideValue }),
+      });
+      if (!saveRes.ok) throw new Error('HTTP ' + saveRes.status);
+      if (!existingReplayIdsByBatch[resolved.batchId]) existingReplayIdsByBatch[resolved.batchId] = new Set();
+      existingReplayIdsByBatch[resolved.batchId].add(row.replayId);
+      attached++;
+      log('<span style="color:var(--green)">✓ ' + row.replayId + ' → <b>' + _escapeHtml(resolved.playerName) + '</b> (vs ' + _escapeHtml(row.opponentName || '?') + ', ' + row.matchType + ') as ' + eventLabel + (resolved.created ? ' — new profile' : '') + (r.mismatch ? ' <span style="color:var(--amber)">(names in replay didn\'t match known aliases — saved anyway, no resolved W/L yet)</span>' : '') + '</span>');
+    } catch (e) {
+      log('<span style="color:var(--red)">✗ ' + row.replayId + ' (' + _escapeHtml(row.targetName) + '): ' + _escapeHtml(e.message) + '</span>');
+      errorCount++;
+    }
+    if (i < rows.length - 1) await sleep(1200);
+  }
+
+  if (btn) { btn.disabled = false; btn.textContent = '▶ Run Import'; }
+  statusEl.style.color = errorCount ? 'var(--amber)' : 'var(--green)';
+  statusEl.textContent = (dryRun ? '(Dry run) ' : '') + attached + ' attached, ' + created + ' new profile(s) created, ' + skippedDup + ' already-saved skipped, ' + errorCount + ' error(s).';
+  if (!dryRun && (attached || created)) invalidateReplayDataCaches();
 }
 
 // ── Registry Check — read-only scan for likely player-registry mess:
