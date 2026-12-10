@@ -973,6 +973,9 @@ select{cursor:pointer}
             <button id="fd-lists-tops-btn" onclick="setFormatDataListsMode('tops')" title="Only matches whose decklist placed Top 8 (events under 128 entrants) or Top 16 (128+) at a Format Library-tracked event. GFWL is excluded — it isn't an FL-tracked bracket."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
           </div>
+          <label title="DB Ladder matches (casual DuelingBook games tagged by the DB Ladder Scrape importer, or the older manual 'DB LADDER' label) are excluded from Format Data by default, same as GFWL is excluded from Tops Only — check this to fold them into the stats anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
+            <input type="checkbox" id="fd-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
+          </label>
           <button id="fd-recompute-btn" onclick="recomputeFormatData()" title="Format Data caches every saved replay in memory after the first load this session — this forces a fresh re-fetch and rebuild from the server instead of reusing that cache, so changes made elsewhere (e.g. running Scan & Link on Admin → Cross-Links) actually show up here without a full page reload."
             style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ↻ Recompute
@@ -1154,6 +1157,9 @@ select{cursor:pointer}
             <button id="pr-lists-tops-btn" onclick="setPowerRankingsListsMode('tops')" title="Only matches whose decklist placed Top 8 (events under 128 entrants) or Top 16 (128+) at a Format Library-tracked event. GFWL is excluded — it isn't an FL-tracked bracket."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
           </div>
+          <label title="DB Ladder matches (casual DuelingBook games tagged by the DB Ladder Scrape importer, or the older manual 'DB LADDER' label) are excluded from Power Rankings by default, same as GFWL is excluded from Tops Only — check this to fold them into the stats anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
+            <input type="checkbox" id="pr-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
+          </label>
           <button id="pr-recompute-btn" onclick="recomputePowerRankings()" title="Re-fetches from the server instead of reusing the cached replay data (same cache Matchups/Top Cards/Leaderboard use)."
             style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ↻ Recompute
@@ -20994,20 +21000,34 @@ function _applyListsMode(records, mode) {
   if (mode !== 'tops') return records;
   return records.filter(recordIsTopsOnly);
 }
-// DB Ladder matches ("DB LADDER 07/2026" etc. — casual DuelingBook ladder
-// games, not a real tournament) are excluded from Format Data entirely,
-// same spirit as GFWL being excluded from Tops Only above: eventGroupKey
-// already reduces a label to its leading token ("DB LADDER 07/2026" -> "DB",
-// via the same split-on-whitespace-or-colon rule everything else here uses),
-// so an exact "DB" match is precise — it won't catch an unrelated code that
-// merely starts with those letters (e.g. "DBX2026" or "DB2026" reduce to
-// their own single token, never bare "DB").
+// DB Ladder matches (casual DuelingBook ladder games, not a real
+// tournament) are excluded from Format Data/Power Rankings by default, same
+// spirit as GFWL being excluded from Tops Only above — a deck's meta
+// standing shouldn't move because of unranked/ranked pub games. Matches TWO
+// label conventions: the older manually-entered "DB LADDER 07/2026" style
+// (eventGroupKey reduces a label to its leading token, so an exact "DB"
+// match is precise — it won't catch an unrelated code that merely starts
+// with those letters, e.g. "DBX2026"/"DB2026" reduce to their own single
+// token, never bare "DB"), and the DB Ladder Scrape importer's own
+// "DBLADDER-<year>" tag (hyphenated, no space, so eventGroupKey reduces the
+// WHOLE string rather than to "DB" — matched separately here via a prefix
+// check rather than widening eventGroupKey's own general-purpose rule).
 function isDbLadderRecord(r) {
-  return eventGroupKey(r.eventLabel||'') === 'DB';
+  const label = (r.eventLabel || '').trim();
+  return eventGroupKey(label) === 'DB' || /^DBLADDER-/i.test(label);
 }
+// Toggle for whether DB Ladder matches (see isDbLadderRecord above) count
+// toward Format Data/Power Rankings at all — default OFF (excluded), same
+// default these two pages already had before this was made toggleable.
+// Shared by both pages (one checkbox per page, kept in sync — see
+// setIncludeDbLadder) rather than two independent settings, since "should
+// casual ladder games count as meta data" is one decision, not a
+// per-page one.
+let _includeDbLadderRecords = false;
 function filterFormatDataRecords(records) {
-  return _applyListsMode(_filterRecordsByYearSeason(records, 'fd-year-filter', 'fd-season-filter'), _fdListsMode)
-    .filter(r => !isDbLadderRecord(r));
+  let out = _applyListsMode(_filterRecordsByYearSeason(records, 'fd-year-filter', 'fd-season-filter'), _fdListsMode);
+  if (!_includeDbLadderRecords) out = out.filter(r => !isDbLadderRecord(r));
+  return out;
 }
 function filterTopCardsRecords(records) {
   return _applyListsMode(_filterRecordsByYearSeason(records, 'tc-year-filter', 'tc-season-filter'), _tcListsMode);
@@ -21534,6 +21554,27 @@ async function setTopCardsListsMode(mode) {
     await loadEventPlacements();
   }
   renderTopCardsTable();
+}
+
+// Checkbox handler for the "Include DB Ladder" toggle — appears on both
+// Format Data and Power Rankings (the two pages that exclude DB Ladder
+// matches by default), wired to the one shared _includeDbLadderRecords flag
+// so flipping it on either page's checkbox keeps the other in sync, and
+// re-renders whichever of those two pages has already loaded data. No
+// re-fetch needed — this only changes which already-loaded _globalRecords
+// get filtered out, same as flipping All Lists/Tops Only.
+function setIncludeDbLadder(checked) {
+  _includeDbLadderRecords = !!checked;
+  const fdCb = document.getElementById('fd-include-dbladder-cb');
+  const prCb = document.getElementById('pr-include-dbladder-cb');
+  if (fdCb) fdCb.checked = _includeDbLadderRecords;
+  if (prCb) prCb.checked = _includeDbLadderRecords;
+  if (document.getElementById('fd-deck-select')) {
+    populateFormatDataDropdown();
+    const sel = document.getElementById('fd-deck-select');
+    renderFormatDataTable(sel ? sel.value : '');
+  }
+  if (document.getElementById('pr-output')) renderPowerRankings();
 }
 
 // "↻ Recompute" — same semantics as Format Data's: throws away the cached
@@ -23198,12 +23239,14 @@ function renderLeaderboard() {
 // ══════════════════════════════════════════════════════════════════════
 let _prListsMode = 'all'; // 'all' | 'tops'
 
-// Same DB-Ladder exclusion as Matchups (this is meta/tournament-strength
-// data, same spirit) — "casual DB ladder games" shouldn't move a deck's
-// tier up or down any more than they should skew the Matchups table.
+// Same DB-Ladder exclusion/toggle as Matchups (this is meta/tournament-
+// strength data, same spirit) — "casual DB ladder games" shouldn't move a
+// deck's tier up or down any more than they should skew the Matchups table.
+// Shares the one _includeDbLadderRecords flag with Format Data (see there).
 function filterPowerRankingsRecords(records) {
-  return _applyListsMode(_filterRecordsByYearSeason(records, 'pr-year-filter', 'pr-season-filter'), _prListsMode)
-    .filter(r => !isDbLadderRecord(r));
+  let out = _applyListsMode(_filterRecordsByYearSeason(records, 'pr-year-filter', 'pr-season-filter'), _prListsMode);
+  if (!_includeDbLadderRecords) out = out.filter(r => !isDbLadderRecord(r));
+  return out;
 }
 
 async function loadPowerRankings(force) {
@@ -36445,8 +36488,36 @@ async function dbLadderResolveTarget(name, batchIdByRegKey, log) {
     throw new Error('Could not create a profile for ' + name + ': ' + (errData.error || ('HTTP ' + cbRes.status)));
   }
   const newBatch = await cbRes.json();
-  if (!window._playerRegistry) window._playerRegistry = {};
-  window._playerRegistry[key] = { name, aliases: [] };
+  // Also register in the SERVER-SIDE player registry (db.players), not just
+  // this batch's own .aliases — same POST /api/players sync createProfileOnly
+  // does, for the same reason: the player registry (GET /api/players) is the
+  // live list everything that matches by name/alias actually reads
+  // (flFindMatchingProfileKeys here, the sidebar player search, the Top
+  // Cards player filter, and — crucially — this is what the lobby watcher
+  // bot will check incoming DuelingBook matches against). A batch alone,
+  // with no matching /api/players entry, would make this player invisible
+  // to all of that until someone happened to open their profile — so the
+  // registry sync is NOT optional here, even though the batch itself works
+  // fine without it.
+  try {
+    const prRes = await fetch(API + '/players', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ name, aliases: [] }),
+    });
+    if (prRes.ok) {
+      const pEntry = await prRes.json();
+      if (!window._playerRegistry) window._playerRegistry = {};
+      window._playerRegistry[key] = pEntry;
+    } else {
+      log('<span style="color:var(--amber)">⚠ ' + _escapeHtml(name) + ': profile created, but saving them to the player registry failed (HTTP ' + prRes.status + ') — they may not be matchable by alias elsewhere until this is retried.</span>');
+      if (!window._playerRegistry) window._playerRegistry = {};
+      window._playerRegistry[key] = { name, aliases: [] };
+    }
+  } catch (e) {
+    log('<span style="color:var(--amber)">⚠ ' + _escapeHtml(name) + ': profile created, but saving them to the player registry failed (' + _escapeHtml(e.message) + ') — they may not be matchable by alias elsewhere until this is retried.</span>');
+    if (!window._playerRegistry) window._playerRegistry = {};
+    window._playerRegistry[key] = { name, aliases: [] };
+  }
   batchIdByRegKey[key] = newBatch.id;
   log('<span style="color:var(--blue)">＋ ' + _escapeHtml(name) + ': no existing profile — created a new public profile.</span>');
   return { batchId: newBatch.id, playerName: name, aliases: [], created: true };
