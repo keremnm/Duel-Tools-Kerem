@@ -20032,138 +20032,223 @@ async function loadGlobalRecords(force) {
   // consistent "get me current data everywhere" action.
   if (force) { _globalRecords = []; invalidateAllBatchesFullCache(); _globalRecordsLoadPromise = null; }
   if (_globalRecordsLoadPromise) return _globalRecordsLoadPromise;
-  _globalRecordsLoadPromise = _loadGlobalRecordsNow();
+  _globalRecordsLoadPromise = _loadGlobalRecordsNow(force);
   try {
     return await _globalRecordsLoadPromise;
   } finally {
     _globalRecordsLoadPromise = null;
   }
 }
-async function _loadGlobalRecordsNow() {
-  // Fast path: one request for every batch's full replay data, pre-joined
-  // server-side (see GET /api/batches/all-full). This is what used to take
-  // 1 + N requests — one for the batch list, then one more per non-empty
-  // batch — just to populate the Format Data tab, which visibly crawled
-  // once there were more than a handful of saved batches.
+function _reportGlobalRecordsProgress(done, total) {
+  const msg = '<div class="dd-empty">Loading replay data… (' + done.toLocaleString() + ' / ' + total.toLocaleString() + ')</div>';
+  ['fd-output', 'tc-output'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.innerHTML.includes('Loading replay data')) el.innerHTML = msg;
+  });
+}
+async function _loadGlobalRecordsNow(force) {
+  // All the actual fetching/caching now lives in getAllBatchesFull() below
+  // — this just asks it for the current full batch set (incrementally
+  // synced, not re-downloaded from scratch, unless `force` says otherwise
+  // — see loadGlobalRecords' own comment on `force`/Recompute) and builds
+  // records from it.
   // Progress goes to whichever of Format Data / Top Cards is currently
   // showing the "Loading replay data…" placeholder (set by loadFormatData/
   // loadTopCards just before calling this) — checked by content rather than
   // by "which tab is active" so this works no matter which page triggered
-  // the load, without this function needing to know or care which one that is.
-  // When the background eager-load (see initAuth()/gateLogin()) is what's
-  // running this, no page is showing that placeholder yet, so these calls
-  // are simply no-ops until/unless the user clicks into one of those tabs
-  // while it's still in flight.
-  function _reportGlobalRecordsProgress(done, total) {
-    const msg = '<div class="dd-empty">Loading replay data… (' + done.toLocaleString() + ' / ' + total.toLocaleString() + ')</div>';
-    ['fd-output', 'tc-output'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el && el.innerHTML.includes('Loading replay data')) el.innerHTML = msg;
-    });
-  }
-
-  try {
-    const res = await fetch(API+'/batches/all-full');
-    if (res.ok) {
-      const list = await res.json();
-      if (Array.isArray(list)) {
-        _globalRecords = await buildGlobalRecordsFromBatches(list, _reportGlobalRecordsProgress);
-        return _globalRecords;
-      }
-    }
-  } catch(e) { console.warn('[GlobalRecords] /batches/all-full failed, falling back:', e.message); }
-
-  // Fallback — older deployed server without the combined endpoint yet.
-  // Collect every batch's FULL data first, THEN build records from the
-  // whole set in ONE buildGlobalRecordsFromBatches() call — not one call
-  // per batch. reconcileCrossLinkedDeckLabels (called once at the end of
-  // that function) can only pair up a cross-linked match's two sides —
-  // the thing that sets r.mirrorPaired, which the Matchups tab's
-  // per-opponent-deck breakdown requires — when BOTH players' own copies
-  // of that replay are in the SAME records array it's scanning. One call
-  // per batch (the old code here) meant each batch was reconciled in
-  // total isolation from every other player's data, so mirrorPaired could
-  // never end up true for ANYONE on this fallback path — every opponent
-  // row except the mirror row (which doesn't need mirrorPaired — see its
-  // own plain oppDeck===deck filter above) would silently show "No data"
-  // even though the real matches were right there in _globalRecords. This
-  // is exactly what made the Matchups tab look like it only had mirror
-  // data whenever a slow/failed /batches/all-full pushed Format Data onto
-  // this fallback.
-  const fullBatches = [];
-  try {
-    const res  = await fetch(API+'/batches');
-    const list = await res.json();
-    await Promise.all(list.map(async b => {
-      if (!b.replayCount) return;
-      try {
-        const r    = await fetch(API+'/batches/'+b.id);
-        fullBatches.push(await r.json());
-      } catch(e) {}
-    }));
-  } catch(e) {}
-  const records = await buildGlobalRecordsFromBatches(fullBatches);
-  _globalRecords = records;
-  return records;
+  // the load. When the background eager-load (see initAuth()/gateLogin())
+  // is what's running this, no page is showing that placeholder yet, so
+  // these calls are simply no-ops until/unless the user clicks into one of
+  // those tabs while it's still in flight.
+  const batches = await getAllBatchesFull(force, _reportGlobalRecordsProgress);
+  _globalRecords = await buildGlobalRecordsFromBatches(batches, _reportGlobalRecordsProgress);
+  return _globalRecords;
 }
 
 // ── SHARED "all batches with full replay data" CACHE ────────────────────
-// Session-cached copy of GET /api/batches/all-full (every saved batch,
-// pre-joined with its replays, served straight from the server's
-// in-memory db object — no per-batch Postgres round trip). Several
-// features used to each reimplement "fetch the batch list, then fetch
-// every relevant batch individually via GET /api/batches/:id" — Player
-// Profiles on open, every GFWL Archive sub-page (season overview, season
-// stats, team page, week/round reports), and the Events tab's per-event
-// replay panel. GET /api/batches/:id deliberately re-reads Postgres on
-// EVERY call (see that route's own comment — it's what keeps a second
-// Railway instance, or the brief overlap during a rolling deploy, from
-// ever serving a stale override), so doing that N times in a loop meant N
-// live database round trips, all serialized through the single
-// (non-pooled) Postgres connection this server uses — a player or GFWL
-// team with many batches could take several seconds just for this, and
-// blocked every OTHER request on the server for as long as it ran. This
-// is the exact same data /batches/all-full already returns in one cheap,
-// memory-only response (Format Data has used it this way for a while) —
-// fetched once per session and reused everywhere else that needs it.
-let _allBatchesFullCache = null;    // null = not loaded yet this session
-let _allBatchesFullLoading = null;  // in-flight promise, dedupes concurrent callers
-async function getAllBatchesFull(force) {
-  if (_allBatchesFullCache && !force) return _allBatchesFullCache;
-  if (_allBatchesFullLoading && !force) return _allBatchesFullLoading;
-  _allBatchesFullLoading = (async () => {
+// REWORKED (2026-12): this used to be one giant GET /api/batches/all-full
+// fetch (500+MB and still growing — 31,738+ replays), re-downloaded fresh
+// every session and shared in-memory only, for as long as this cache was
+// populated. That single request is exactly what could lock the tab for
+// 45+ seconds with no error at all (see the git history of this comment
+// block) — and worse, re-fetched the ENTIRE dataset again just to pick up
+// one Scan & Link fix or one new replay.
+//
+// Now backed by IndexedDB, and refreshed INCREMENTALLY: the cheap
+// lightweight GET /api/batches list (a few hundred KB, not hundreds of MB)
+// already carries each batch's `updatedAt` — bumped server-side by
+// saveBatchToPostgres/flushBatchNow on ANY write (new replay, Scan & Link,
+// a manual match, an override, a deck-type recheck — literally everything
+// that touches a batch goes through one of those two functions, see their
+// own comments). Comparing that against what's already cached tells us
+// exactly which batches actually changed, and only THOSE get re-fetched
+// via GET /api/batches/:id — everything else is served straight from
+// IndexedDB, no network at all.
+//
+// First time ever on a given browser (empty IndexedDB) this still has to
+// fetch every non-empty batch once — same one-time cost the old
+// /batches/all-full endpoint had — but it happens in the background via
+// bounded-concurrency per-batch fetches (so it doesn't hammer this
+// server's single, non-pooled Postgres connection — see
+// saveBatchToPostgres' own comment on why that connection is shared
+// across every concurrent request), and every visit after that, on that
+// same browser, is a small diff instead of a full re-download. If
+// IndexedDB itself is unavailable (private browsing, a very old browser)
+// this degrades gracefully to an in-memory-only cache — same diffing
+// logic, it just doesn't survive a reload.
+const _RAW_CACHE_DB_NAME = 'duelToolsRawBatchCache';
+const _RAW_CACHE_STORE   = 'batches';
+let _rawCacheDB = null;          // IDBDatabase once opened, or null if unavailable
+let _rawCacheDBTried = false;    // true once we've attempted to open (success or failure)
+let _rawCacheHydrated = false;   // true once IndexedDB's existing contents have been loaded into the memory mirror below
+let _rawCacheMemory = new Map(); // id -> { updatedAt, data } — fast in-memory mirror; the actual source of truth when IndexedDB is unavailable
+
+function _rawCacheOpenDB() {
+  if (_rawCacheDBTried) return Promise.resolve(_rawCacheDB);
+  _rawCacheDBTried = true;
+  return new Promise(resolve => {
+    if (!window.indexedDB) { resolve(null); return; }
     try {
-      // Retried once on a transient failure (fetchJsonWithRetry) — this one
-      // request covers EVERY batch system-wide (500+MB and still growing),
-      // so it's the single most likely "load batch" fetch in this app to
-      // hit a dropped connection or a slow cold response.
-      const list = await fetchJsonWithRetry(API+'/batches/all-full');
-      _allBatchesFullCache = Array.isArray(list) ? list : [];
-    } catch(e) {
-      // A failed load must NOT get cached as "the system has zero
-      // batches" — leaving _allBatchesFullCache untouched here (still null
-      // on a first attempt, or still whatever it held before) is the whole
-      // fix: it means the NEXT call genuinely retries instead of trusting
-      // this one failure for the rest of the session. The bug this is
-      // fixing: `_allBatchesFullCache = _allBatchesFullCache || []` used to
-      // run here, which on a first-ever failure set the cache to a real,
-      // truthy `[]` — and since `if (_allBatchesFullCache && !force)` above
-      // treats any truthy value (including an empty array) as "already
-      // loaded," every later caller in this same session (Export, GFWL
-      // Season Stats, etc.) got silently handed "zero batches" forever
-      // after just one hiccup, with nothing on screen ever saying why.
-      console.warn('[AllBatchesFull] load failed:', e.message);
-    }
-    _allBatchesFullLoading = null;
-    return _allBatchesFullCache || [];
-  })();
-  return _allBatchesFullLoading;
+      const req = indexedDB.open(_RAW_CACHE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const idb = req.result;
+        if (!idb.objectStoreNames.contains(_RAW_CACHE_STORE)) idb.createObjectStore(_RAW_CACHE_STORE, { keyPath: 'id' });
+      };
+      req.onsuccess = () => { _rawCacheDB = req.result; resolve(_rawCacheDB); };
+      req.onerror   = () => { console.warn('[RawBatchCache] IndexedDB unavailable, falling back to in-memory only:', req.error && req.error.message); resolve(null); };
+    } catch(e) { console.warn('[RawBatchCache] IndexedDB open failed:', e.message); resolve(null); }
+  });
 }
-// Drops the cache so the next read goes back to the server — call this
-// after anything that creates or changes which batches/replays exist, so
-// a Profile/GFWL/Events view opened right after doesn't show stale data.
-// Cheap and safe to call liberally; it doesn't fetch anything itself.
-function invalidateAllBatchesFullCache() { _allBatchesFullCache = null; }
+// Loads every already-cached raw batch from IndexedDB into the in-memory
+// mirror — called once, lazily, the first time anything needs this cache
+// this session. A no-op (resolves instantly) once already hydrated, and a
+// no-op entirely if IndexedDB isn't available (the memory map just starts
+// empty, same as a brand-new browser would).
+async function _rawCacheHydrate() {
+  if (_rawCacheHydrated) return;
+  _rawCacheHydrated = true;
+  const idb = await _rawCacheOpenDB();
+  if (!idb) return;
+  await new Promise(resolve => {
+    try {
+      const store = idb.transaction(_RAW_CACHE_STORE, 'readonly').objectStore(_RAW_CACHE_STORE);
+      const req = store.openCursor();
+      req.onsuccess = (e) => {
+        const cursor = e.target.result;
+        if (cursor) { _rawCacheMemory.set(cursor.value.id, { updatedAt: cursor.value.updatedAt, data: cursor.value.data }); cursor.continue(); }
+        else resolve();
+      };
+      req.onerror = () => { console.warn('[RawBatchCache] hydrate read failed:', req.error && req.error.message); resolve(); };
+    } catch(e) { console.warn('[RawBatchCache] hydrate failed:', e.message); resolve(); }
+  });
+}
+// Persists changes to IndexedDB in the background — deliberately NOT
+// awaited by the sync logic below, so a slow or failing IndexedDB write
+// can never hold up the in-memory data callers actually get back; the
+// memory mirror is already updated synchronously before this runs. This
+// only needs to make that stick across a future reload.
+function _rawCachePersist(putEntries, deleteIds) {
+  if (!_rawCacheDB) return;
+  try {
+    const tx = _rawCacheDB.transaction(_RAW_CACHE_STORE, 'readwrite');
+    const store = tx.objectStore(_RAW_CACHE_STORE);
+    (putEntries||[]).forEach(e => store.put(e));
+    (deleteIds||[]).forEach(id => store.delete(id));
+    tx.onerror = () => console.warn('[RawBatchCache] persist failed:', tx.error && tx.error.message);
+  } catch(e) { console.warn('[RawBatchCache] persist failed:', e.message); }
+}
+// Fetches a set of batch ids with bounded concurrency. This server runs
+// ONE shared, non-pooled Postgres connection for every request it handles
+// (see saveBatchToPostgres' own comment) — firing hundreds of
+// GET /api/batches/:id at once would just queue them all behind that one
+// connection anyway, while also making this tab a much noisier neighbor
+// to every other concurrent user than it needs to be.
+async function _rawCacheFetchBatches(ids, onProgress) {
+  const CONCURRENCY = 12;
+  const results = [];
+  let i = 0, done = 0;
+  async function worker() {
+    while (i < ids.length) {
+      const id = ids[i++];
+      try { results.push(await fetchJsonWithRetry(API+'/batches/'+id)); }
+      catch(e) { console.warn('[RawBatchCache] fetch failed for batch', id, ':', e.message); }
+      done++;
+      if (onProgress) onProgress(done, ids.length);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, worker));
+  return results;
+}
+// The shared entry point — returns every saved batch WITH its full replay
+// data, refreshing only what actually changed server-side since the last
+// call (same-session, or — via IndexedDB — a previous visit entirely).
+// Cheap enough to call on every single use (one small, authenticated
+// GET /api/batches to see what changed, zero further network if nothing
+// did), so every page reading this gets current data automatically,
+// without needing its own explicit refresh/invalidate step.
+// `force` skips the "already cached and unchanged" shortcut and re-fetches
+// every non-empty batch fresh regardless of `updatedAt` — the deliberate
+// "I don't trust the cache right now" escape hatch (the Recompute button).
+let _rawCacheSyncing = null; // in-flight promise, dedupes concurrent callers (force always starts its own, see below)
+async function syncRawBatchCache(force, onProgress) {
+  if (_rawCacheSyncing && !force) return _rawCacheSyncing;
+  const run = (async () => {
+    await _rawCacheHydrate();
+    // Always fetched fresh (never reused from _lastBatchListCache) —
+    // this one small request is exactly what makes "any edit updates
+    // immediately" true, so it has to reflect the current moment, not
+    // whatever the sidebar happened to load at login.
+    let list;
+    try { list = await fetchJsonWithRetry(API+'/batches', { headers: authHeaders() }); }
+    catch(e) { console.warn('[RawBatchCache] batch list fetch failed:', e.message); return [...(_rawCacheMemory.values())].map(e => e.data); }
+    const live = (Array.isArray(list) ? list : []).filter(b => b.replayCount > 0);
+    const liveIds = new Set(live.map(b => b.id));
+
+    // Anything cached that no longer exists server-side (deleted, or
+    // folded into another batch by Merge Profiles) — drop it, so a
+    // removed batch's replays don't linger in Format Data/Top
+    // Cards/GFWL/Events forever.
+    const staleIds = [..._rawCacheMemory.keys()].filter(id => !liveIds.has(id));
+
+    const needFetch = force
+      ? live.map(b => b.id)
+      : live.filter(b => {
+          const cached = _rawCacheMemory.get(b.id);
+          return !cached || (b.updatedAt||b.createdAt||0) > (cached.updatedAt||0);
+        }).map(b => b.id);
+
+    if (needFetch.length) {
+      const fetched = await _rawCacheFetchBatches(needFetch, onProgress);
+      const byId = {}; live.forEach(b => byId[b.id] = b);
+      const putEntries = fetched.filter(Boolean).map(data => ({
+        id: data.id,
+        updatedAt: (byId[data.id] && (byId[data.id].updatedAt||byId[data.id].createdAt)) || Date.now(),
+        data
+      }));
+      putEntries.forEach(e => _rawCacheMemory.set(e.id, { updatedAt: e.updatedAt, data: e.data }));
+      _rawCachePersist(putEntries, staleIds);
+    } else if (staleIds.length) {
+      _rawCachePersist([], staleIds);
+    }
+    staleIds.forEach(id => _rawCacheMemory.delete(id));
+
+    return live.map(b => _rawCacheMemory.get(b.id)).filter(Boolean).map(e => e.data);
+  })();
+  if (!force) { _rawCacheSyncing = run; run.finally(() => { _rawCacheSyncing = null; }); }
+  return run;
+}
+async function getAllBatchesFull(force, onProgress) {
+  try { return await syncRawBatchCache(force, onProgress); }
+  catch(e) { console.warn('[AllBatchesFull] load failed:', e.message); return [...(_rawCacheMemory.values())].map(e => e.data); }
+}
+// No longer needs to do anything — getAllBatchesFull() re-diffs against
+// the live batch list on every single call (cheap: one small authenticated
+// list fetch, zero further network unless something actually changed)
+// instead of serving one frozen-for-the-whole-session snapshot, so there's
+// no separate "now go stale" cache left to drop. Kept as a real function
+// (not removed) since every Recompute/"just saved something" call site
+// across the app still calls this expecting it to exist.
+function invalidateAllBatchesFullCache() {}
 
 // Single place to call after ANY replay-level edit — refresh/re-parse,
 // deck-type override, result override, year override, merge replay, delete
@@ -20404,11 +20489,17 @@ async function detectAndApplyLikelyAlias(playerName, batchIds) {
 async function getBatchesByIds(ids) {
   const wanted = [...new Set((ids||[]).filter(Boolean))];
   if (!wanted.length) return [];
+  // Free (IndexedDB read only, no network) — picks up anything already
+  // cached from an earlier getAllBatchesFull() sync this session, or from
+  // a previous visit to this browser entirely. See the shared raw-batch
+  // cache's own comment (getAllBatchesFull, above) — _allBatchesFullCache
+  // was its old name, replaced by _rawCacheMemory.
+  await _rawCacheHydrate();
   const out = [];
   const missing = [];
   for (const id of wanted) {
-    const cached = _allBatchesFullCache && _allBatchesFullCache.find(b => b.id === id);
-    if (cached) out.push(cached); else missing.push(id);
+    const cached = _rawCacheMemory.get(id);
+    if (cached) out.push(cached.data); else missing.push(id);
   }
   if (!missing.length) return out;
   try {
@@ -34780,18 +34871,21 @@ async function gateLogin() {
     // (ensureSidebarDirectoryLoaded, see loadBatches' own comment).
     loadBatches();
     checkPendingDtImport();
-    // Per explicit user request: Format Data (and every other page reading
-    // _globalRecords — Top Cards, Leaderboard, Power Rankings, Home, Study,
-    // Card Win Rate, Events, In-Game Tools matchups) should begin loading
-    // as soon as the site is accessed, not wait for whichever page happens
-    // to be clicked into first. Fired here in the BACKGROUND, NOT awaited —
-    // this does not block login/first paint, same non-blocking pattern the
-    // fixes-115 profile-open preload already uses. Each page's own
-    // `if (!_globalRecords.length) await loadGlobalRecords()` guard still
-    // stands and simply finds the data already there (or already in
-    // flight, via the shared `_globalRecordsLoadPromise` single-flight
-    // guard) by the time it's needed.
-    if (!_globalRecords.length) loadGlobalRecords();
+    // REVERTED (2026-12): this used to eagerly kick off loadGlobalRecords()
+    // here per an earlier request to have Format Data/Top Cards/etc. begin
+    // loading as soon as the site is accessed. That request is now
+    // superseded — /api/batches/all-full is a 500+MB, still-growing payload
+    // (31,738+ replays) that can lock the tab for 45+ seconds with no error
+    // at all (see loadGlobalRecords' own comment and gfwlTPLoadData's).
+    // Firing it unconditionally at every login was saturating the main
+    // thread/network right when the user starts actively using the site,
+    // which was the direct cause of Profiles getting stuck on "Loading...",
+    // the remove-team X button not responding, and alias-saving hanging.
+    // Back to lazy/on-demand: each page that needs _globalRecords
+    // (Top Cards, Leaderboard, Power Rankings, Home, Study, Card Win Rate,
+    // Events, In-Game Tools matchups) still has its own
+    // `if (!_globalRecords.length) await loadGlobalRecords()` guard and
+    // loads it itself, on first use, same as before that eager-load change.
   } catch(e) { gateMsg('Network error'); btn.textContent='Sign In'; btn.disabled=false; }
 }
 
@@ -37659,8 +37753,8 @@ async function initAuth() {
         _routeFromURLOnce();
         loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin) — also lazily loads the sidebar's S10 roster data, see its own comment
         checkPendingDtImport();
-        // Background, non-blocking — see the matching comment in gateLogin().
-        if (!_globalRecords.length) loadGlobalRecords();
+        // REVERTED (2026-12) — see the matching comment in gateLogin() for
+        // why the eager loadGlobalRecords() call here was removed.
         return;
       }
     } catch(e) {}

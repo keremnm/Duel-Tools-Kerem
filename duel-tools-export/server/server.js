@@ -772,6 +772,13 @@ async function saveBatchToPostgres(batchId) {
   if (!pgClient) { _pendingFlushKeys.add('batches:'+batchId); scheduleFlushRetry(); return; }
   const batch = db.batches[batchId];
   if (!batch) return;
+  // Read-only "last changed" marker, surfaced on the lightweight GET
+  // /api/batches list so a client-side cache can tell "this batch's
+  // content changed" apart from "nothing changed" without re-downloading
+  // the batch — lives in-memory on the batch object itself (same one
+  // JSON.stringify'd into the JSONB `value` column just below), so it
+  // persists and reloads for free with everything else; no new column.
+  batch.updatedAt = Date.now();
   markBatchDirty(batchId);
   // Add to debounce queue — if multiple saves arrive within the window, flush together
   _batchSaveQueue.add(batchId);
@@ -808,6 +815,10 @@ async function flushBatchNow(batchId) {
   _allFullCache = null;
   const batch = db.batches[batchId];
   if (!batch) return { ok: false, error: 'Batch not found' };
+  // See the matching comment in saveBatchToPostgres — same read-only
+  // "last changed" marker, same storage (lives on the batch object,
+  // persisted as part of the existing JSONB blob, no schema change).
+  batch.updatedAt = Date.now();
   markBatchDirty(batchId);
   if (!pgClient) {
     if (process.env.DATABASE_URL) {
@@ -3651,7 +3662,14 @@ const server = http.createServer(async (req, res) => {
       // it used to be omitted from this lightweight list, so alias matches
       // silently failed for every profile except whichever one happened to
       // already be loaded in full via _activeBatch.
-      .map(b => ({ id:b.id, name:b.name, player:b.player, replayCount:(b.replays||[]).length, createdAt:b.createdAt, hidden: !!b.hidden, aliases: (b.aliases||[]).filter(a => typeof a === 'string') }));
+      // updatedAt: when this batch was last written to (Scan & Link, a
+      // manual match, an override, a deck-type recheck, a new replay —
+      // anything that goes through saveBatchToPostgres/flushBatchNow).
+      // Falls back to createdAt for a batch that's never been re-saved
+      // since creation, so it's never missing/0 for an otherwise-normal
+      // batch. Lets a client-side cache detect ANY edit, not just new
+      // replays (replayCount alone misses in-place corrections).
+      .map(b => ({ id:b.id, name:b.name, player:b.player, replayCount:(b.replays||[]).length, createdAt:b.createdAt, updatedAt: b.updatedAt||b.createdAt||0, hidden: !!b.hidden, aliases: (b.aliases||[]).filter(a => typeof a === 'string') }));
     return json(res, 200, list.sort((a,b)=>b.createdAt-a.createdAt));
   }
   // ── GET /api/batches/by-player?names=a,b,c — full batch objects (WITH
