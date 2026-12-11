@@ -23599,22 +23599,83 @@ const STUDY_TECH_THRESHOLD = 0.20;
 // Side Cards" once the primary 15 side slots are filled. A judgment call.
 const STUDY_POSSIBLE_SIDE_COUNT = 10;
 
-// Fixed pick-and-choose filter buckets — deliberately NOT derived from
-// whatever happens to be in this player's data (the user asked for these
-// specific six, always available, rather than a dynamic list) — applied
-// everywhere in this page (the deck-usage window, the expected-decklist/
-// tech-cards source data, AND which saved decklists count as "recent" for
-// the Recent Decklists section), not just the pie chart like the old
-// single-dropdown version. Default excludes 2025 (recent GFWL seasons +
-// recent calendar years, per explicit request: "2026+2027+S8/s9/10 by
-// default").
-const STUDY_FILTER_KEYS = ['S10', 'S9', 'S8', '2027', '2026', '2025'];
-const STUDY_DEFAULT_FILTER_KEYS = ['S10', 'S9', 'S8', '2027', '2026'];
+// Pick-and-choose filter buckets — DYNAMIC per player, one toggle per real
+// event ID the player has (GFWL seasons still collapse to one toggle each,
+// e.g. "S9", same grouping the match sidebar already uses via
+// eventGroupKey()). Replaces an earlier fixed 6-bucket version (hardcoded
+// S10/S9/S8 + bare 2025/2026/2027 year buckets) which silently EXCLUDED any
+// non-season event the official DuelingBook Format Library dates catalog
+// didn't know about (community/custom events like "OBELISK", "GER-LCQ",
+// "DBLADDER-<year>" etc.) from every filter combination, even when a manual
+// yearOverride had been set on those replays — getEventDate() (catalog-only)
+// was being used instead of getRecordYear() (catalog, falling back to
+// yearOverride), and there was no per-event toggle to fall back on anyway.
+// Explicit request (2026-12-11): "DBLADDER event id should be toggleable on
+// and off in study, so honestly should be all eventIDs that player has."
+// Applied everywhere in this page (the deck-usage window, the
+// expected-decklist/tech-cards source data, AND which saved decklists count
+// as "recent" for the Recent Decklists section), not just the pie chart.
+//
+// studyAllEventKeysForPlayer: every distinct event group key this player has
+// at least one match under, sorted most-recent-first (same ordering as the
+// match sidebar, via sortEventKeysWithGroups) so the newest events sit at
+// the front of the toggle row instead of in arbitrary/insertion order.
+function studyAllEventKeysForPlayer(records) {
+  const groups = {};
+  (records||[]).forEach(r => {
+    const key = eventGroupKey(r.eventLabel||'') || 'Untagged';
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(r);
+  });
+  return sortEventKeysWithGroups(Object.keys(groups), groups);
+}
+
+// Default selection when a player's Study page first opens — matches the
+// OLD hardcoded S10/S9/S8/2026/2027 default as closely as possible now that
+// filtering is per-event rather than per-bucket, PLUS always including any
+// event that's been given a manual date. Per explicit request (2026-12-11):
+// "id prefer the non manual catalogged dates and the settings we had before
+// to be the default... so s10/9/8 + 2026 + 2027 + manual dated data on by
+// default." Two independent signals per non-season event key:
+//   1. CATALOG year match — getEventDate(code) (official DuelingBook Format
+//      Library catalog ONLY, no yearOverride fallback) resolves to 2026 or
+//      2027 for at least one replay under this event. These are the exact
+//      two literal years the old fixed default used — NOT "this year/last
+//      year" computed from today's date (that was a bug in an earlier
+//      version of this function: today being Dec 2026 made "last year"
+//      resolve to 2025, silently dropping 2027 from the default).
+//   2. MANUAL override present — at least one replay under this event has a
+//      yearOverride set at all, regardless of which year it names. This is
+//      the "manual dated data on by default" part: an event the user has
+//      taken the time to hand-date (the exact case the catalog-only check
+//      above can't see) should surface by default rather than requiring an
+//      extra click every time.
+// An event matching EITHER signal defaults on. Anything with no catalog
+// date in 2026/2027 and no manual override at all still shows as its own
+// toggle — it just starts OFF.
+const STUDY_DEFAULT_CATALOG_YEARS = ['2026', '2027'];
+function studyDefaultFilterKeysForPlayer(allKeys, records) {
+  const seasons = allKeys.filter(isGFWLSeason).sort((a,b) => gfwlSeasonNum(b) - gfwlSeasonNum(a));
+  const defaultSeasons = seasons.slice(0, 3);
+  const defaultEvents = allKeys.filter(k => {
+    if (isGFWLSeason(k)) return false;
+    for (const r of records || []) {
+      if ((eventGroupKey(r.eventLabel||'') || 'Untagged') !== k) continue;
+      if (r.yearOverride) return true; // manual date present — always default on
+      const code = eventGroupKey(r.eventLabel||'');
+      const catalogDate = code ? getEventDate(code) : null;
+      if (catalogDate && STUDY_DEFAULT_CATALOG_YEARS.includes(catalogDate.slice(0,4))) return true;
+    }
+    return false;
+  });
+  const picked = [...defaultSeasons, ...defaultEvents];
+  return picked.length ? picked : allKeys.slice(0, 1); // never start with nothing selected
+}
 
 let _studyState = {
   player: null,
   windowCount: STUDY_DEFAULT_WINDOW,
-  filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS),
+  filterKeys: new Set(), // real default is computed per-player in renderStudyPage() once records are known
   deckRank: 0,
   oppDeckFilter: '',
   // When true, the Expected Decklist section switches from the normal
@@ -23649,24 +23710,26 @@ function studyPlayerTeamInfo(playerName) {
   return null;
 }
 
-// Which of the 6 fixed STUDY_FILTER_KEYS buckets a record falls into (its
-// GFWL season code if it has one, else its calendar year), or null if it
-// matches none of them (an older/untracked season — excluded by every
-// filter-key selection, same as it would be under the old hardcoded
-// "2026-2027" recent-years rule).
+// Which filter-key bucket a record falls into — now simply its own event
+// group key (GFWL season code if it has one, e.g. "S9", else the raw event
+// code, e.g. "OBELISK", "DBLADDER-2026", "GER-LCQ"; "Untagged" for a record
+// with no event label at all). Every record now resolves to SOME real key
+// (never null) since studyAllEventKeysForPlayer builds the toggle list from
+// this exact same function — previously this collapsed non-season events
+// into a calendar-year bucket resolved via getEventDate() (official
+// DuelingBook Format Library catalog only), which silently returned null —
+// excluding the record from every filter combination — for any event the
+// catalog didn't know, even one with a manual yearOverride set.
 function studyRecordFilterKey(r) {
-  const code = eventGroupKey(r.eventLabel||'');
-  if (!code) return null;
-  if (isGFWLSeason(code)) return code.toUpperCase();
-  const d = getEventDate(code);
-  return d ? d.slice(0,4) : null;
+  return eventGroupKey(r.eventLabel||'') || 'Untagged';
 }
 
 // ── Recency window for the deck-usage pie ───────────────────────────────
-// filterKeys: a Set of STUDY_FILTER_KEYS entries to include (pick-and-
-// choose — "look only at S10/S9/S8/2027/2026/2025 data individually or
-// together"). Applied BEFORE the "last N matches" window, so the window is
-// always "the last N matches among whichever seasons/years are checked."
+// filterKeys: a Set of event-ID keys to include (pick-and-choose — "look
+// only at these specific events/seasons, individually or together"; see
+// studyAllEventKeysForPlayer above for how the full per-player list is
+// built). Applied BEFORE the "last N matches" window, so the window is
+// always "the last N matches among whichever events are checked."
 function studyWindowedRecords(records, windowCount, filterKeys) {
   let base = records || [];
   if (filterKeys && filterKeys.size) {
@@ -24149,10 +24212,11 @@ async function renderStudyPage() {
   if (!out || !_activeProfile) return;
   const player = _activeProfile.player;
   if (playerLbl) playerLbl.textContent = player;
-  if (_studyState.player !== player) {
-    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, filterKeys: new Set(STUDY_DEFAULT_FILTER_KEYS), deckRank: 0, oppDeckFilter: '', g2g3Mode: false };
-  }
   const records = _activeProfile.records || [];
+  if (_studyState.player !== player) {
+    const _allEventKeysForDefault = studyAllEventKeysForPlayer(records);
+    _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, filterKeys: new Set(studyDefaultFilterKeysForPlayer(_allEventKeysForDefault, records)), deckRank: 0, oppDeckFilter: '', g2g3Mode: false };
+  }
 
   if (!records.length) {
     out.innerHTML = '<div class="dd-empty">No match history found for '+_escapeHtml(player)+'.</div>';
@@ -24213,7 +24277,8 @@ async function renderStudyPage() {
   const filterSec = gfwlMakeSection('DATA FILTER');
   const filterRow = document.createElement('div');
   filterRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
-  STUDY_FILTER_KEYS.forEach(key => {
+  const _studyEventKeys = studyAllEventKeysForPlayer(records);
+  _studyEventKeys.forEach(key => {
     const on = _studyState.filterKeys.has(key);
     const b = document.createElement('button');
     b.textContent = key;
