@@ -19782,6 +19782,15 @@ function buildMatchRecord(replayResult, player, aliases, batch) {
       // (e.g. the merge-replay winner recount) — using it here keeps the
       // per-game breakdown consistent with the match-level result.
       myWon:    g.winner && matchesPlayerName(g.winner, player, aliases),
+      // Who went first in THIS game — alias-aware, same pattern as myWon
+      // above. g.first is the literal username parseMatch() recorded off
+      // the DuelingBook log (see its own gamesOut comment); older replays
+      // parsed before this field existed simply have g.first === '' here,
+      // which this correctly reports as null ("unknown"), not false ("went
+      // second") — callers (Baseline Win Rates' Going First/Second split)
+      // must treat null as excluded-from-that-split, not as a loss/second
+      // default, per "handle missing data without misleading percentages."
+      myFirst:  g.first ? matchesPlayerName(g.first, player, aliases) : null,
       myCards:  (g.mine||[]).map(c=>c.name.toLowerCase()),
       oppCards: (g.opp||[]).map(c=>c.name.toLowerCase()),
       // Quantity-aware counterpart of myCards above, for the Deck Builder's
@@ -19986,6 +19995,8 @@ function buildMatchRecord(replayResult, player, aliases, batch) {
     gameNum:   g.gameNum,
     winner:    g.winner,
     myWon:     g.winner && matchesPlayerName(g.winner, player, aliases),
+    // See the matching comment in the fast path above.
+    myFirst:   g.first ? matchesPlayerName(g.first, player, aliases) : null,
     myCards:   g.mine.map(c => c.name.toLowerCase()),
     oppCards:  g.opp.map(c => c.name.toLowerCase()),
     // See the matching comment in the fast path above.
@@ -22259,6 +22270,86 @@ function _tcPhaseCell(tally, key) {
   return { n, w: b.w, l: b.l, pct: pct(b.w, n), lowSample: n > 0 && n < CARD_TIMING_SMALL_SAMPLE };
 }
 
+// ── Baseline Win Rates — card-agnostic context for the Top Cards table ──
+// Per explicit request: six numbers, {Game 1, Post-Side} × {Overall, Going
+// First, Going Second}, computed as actual decided-game wins / decided-game
+// total (never averaged per-card rates), over the SAME filtered `records`
+// set the Top Cards page/Profile Top Cards panel is already showing — deck,
+// Year/Season, Opponent, Player, date range, whatever's active — and always
+// independent of any card selection. The point: "is this card's own win
+// rate under the same game condition actually above or below how this
+// player/deck performs in general," instead of against an arbitrary 50%.
+//
+// Game 1 = every decided Game 1 (before either side sides). Post-Side =
+// decided Games 2+3 combined (after siding) — matches the existing Pre-
+// Side/Post-Side columns' own definitions exactly (_cardObservationsForPhase
+// above), so a card's Pre-Side/Post-Side win% and these baselines are
+// apples-to-apples from the same population.
+//
+// Going First/Second reads g.myFirst (added to buildMatchRecord's games[]
+// alongside myWon — see its comment). A game whose myFirst is null (no
+// first/second data — mostly older replays parsed before that field
+// existed) still counts toward Overall but is excluded from the First/
+// Second split rather than guessed, so that split's own sample size can
+// legitimately run smaller than Overall's instead of silently padding it.
+function _blankWLBucket() { return { w: 0, l: 0 }; }
+function _baselineCell(b) {
+  const n = b.w + b.l;
+  return { n, w: b.w, l: b.l, pct: n ? pct(b.w, n) : null, lowSample: n > 0 && n < CARD_TIMING_SMALL_SAMPLE };
+}
+function _computeBaselineWinRates(records) {
+  const g1   = { overall: _blankWLBucket(), first: _blankWLBucket(), second: _blankWLBucket() };
+  const post = { overall: _blankWLBucket(), first: _blankWLBucket(), second: _blankWLBucket() };
+  records.forEach(r => {
+    (r.games||[]).forEach(g => {
+      if (!g.winner) return; // undecided/unparsed game — not eligible, same gate _cardObservationsForPhase uses
+      const bucket = g.gameNum === 1 ? g1 : (g.gameNum === 2 || g.gameNum === 3) ? post : null;
+      if (!bucket) return;
+      const outcome = g.myWon ? 'w' : 'l';
+      bucket.overall[outcome]++;
+      if (g.myFirst === true) bucket.first[outcome]++;
+      else if (g.myFirst === false) bucket.second[outcome]++;
+      // g.myFirst == null → Overall only, per the comment above.
+    });
+  });
+  return {
+    g1:   { overall: _baselineCell(g1.overall),   first: _baselineCell(g1.first),   second: _baselineCell(g1.second) },
+    post: { overall: _baselineCell(post.overall), first: _baselineCell(post.first), second: _baselineCell(post.second) },
+  };
+}
+
+// Renders the always-visible Baseline Win Rates box — shared verbatim by
+// Format Data's Top Cards page and the Profile Top Cards panel (both call
+// this against their own already-filtered `records`) so the two stay
+// statistically and visually identical per "maintain consistency with the
+// existing UI and statistical methodology."
+function _baselineMetricHtml(label, cell, hint) {
+  const valueHtml = cell.n === 0
+    ? '<span style="color:var(--dim)">Not enough data</span>'
+    : `<span style="font-weight:bold;color:${cell.pct>=50?'var(--green)':'var(--red)'}">${cell.pct}%</span>` +
+      `<span style="color:var(--muted);font-size:11px"> (${cell.w}-${cell.l}, n=${cell.n}${cell.lowSample?' ⚠':''})</span>`;
+  return `<div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:3px 0" title="${_escapeHtml(hint||'')}">` +
+    `<span style="color:var(--muted)">${label}</span><span>${valueHtml}</span></div>`;
+}
+function buildBaselineWinRatesHtml(baseline) {
+  const g1Rows =
+    _baselineMetricHtml('Overall', baseline.g1.overall, 'Every decided Game 1 in this filtered set, before either side sides their deck') +
+    _baselineMetricHtml('Going First', baseline.g1.first, 'Decided Game 1s where this player went first') +
+    _baselineMetricHtml('Going Second', baseline.g1.second, 'Decided Game 1s where this player went second');
+  const postRows =
+    _baselineMetricHtml('Overall', baseline.post.overall, 'Every decided Game 2/3 in this filtered set, after siding') +
+    _baselineMetricHtml('Going First', baseline.post.first, 'Decided Game 2/3s where this player went first') +
+    _baselineMetricHtml('Going Second', baseline.post.second, 'Decided Game 2/3s where this player went second');
+  return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:12px;background:var(--card2)">` +
+    `<div style="font-weight:bold;color:var(--text);margin-bottom:4px">📊 Baseline Win Rates</div>` +
+    `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">This player/deck's own overall win rate under each game condition — not any one card's. Compare a card's win% below against the matching baseline here (same idea as the "vs base" gap shown next to Pre-Side/Post-Side) instead of against a flat 50%.</div>` +
+    `<div style="display:flex;gap:28px;flex-wrap:wrap">` +
+      `<div style="min-width:220px;flex:1"><div style="font-size:11px;color:var(--amber);font-weight:bold;margin-bottom:2px">Game 1 (Pre-Side)</div>${g1Rows}</div>` +
+      `<div style="min-width:220px;flex:1"><div style="font-size:11px;color:var(--amber);font-weight:bold;margin-bottom:2px">Post-Side (G2+G3)</div>${postRows}</div>` +
+    `</div>` +
+    `</div>`;
+}
+
 // Quantity-aware counterpart of _cardObservationsForPhase, used only by the
 // Deck Builder's Matchup Winrate "win rate by copy count" stats
 // (igtMwComputeStats, below) — never touches Top Cards, which has no
@@ -22753,6 +22844,13 @@ let _tcLastRows = [];
 // matches, since "Never Drawn" requires seeing matches that never show up
 // in a per-card "where this card appeared" list at all.
 let _tcLastFilteredRecords = [];
+// Same idea again, for the currently-shown table's Baseline Win Rates (see
+// _computeBaselineWinRates) — kept around so a Decklist Mode column-sort
+// re-render (sortTopCardsDecklist, which only rebuilds the table, not the
+// summary/baseline box above it) can still pass the right baseline into
+// buildDecklistModeTableHtml for its Gap vs Par numbers, without re-running
+// the computation or re-fetching records.
+let _tcLastBaseline = null;
 
 // Bumped on every renderTopCardsTable call, so a slow (or failed/retried)
 // image lookup from an OLDER render can tell it's stale and bail instead of
@@ -22874,27 +22972,38 @@ function renderTopCardsTable(deckType) {
   const cardQuery = (cardSearchEl ? cardSearchEl.value : '').trim().toLowerCase();
   const rows = _computeObservedCardStats(records, minSample, cardQuery);
   _tcLastRows = rows;
+  // Card-agnostic, dataset-level — computed once against the same filtered
+  // `records` regardless of how many (if any) cards clear the Min Matches
+  // floor below, so it's shown even on an empty-rows result.
+  const baseline = _computeBaselineWinRates(records);
+  _tcLastBaseline = baseline;
+  const baselineHtml = buildBaselineWinRatesHtml(baseline);
 
   if (!rows.length) {
     const searchNote = cardQuery ? ` matching "${_escapeHtml(cardQuery)}"` : '';
-    out.innerHTML = `<div class="dd-empty">No cards${searchNote} with ${minLabel}+ decided matches for ${_escapeHtml(deck)}. Try lowering Min Matches${cardQuery?' or clearing the search':''}.</div>`;
+    out.innerHTML = baselineHtml + `<div class="dd-empty">No cards${searchNote} with ${minLabel}+ decided matches for ${_escapeHtml(deck)}. Try lowering Min Matches${cardQuery?' or clearing the search':''}.</div>`;
     return;
   }
 
   const totalMatches = records.length;
   const metricNote = _tcMetric === 'usage' ? ' · Usage Rate' : '';
   const oppNote = oppFilter === '__MIRROR__' ? ' · vs Mirror' : (oppFilter ? ' · vs '+_escapeHtml(oppFilter) : '');
-  const summary = `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">${_escapeHtml(deck)}${oppNote}${_tcListsMode==='tops'?' · Tops Only':''}${metricNote} — ${totalMatches} match(es), ${rows.length} card(s) with ${minLabel}+ decided matches (Overall). <span style="color:var(--dim)">Click a card to see which matches it came from. Pre-Side/Post-Side shown alongside Overall.</span></div>`;
+  const summary = baselineHtml + `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">${_escapeHtml(deck)}${oppNote}${_tcListsMode==='tops'?' · Tops Only':''}${metricNote} — ${totalMatches} match(es), ${rows.length} card(s) with ${minLabel}+ decided matches (Overall). <span style="color:var(--dim)">Click a card to see which matches it came from. Pre-Side/Post-Side shown alongside Overall.</span></div>`;
 
   if (_tcViewMode === 'images') {
     out.innerHTML = summary + '<div id="tc-grid" class="dd-empty">Loading card images…</div>';
     renderTopCardsGrid(rows, myGen);
   } else {
-    out.innerHTML = summary + buildTopCardsListHtml(rows);
+    out.innerHTML = summary + buildTopCardsListHtml(rows, baseline);
   }
 }
 
-function buildTopCardsListHtml(rows) {
+function buildTopCardsListHtml(rows, baseline) {
+  // Gap vs Par on Pre-Side/Post-Side reads against the matching Baseline
+  // Win Rates condition (Game 1 Overall / Post-Side Overall) when the
+  // caller has one computed — see _fmtBucketCell.
+  const g1BasePct   = baseline ? baseline.g1.overall.pct   : null;
+  const postBasePct = baseline ? baseline.post.overall.pct : null;
   let html = '<table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:12.5px;white-space:normal;table-layout:auto">';
   html += '<thead><tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:right">' +
     '<th style="padding:6px 8px;text-align:left">Card</th>' +
@@ -22902,8 +23011,8 @@ function buildTopCardsListHtml(rows) {
     '<th style="padding:6px 8px">N</th>' +
     '<th style="padding:6px 8px" title="Overall win% — every decided match, scored by the match\'s overall result">Overall Win %</th>' +
     '<th style="padding:6px 8px">95% CI</th>' +
-    '<th style="padding:6px 8px" title="Game 1 only, before either side sides their deck">Pre-Side Win %</th>' +
-    '<th style="padding:6px 8px" title="Games 2+3, after siding">Post-Side Win %</th>' +
+    '<th style="padding:6px 8px" title="Game 1 only, before either side sides their deck. Small number alongside = this card\'s Game 1 win% minus the Game 1 — Overall baseline (Gap vs Par)">Pre-Side Win %</th>' +
+    '<th style="padding:6px 8px" title="Games 2+3, after siding. Small number alongside = this card\'s Post-Side win% minus the Post-Side — Overall baseline (Gap vs Par)">Post-Side Win %</th>' +
     '</tr></thead><tbody>';
   rows.forEach((r, idx) => {
     const wp = pct(r.w, r.n);
@@ -22914,8 +23023,8 @@ function buildTopCardsListHtml(rows) {
       `<td style="padding:6px 8px;color:var(--muted)">${r.n}</td>` +
       `<td style="padding:6px 8px;font-weight:bold;color:${wp>=50?'var(--green)':'var(--red)'}">${wp}%</td>` +
       `<td style="padding:6px 8px;color:var(--muted)">${ci.low}–${ci.high}%</td>` +
-      `<td style="padding:6px 8px">${_fmtBucketCell(r.preside)}</td>` +
-      `<td style="padding:6px 8px">${_fmtBucketCell(r.postside)}</td>` +
+      `<td style="padding:6px 8px">${_fmtBucketCell(r.preside, g1BasePct)}</td>` +
+      `<td style="padding:6px 8px">${_fmtBucketCell(r.postside, postBasePct)}</td>` +
       `</tr>`;
   });
   html += '</tbody></table>';
@@ -22995,11 +23104,16 @@ async function renderDecklistModeTable(records, deck, oppFilter, myGen, recordsF
     _tcDecklistSort.key, _tcDecklistSort.dir
   );
   _tcLastRows = rows;
+  // Same Baseline Win Rates concept as Observed Mode, against this same
+  // (deck/opponent/year/season/player/event-filtered) `records` set.
+  const baseline = _computeBaselineWinRates(records);
+  _tcLastBaseline = baseline;
+  const baselineHtml = buildBaselineWinRatesHtml(baseline);
 
   if (!rows.length) {
-    out.innerHTML = result.decklistGroupsUsed
+    out.innerHTML = baselineHtml + (result.decklistGroupsUsed
       ? `<div class="dd-empty">No cards with ${minVal}+ decided matches to compare for ${_escapeHtml(deck)}. Try lowering Min Matches.</div>`
-      : `<div class="dd-empty">No saved decklists (with a YDK) found for ${_escapeHtml(deck)}'s events yet — Decklist+Parsed needs at least one. Save an event decklist in Event Decklists, or switch back to Parsed.</div>`;
+      : `<div class="dd-empty">No saved decklists (with a YDK) found for ${_escapeHtml(deck)}'s events yet — Decklist+Parsed needs at least one. Save an event decklist in Event Decklists, or switch back to Parsed.</div>`);
     return;
   }
 
@@ -23007,7 +23121,7 @@ async function renderDecklistModeTable(records, deck, oppFilter, myGen, recordsF
   const covNote = result.matchesSkipped
     ? ` — ${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered (${result.matchesSkipped} more match(es) have no saved decklist for their event and aren't counted)`
     : ` — ${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered`;
-  const summary = `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">${_escapeHtml(deck)}${oppNote}${covNote}, ${rows.length} card(s) compared. <span style="color:var(--dim)">Match Win Rate (Included/Omitted/Impact), Pre-Side W% (decklist-bucketed G1), and Post-Side W% (parsed-replay data — not decklist-bucketed, since a submitted maindeck can't show what got sided in) all shown together. Click a card for its Card Timing breakdown.</span></div>`;
+  const summary = baselineHtml + `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">${_escapeHtml(deck)}${oppNote}${covNote}, ${rows.length} card(s) compared. <span style="color:var(--dim)">Match Win Rate (Included/Omitted/Impact), Pre-Side W% (decklist-bucketed G1), and Post-Side W% (parsed-replay data — not decklist-bucketed, since a submitted maindeck can't show what got sided in) all shown together. Click a card for its Card Timing breakdown.</span></div>`;
 
   // List vs Images — same shared _tcViewMode toggle Observed Mode uses, per
   // explicit request that Images work in both modes. The badge shows each
@@ -23017,7 +23131,7 @@ async function renderDecklistModeTable(records, deck, oppFilter, myGen, recordsF
     out.innerHTML = summary + '<div id="tc-decklist-grid" class="dd-empty">Loading card images…</div>';
     renderDecklistModeGrid(rows, myGen);
   } else {
-    out.innerHTML = summary + '<div id="tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows) + '</div>';
+    out.innerHTML = summary + '<div id="tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows, baseline) + '</div>';
   }
 }
 
@@ -23058,11 +23172,24 @@ function renderDecklistModeGrid(rows, gen) {
   gridEl.innerHTML = tiles;
 }
 
-function _fmtBucketCell(b) {
+// `baselinePct`, when a number, appends a "Gap vs Par" indicator — this
+// card's own pct in this same bucket minus the matching Baseline Win Rates
+// condition (see _computeBaselineWinRates), per explicit request to compare
+// a card's win rate against its dataset-matched baseline instead of a flat
+// 50%. Omitted entirely when no baseline is available (null/undefined —
+// existing callers that don't pass one keep their original, unchanged
+// output) or when the baseline itself has no sample (cell.n===0 upstream
+// already yields pct:null, which is not a number so the check below skips).
+function _fmtBucketCell(b, baselinePct) {
   if (!b.n) return '<span style="color:var(--dim)">—</span>';
   const warn = b.lowSample ? ' ⚠' : '';
+  let gapHtml = '';
+  if (typeof baselinePct === 'number') {
+    const gap = b.pct - baselinePct;
+    gapHtml = ` <span style="color:var(--muted);font-size:10.5px" title="vs Baseline Win Rate">${gap>=0?'+':''}${gap}%</span>`;
+  }
   return `<span style="font-weight:bold;color:${b.pct>=50?'var(--green)':'var(--red)'}">${b.pct}%</span>` +
-    `<span style="color:var(--muted)"> (${b.w}-${b.l}${warn})</span>`;
+    `<span style="color:var(--muted)"> (${b.w}-${b.l}${warn})</span>${gapHtml}`;
 }
 
 // ── Decklist+Parsed table sorting ────────────────────────────────────────
@@ -23120,25 +23247,28 @@ function sortTopCardsDecklist(key) {
     : { key, dir: 'desc' };
   _tcLastRows = _tcSortDecklistRows(_tcLastRows, _tcDecklistSort.key, _tcDecklistSort.dir);
   const wrap = document.getElementById(_tcDecklistWrapId);
-  if (wrap) wrap.innerHTML = buildDecklistModeTableHtml(_tcLastRows);
+  if (wrap) wrap.innerHTML = buildDecklistModeTableHtml(_tcLastRows, _tcLastBaseline);
 }
 function _tcSortTh(label, key, title) {
   const active = _tcDecklistSort.key === key;
   const arrow = active ? (_tcDecklistSort.dir === 'desc' ? ' ▼' : ' ▲') : '';
   return `<th style="padding:6px 8px;cursor:pointer;user-select:none${active?';color:var(--text)':''}" title="${title?title+' — ':''}Click to sort (Highest first; click again for Lowest)" onclick="sortTopCardsDecklist('${key}')">${label}${arrow}</th>`;
 }
-function buildDecklistModeTableHtml(rows) {
+function buildDecklistModeTableHtml(rows, baseline) {
   // Column order: Card, Match Win %, Pre-Side, Post-Side, 1/2/3 Copies,
   // Omitted, then Impact/Decklists/Players (per explicit request — the
   // headline Match Win % number leads, followed by the Pre/Post-Side split,
   // then the raw copy-count buckets, with the rarely-actionable Omitted
   // bucket moved to the end of that group instead of the front).
+  // Gap vs Par on Pre-Side/Post-Side — see buildTopCardsListHtml's comment.
+  const g1BasePct   = baseline ? baseline.g1.overall.pct   : null;
+  const postBasePct = baseline ? baseline.post.overall.pct : null;
   let html = '<table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:12px;white-space:normal;table-layout:auto">';
   html += '<thead><tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:right">' +
     '<th style="padding:6px 8px;text-align:left">Card</th>' +
     _tcSortTh('Match Win %', 'included', '1, 2, or 3 copies combined — this is each card\'s Match Win Rate') +
-    _tcSortTh('Pre-Side W% (G1)', 'preside', 'Game 1 only, before either side sides — still decklist-bucketed (the submitted maindeck IS what\'s in play for G1)') +
-    _tcSortTh('Post-Side W%', 'postside', 'Games 2+3, after siding — sourced from PARSED REPLAY data, not decklist copy counts, since a submitted maindeck can\'t show what got sided in/out') +
+    _tcSortTh('Pre-Side W% (G1)', 'preside', 'Game 1 only, before either side sides — still decklist-bucketed (the submitted maindeck IS what\'s in play for G1). Small number alongside = Gap vs Par (vs the Game 1 — Overall baseline)') +
+    _tcSortTh('Post-Side W%', 'postside', 'Games 2+3, after siding — sourced from PARSED REPLAY data, not decklist copy counts, since a submitted maindeck can\'t show what got sided in/out. Small number alongside = Gap vs Par (vs the Post-Side — Overall baseline)') +
     _tcSortTh('1 Copy', 'b1') +
     _tcSortTh('2 Copies', 'b2') +
     _tcSortTh('3 Copies', 'b3') +
@@ -23153,8 +23283,8 @@ function buildDecklistModeTableHtml(rows) {
     html += `<tr onclick="showCardTimingModal(_tcLastRows[${idx}].name)" title="Click for this card's Card Timing breakdown" style="border-bottom:1px solid var(--border);cursor:pointer;text-align:right">` +
       `<td style="padding:6px 8px;text-align:left;color:var(--text)">${_escapeHtml(r.name)}</td>` +
       `<td style="padding:6px 8px">${_fmtBucketCell(r.included)}</td>` +
-      `<td style="padding:6px 8px">${_fmtBucketCell(r.preside)}</td>` +
-      `<td style="padding:6px 8px">${_fmtBucketCell(r.postside)}</td>` +
+      `<td style="padding:6px 8px">${_fmtBucketCell(r.preside, g1BasePct)}</td>` +
+      `<td style="padding:6px 8px">${_fmtBucketCell(r.postside, postBasePct)}</td>` +
       `<td style="padding:6px 8px">${_fmtBucketCell(b1)}</td>` +
       `<td style="padding:6px 8px">${_fmtBucketCell(b2)}</td>` +
       `<td style="padding:6px 8px">${_fmtBucketCell(b3)}</td>` +
@@ -25173,6 +25303,14 @@ async function renderProfileTopCards() {
   // usually small enough that a percentage floor would round to a near-
   // meaningless 0-2 matches anyway.
   const minSample = (isNaN(rawMin) || rawMin < 0) ? 0 : Math.round(rawMin);
+  // Same Baseline Win Rates concept as Format Data's Top Cards page (see
+  // _computeBaselineWinRates) — this player's own overall win rate under
+  // each game condition, over this profile's deck/opponent/year-filtered
+  // `records`, shown regardless of which mode (Observed/Decklist) or how
+  // many cards clear the Min Matches floor below.
+  const baseline = _computeBaselineWinRates(records);
+  _tcLastBaseline = baseline;
+  const baselineHtml = buildBaselineWinRatesHtml(baseline);
 
   if (_profileTcMode === 'decklist') {
     out.innerHTML = '<div class="dd-empty">Resolving saved decklists…</div>';
@@ -25193,22 +25331,22 @@ async function renderProfileTopCards() {
     const rows = _tcSortDecklistRows(result.rows.filter(r => r.included.n >= minSample), _tcDecklistSort.key, _tcDecklistSort.dir);
     _tcLastRows = rows;
     if (!rows.length) {
-      out.innerHTML = result.decklistGroupsUsed
+      out.innerHTML = baselineHtml + (result.decklistGroupsUsed
         ? `<div class="dd-empty">No cards with ${minSample}+ decided matches to compare. Try lowering Min Matches.</div>`
-        : `<div class="dd-empty">No saved decklist (with a YDK) found for this player's events yet.</div>`;
+        : `<div class="dd-empty">No saved decklist (with a YDK) found for this player's events yet.</div>`);
       return;
     }
-    const summary = `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered, ${rows.length} card(s) compared.</div>`;
-    out.innerHTML = summary + '<div id="profile-tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows) + '</div>';
+    const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered, ${rows.length} card(s) compared.</div>`;
+    out.innerHTML = summary + '<div id="profile-tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows, baseline) + '</div>';
   } else {
     const rows = _computeObservedCardStats(records, minSample, '');
     _tcLastRows = rows;
     if (!rows.length) {
-      out.innerHTML = `<div class="dd-empty">No cards with ${minSample}+ decided matches. Try lowering Min Matches.</div>`;
+      out.innerHTML = baselineHtml + `<div class="dd-empty">No cards with ${minSample}+ decided matches. Try lowering Min Matches.</div>`;
       return;
     }
-    const summary = `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} match(es), ${rows.length} card(s) with ${minSample}+ decided matches.</div>`;
-    out.innerHTML = summary + buildTopCardsListHtml(rows);
+    const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} match(es), ${rows.length} card(s) with ${minSample}+ decided matches.</div>`;
+    out.innerHTML = summary + buildTopCardsListHtml(rows, baseline);
   }
 }
 
