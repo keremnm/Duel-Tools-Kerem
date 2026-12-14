@@ -310,26 +310,31 @@ select{cursor:pointer}
   }
 
   /* ── Topbar ───────────────────────────────────────────────────── */
+  /* Two rows on mobile, not one squeezed row: row 1 is just the logo +
+     the "what page am I on" dropdown, so the dropdown always has enough
+     room to actually show its selected label instead of collapsing down
+     to a bare arrow icon (which is what iOS Safari does to a <select>
+     once its box gets too narrow — it doesn't ellipsize the text, it just
+     shows nothing). Row 2 is Save/Users/Errors/user-info — given its own
+     full-width row via flex-basis:100% below, and allowed to wrap onto a
+     3rd line itself if a crowded admin topbar still doesn't fit one line,
+     instead of the previous horizontal-scroll escape hatch (explicitly
+     ruled out: "there should be no horizontal scroll"). */
   .topbar {
-    padding: 0 10px;
-    flex-wrap: nowrap;
-    height: 44px; min-height: 44px; /* consistent touch target height */
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    height: auto; min-height: 44px;
     gap: 6px; flex-shrink: 0;
   }
   .logo { font-size: 12px; letter-spacing: .06em; flex-shrink: 0; }
   .logo-img { height: 20px; width: 20px; }
   #pill { display: none !important; }
-  /* Never let this get clipped by .app's overflow:hidden — on a crowded
-     topbar (admin's Save + Admin Users + Errors + username/Sign out, all
-     at once) there isn't always 390px of room left after the logo and nav
-     dropdown even at their smallest, so give topbar-right its own
-     horizontal scroll as a last resort rather than silently losing
-     controls off the edge of the screen. */
   .topbar-right {
-    margin-left: auto; display: flex; gap: 4px; align-items: center; flex-shrink: 0;
-    max-width: 55vw; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    flex: 1 1 100%; /* forces its own row — see comment above */
+    order: 3;
+    margin-left: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+    padding-top: 4px; border-top: 1px solid var(--border);
   }
-  .topbar-right::-webkit-scrollbar { display: none; }
   /* Shrink topbar buttons on mobile */
   #manual-save-btn, #admin-panel-btn, #error-log-btn {
     font-size: 9px !important; padding: 4px 8px !important;
@@ -341,16 +346,14 @@ select{cursor:pointer}
   /* ── Nav tabs ─────────────────────────────────────────────────── */
   /* Hide desktop tab row, show mobile dropdown */
   #nav-tabs-desktop { display: none !important; }
-  /* flex:1 + min-width:0 is the actual fix here — without min-width:0 a
-     flex item never shrinks below its content's intrinsic size, and this
-     <select>'s widest <option> text ("📊 Power Rankings" etc.) was wide
-     enough that nav-mobile-wrap refused to shrink to fit next to the logo
-     and topbar-right (which never shrinks — flex-shrink:0), pushing the
-     Save button, Admin/Errors buttons and user info/Sign out off the right
-     edge of the screen where .app's overflow:hidden clipped them
-     entirely — on every single page, since this is the shared topbar. */
-  #nav-mobile-wrap { display: flex !important; flex: 1; min-width: 0; height: 44px; }
-  #nav-mobile-sel { min-width: 0; }
+  /* Row 1, alongside the logo — now that topbar-right moved to its own
+     row below, this gets whatever's left of row 1's width (typically
+     150-220px), plenty for the select to actually display its label. */
+  #nav-mobile-wrap {
+    display: flex !important; flex: 1 1 auto; min-width: 100px; order: 2;
+    height: auto !important; padding: 0 !important; border-bottom: none !important; background: transparent !important;
+  }
+  #nav-mobile-sel { min-width: 0; height: 36px !important; }
 
   /* ── Pages ────────────────────────────────────────────────────── */
   .page { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
@@ -422,14 +425,17 @@ select{cursor:pointer}
   #profile-right-panel-spine {
     width: 100% !important; flex-direction: row !important;
     align-items: center !important; justify-content: center !important;
-    padding: 10px !important; min-height: 40px;
-    border-left: none !important; border-top: 1px solid var(--border) !important;
-    gap: 6px;
+    padding: 12px !important; min-height: 44px;
+    border-left: none !important; border-top: 2px solid var(--border) !important;
+    margin-top: 10px; gap: 6px;
   }
   #profile-right-panel-spine::after {
     content: 'Teams \2022  Event Decklists'; font-size: 11px; color: var(--muted);
     letter-spacing: .05em; text-transform: uppercase;
   }
+  /* ▶/▼ reads as "expand downward" and ◀/▲ as "collapse back up" once this
+     is a horizontal bar instead of a vertical edge tab. */
+  #profile-right-panel-spine #profile-right-panel-arrow { display: inline-block; transform: rotate(90deg); }
 
   /* Profile stat chips: 2 per row */
   #profile-stat-chips { gap: 6px !important; }
@@ -472,19 +478,18 @@ select{cursor:pointer}
     grid-template-columns: 1fr !important;
   }
 
-  /* Roster table: horizontal scroll */
-  #gfwl-roster-tbody, #gfwl-main table {
-    display: block; overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    white-space: nowrap;
+  /* GFWL tables: wrap cell content and shrink padding/font instead of
+     scrolling sideways — a table with many columns gets taller, not
+     wider, but every column stays on screen at once. */
+  #gfwl-main table {
+    display: table; overflow-x: visible;
+    white-space: normal; table-layout: auto; width: 100%;
   }
-  #gfwl-main table thead { display: block; }
-  #gfwl-main table tbody { display: block; }
-
-  /* Schedule table rows: make touch-friendly */
-  #gfwl-main table tr { min-height: 44px; }
+  #gfwl-main table thead { display: table-header-group; }
+  #gfwl-main table tbody, #gfwl-roster-tbody { display: table-row-group; }
+  #gfwl-main table tr { min-height: 36px; }
   #gfwl-main table td, #gfwl-main table th {
-    padding: 8px 6px !important;
+    padding: 6px 4px !important; font-size: 11px !important; word-break: break-word;
   }
 
   /* Week Report button: touch target */
@@ -529,11 +534,11 @@ select{cursor:pointer}
     grid-template-columns: 1fr !important;
     gap: 12px !important;
   }
-  /* Team Profile's 5-tab bar (Overview/Decks/Matchups/Cards/Lineup Order) */
+  /* Team Profile's 5-tab bar (Overview/Decks/Matchups/Cards/Lineup Order) —
+     wraps to a 2nd row instead of scrolling sideways. */
   .gfwl-tp-tabs {
-    overflow-x: auto !important; flex-wrap: nowrap !important; scrollbar-width: none;
+    flex-wrap: wrap !important; overflow-x: visible !important;
   }
-  .gfwl-tp-tabs::-webkit-scrollbar { display: none; }
   .gfwl-tp-tabs button { white-space: nowrap; flex-shrink: 0; min-height: 36px; }
   /* Player-profile "SEASON MATCHES" row: result/deck badges + opponent name
      + actions all in one no-wrap row can squeeze the Batch/Copy buttons
@@ -647,7 +652,7 @@ select{cursor:pointer}
   .chip { padding: 8px 10px !important; }
 
   /* Log rows: scrollable */
-  .ll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .ll .lr { flex-wrap: wrap !important; }
 
   /* Section headers */
   .slbl { font-size: 9px !important; }
@@ -674,31 +679,38 @@ select{cursor:pointer}
      DECK DATA + STATS — Format Data / Top Cards / Leaderboard / Power Rankings
      ══════════════════════════════════════════════════════════════ */
   #pg-formatdata, #pg-topcards, #pg-leaderboard, #pg-powerrankings { padding: 10px !important; }
-  .dd-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
-  .dd-tabs::-webkit-scrollbar { display: none; }
-  .dd-table { font-size: 11px; }
-  .dd-table th, .dd-table td { padding: 5px 6px !important; white-space: nowrap; }
+  .dd-tabs { flex-wrap: wrap; overflow-x: visible; }
+  .dd-table { font-size: 11px; table-layout: auto; }
+  .dd-table th, .dd-table td { padding: 5px 4px !important; white-space: normal; word-break: break-word; }
   #dd-deck-hotkeys, #dd-cwr-hotkeys {
-    overflow-x: auto; flex-wrap: nowrap !important;
-    scrollbar-width: none; gap: 3px !important;
+    overflow-x: visible; flex-wrap: wrap !important;
+    gap: 3px !important;
   }
-  #dd-deck-hotkeys::-webkit-scrollbar, #dd-cwr-hotkeys::-webkit-scrollbar { display: none; }
   #dd-deck-hotkeys button, #dd-cwr-hotkeys button {
     font-size: 10px !important; padding: 3px 8px !important;
-    white-space: nowrap; flex-shrink: 0; min-height: 36px;
+    white-space: nowrap; min-height: 36px;
   }
   /* These 4 pages' own output containers inherit overflow-x:hidden from the
      shared #pg-formatdata,#pg-topcards,#pg-leaderboard,#pg-powerrankings
      rule — their tables (Matchups: 11 cols, Top Cards list: 7 cols,
-     Leaderboard: 7 cols) were being silently clipped on mobile instead of
-     scrollable. Top Cards' list table isn't .dd-table at all so the
-     font/padding rules above never reached it either — covered here too. */
+     Decklist+Parsed: 11 cols, Leaderboard: 7 cols) were being silently
+     clipped on mobile instead of scrollable. No horizontal scroll is
+     wanted at all now, so rather than a scroll container these wide
+     tables wrap their cell text and shrink font/padding instead — more
+     columns means a taller table, never a wider one. */
   #fd-output, #tc-output, #tc-decklist-output, #lb-output, #pr-output {
-    overflow-x: auto !important;
-    -webkit-overflow-scrolling: touch;
+    overflow-x: visible !important;
   }
-  #tc-output table { font-size: 11px; }
-  #tc-output table th, #tc-output table td { padding: 5px 6px !important; white-space: nowrap; }
+  #fd-output table, #tc-output table, #tc-decklist-output table, #lb-output table, #pr-output table {
+    font-size: 10.5px; table-layout: auto; width: 100%;
+  }
+  #fd-output table th, #fd-output table td,
+  #tc-output table th, #tc-output table td,
+  #tc-decklist-output table th, #tc-decklist-output table td,
+  #lb-output table th, #lb-output table td,
+  #pr-output table th, #pr-output table td {
+    padding: 4px 3px !important; white-space: normal; word-break: break-word;
+  }
   /* Each of these 4 pages also has its own in-page sub-tab switcher
      (Matchups/Top Cards/Leaderboard/Power Rankings) duplicating the mobile
      nav dropdown (#nav-mobile-sel) that already covers the same 4
@@ -729,8 +741,10 @@ select{cursor:pointer}
   #events-list-view > div:first-child button,
   #events-list-view > div:first-child select { min-height: 36px; }
   #events-detail-body, #events-deck-view, .evt-table-wrap {
-    overflow-x: auto !important; -webkit-overflow-scrolling: touch;
+    overflow-x: visible !important;
   }
+  .evt-table-wrap table { table-layout: auto; width: 100%; }
+  .evt-table-wrap table th, .evt-table-wrap table td { padding: 6px 4px !important; font-size: 11.5px !important; white-space: normal !important; word-break: break-word; }
   /* Deck detail view: stack the fixed-740px card panel + replay list
      instead of forcing them into one row (guaranteed overflow at phone
      widths). */
@@ -743,12 +757,16 @@ select{cursor:pointer}
      ══════════════════════════════════════════════════════════════ */
   #pg-admin > div:first-child { padding: 14px 12px !important; }
   #admin-tab-bar {
-    flex-wrap: nowrap !important; overflow-x: auto; -webkit-overflow-scrolling: touch;
-    gap: 4px !important; scrollbar-width: none;
+    flex-wrap: wrap !important; overflow-x: visible !important;
+    gap: 4px !important;
   }
-  #admin-tab-bar::-webkit-scrollbar { display: none; }
-  #admin-tab-bar button { font-size: 12px !important; padding: 7px 12px !important; white-space: nowrap; flex-shrink: 0; min-height: 36px; }
-  #admin-perms-section { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  #admin-tab-bar button { font-size: 12px !important; padding: 7px 12px !important; white-space: nowrap; min-height: 36px; }
+  /* 4-col permissions table: let the label column wrap instead of
+     scrolling the table sideways. */
+  #admin-perms-section { overflow-x: visible; }
+  #admin-perms-section table { table-layout: fixed; width: 100%; }
+  #admin-perms-section td:first-child, #admin-perms-section th:first-child { white-space: normal !important; word-break: break-word; padding: 10px 6px !important; }
+  #admin-perms-section td, #admin-perms-section th { padding: 10px 6px !important; font-size: 11.5px !important; }
   .admin-merge-grid { grid-template-columns: 1fr !important; }
   .admin-merge-preview-row { flex-direction: column !important; }
   .admin-merge-preview-row > div:nth-child(2) { align-self: center; transform: rotate(90deg); }
@@ -756,15 +774,18 @@ select{cursor:pointer}
   /* ══════════════════════════════════════════════════════════════
      IN-GAME TOOLS
      ══════════════════════════════════════════════════════════════ */
-  #pg-ingame .topbar-igt { flex-wrap: nowrap !important; overflow-x: auto; gap: 4px !important; scrollbar-width: none; }
-  #pg-ingame .topbar-igt::-webkit-scrollbar { display: none; }
-  [id^="igt-tab-"] { font-size: 10px !important; padding: 5px 8px !important; white-space: nowrap; flex-shrink: 0; min-height: 36px; }
+  #pg-ingame .topbar-igt { flex-wrap: wrap !important; overflow-x: visible; gap: 4px !important; }
+  [id^="igt-tab-"] { font-size: 10px !important; padding: 5px 8px !important; white-space: nowrap; min-height: 36px; }
   #igt-timer-display { font-size: 18px !important; min-width: 52px !important; }
+  /* auto-fill + minmax instead of a fixed repeat(N, 56px): however many
+     tiles fit the actual screen width is how many columns render, and the
+     grid grows taller (not wider) once it runs out of room — no
+     horizontal scroll needed at any phone width. */
   #igt-main-tiles, #igt-sp-main-tiles, #igt-mt-tiles, #igt-ot-tiles {
-    grid-template-columns: repeat(10, 56px) !important; gap: 2px !important; overflow-x: auto;
+    grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)) !important; gap: 2px !important; overflow-x: visible;
   }
   #igt-side-tiles, #igt-sp-side-tiles, #igt-mt-side-tiles, #igt-ot-side-tiles, #igt-extra-tiles {
-    grid-template-columns: repeat(15, 56px) !important; gap: 2px !important; overflow-x: auto;
+    grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)) !important; gap: 2px !important; overflow-x: visible;
   }
   #igt-mytrack > div:last-child, #igt-opptrack > div:last-child { grid-template-columns: 1fr !important; }
   .igt-notes-col { border-left: none !important; border-top: 1px solid var(--border) !important; }
@@ -801,9 +822,11 @@ select{cursor:pointer}
   #profile-stat-chips > div { flex: 1 1 100%; }
   .pgrid { grid-template-columns: 1fr !important; } /* RPS picks stack */
   #igt-tools > div > div:first-child { grid-template-columns: 1fr !important; } /* stack fully on very small phones */
-  #igt-main-tiles { grid-template-columns: repeat(8, 56px) !important; }
-  #igt-sp-main-tiles { grid-template-columns: repeat(8, 56px) !important; }
-  #igt-mt-tiles, #igt-ot-tiles { grid-template-columns: repeat(8, 56px) !important; }
+  /* auto-fill already reflows to however many 42px tiles fit — no
+     narrow-phone override needed here any more (the old fixed repeat(8,
+     56px) was itself still 448px wide, wider than this 420px breakpoint,
+     which is exactly why a horizontal-scroll safety net used to be
+     needed). */
   #gfwl-tp-content div[style*="grid-template-columns:repeat(5,1fr)"] { grid-template-columns: 1fr !important; }
 }
 </style>
@@ -897,6 +920,7 @@ select{cursor:pointer}
         <option value="topcards">📇 Top Cards</option>
         <option value="leaderboard">🏅 Leaderboard</option>
         <option value="powerrankings">📊 Power Rankings</option>
+        <option value="ingame">⚔️ In-Game Tools</option>
         <option value="gfwl">GFWL Archive</option>
         <option value="events">Events</option>
       </select>
@@ -28099,6 +28123,11 @@ function showEventsTopCardsCardModal(section, idx) {
 }
 
 function eventsRenderMatrixSection(container, data) {
+  // overflow-x:auto here is a desktop-only safety net for an event with an
+  // unusually large number of deck archetypes — on mobile,
+  // eventsRenderMatchupMatrix() replaces the grid with a flat list instead
+  // of a table, so nothing inside this wrapper is ever wider than it on a
+  // phone and the scrollbar never actually engages there.
   container.innerHTML = `
     <div style="background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:14px;overflow-x:auto">
       <div style="font-size:10px;color:var(--muted);letter-spacing:.08em;margin-bottom:10px;font-weight:bold">MATCH-UP MATRIX (match wins)</div>
@@ -28154,6 +28183,42 @@ function eventsRenderMatchupMatrix(container, matrix, deckRepresentation) {
     mergedCells[mKey].wins += rec.wins;
     mergedCells[mKey].losses += rec.losses;
   });
+
+  // A true N×N grid has no non-scrolling equivalent — more deck types
+  // always means more columns, and columns can't wrap the way a table
+  // row's own content can. On a phone, drop the grid shape entirely and
+  // show the same matchup data as a flat, sorted list instead: one row
+  // per non-empty matchup pair, each full-width, never wider than the
+  // screen no matter how many deck types the event has.
+  if (window.innerWidth <= 768) {
+    const rows = [];
+    finalAxis.forEach(row => {
+      finalAxis.forEach(col => {
+        const rec = mergedCells[row+'|'+col];
+        if (rec && (rec.wins+rec.losses) > 0) rows.push({ row, col, ...rec });
+      });
+    });
+    rows.sort((a,b) => a.row.localeCompare(b.row) || a.col.localeCompare(b.col));
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+    if (!rows.length) {
+      list.innerHTML = '<div style="color:var(--dim);font-size:11px">No matchup data yet.</div>';
+    } else {
+      rows.forEach(r => {
+        const tot = r.wins + r.losses, wp = Math.round(r.wins/tot*100);
+        const color = wp>=50 ? 'var(--green)' : 'var(--red)';
+        const item = document.createElement('div');
+        item.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;background:var(--card);border:1px solid var(--border2);border-radius:5px;font-size:11px';
+        item.innerHTML = `<span style="color:var(--text);flex:1;min-width:0">${_escapeHtml(r.row)} <span style="color:var(--dim)">vs</span> ${_escapeHtml(r.col)}</span>`
+          + `<span style="color:${color};font-weight:bold;white-space:nowrap">${wp}%</span>`
+          + `<span style="color:var(--dim);white-space:nowrap">(${r.wins}-${r.losses})</span>`;
+        list.appendChild(item);
+      });
+    }
+    container.innerHTML = '';
+    container.appendChild(list);
+    return;
+  }
 
   const table = document.createElement('table');
   table.style.cssText = 'border-collapse:collapse;font-size:10px;width:100%';
@@ -38514,9 +38579,17 @@ function toggleProfileRightPanel(forceState) {
   try { localStorage.setItem('dt_profile_right_panel_collapsed', collapseNow ? '1' : '0'); } catch(e) {}
 }
 function initProfileRightPanel() {
-  let wasCollapsed = false;
-  try { wasCollapsed = localStorage.getItem('dt_profile_right_panel_collapsed') === '1'; } catch(e) {}
-  if (wasCollapsed) toggleProfileRightPanel(true);
+  let stored = null;
+  try { stored = localStorage.getItem('dt_profile_right_panel_collapsed'); } catch(e) {}
+  // On a phone, with no explicit preference saved yet, default this panel
+  // to collapsed rather than expanded: the left column's match/deck data
+  // is what someone opens a profile to see, and on mobile this panel now
+  // sits at the very bottom of the page (stacked last, full-width, below
+  // everything else) rather than beside it — collapsed by default means
+  // there's nothing to scroll past or visually "cover" the page with
+  // unless it's actually wanted, one tap away via the spine bar either way.
+  const collapseNow = stored !== null ? (stored === '1') : (window.innerWidth <= 768);
+  if (collapseNow) toggleProfileRightPanel(true);
 }
 
 // Mobile deck viewer drawer
