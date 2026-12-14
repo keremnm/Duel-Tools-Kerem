@@ -319,7 +319,17 @@ select{cursor:pointer}
   .logo { font-size: 12px; letter-spacing: .06em; flex-shrink: 0; }
   .logo-img { height: 20px; width: 20px; }
   #pill { display: none !important; }
-  .topbar-right { margin-left: auto; display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
+  /* Never let this get clipped by .app's overflow:hidden — on a crowded
+     topbar (admin's Save + Admin Users + Errors + username/Sign out, all
+     at once) there isn't always 390px of room left after the logo and nav
+     dropdown even at their smallest, so give topbar-right its own
+     horizontal scroll as a last resort rather than silently losing
+     controls off the edge of the screen. */
+  .topbar-right {
+    margin-left: auto; display: flex; gap: 4px; align-items: center; flex-shrink: 0;
+    max-width: 55vw; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .topbar-right::-webkit-scrollbar { display: none; }
   /* Shrink topbar buttons on mobile */
   #manual-save-btn, #admin-panel-btn, #error-log-btn {
     font-size: 9px !important; padding: 4px 8px !important;
@@ -331,7 +341,16 @@ select{cursor:pointer}
   /* ── Nav tabs ─────────────────────────────────────────────────── */
   /* Hide desktop tab row, show mobile dropdown */
   #nav-tabs-desktop { display: none !important; }
-  #nav-mobile-wrap { display: flex !important; height: 52px; }
+  /* flex:1 + min-width:0 is the actual fix here — without min-width:0 a
+     flex item never shrinks below its content's intrinsic size, and this
+     <select>'s widest <option> text ("📊 Power Rankings" etc.) was wide
+     enough that nav-mobile-wrap refused to shrink to fit next to the logo
+     and topbar-right (which never shrinks — flex-shrink:0), pushing the
+     Save button, Admin/Errors buttons and user info/Sign out off the right
+     edge of the screen where .app's overflow:hidden clipped them
+     entirely — on every single page, since this is the shared topbar. */
+  #nav-mobile-wrap { display: flex !important; flex: 1; min-width: 0; height: 44px; }
+  #nav-mobile-sel { min-width: 0; }
 
   /* ── Pages ────────────────────────────────────────────────────── */
   .page { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
@@ -393,6 +412,23 @@ select{cursor:pointer}
     width: 100% !important; border-left: none !important;
     border-top: 1px solid var(--border) !important;
     flex-shrink: 0;
+  }
+  /* Collapse spine for the right panel: on desktop it's a slim 16px tab on
+     the edge, but that's too small to find/tap reliably on a phone and
+     looks like a stray sliver once the layout stacks to a single column —
+     turn it into a full-width, clearly-labeled touch-friendly bar instead,
+     sitting between the left column's content and the (collapsible) right
+     panel below it. */
+  #profile-right-panel-spine {
+    width: 100% !important; flex-direction: row !important;
+    align-items: center !important; justify-content: center !important;
+    padding: 10px !important; min-height: 40px;
+    border-left: none !important; border-top: 1px solid var(--border) !important;
+    gap: 6px;
+  }
+  #profile-right-panel-spine::after {
+    content: 'Teams \2022  Event Decklists'; font-size: 11px; color: var(--muted);
+    letter-spacing: .05em; text-transform: uppercase;
   }
 
   /* Profile stat chips: 2 per row */
@@ -462,6 +498,48 @@ select{cursor:pointer}
     flex: 1 1 calc(33% - 8px); min-width: 80px;
   }
 
+  /* Admin toolbar (+ Team / Import Teams / Refresh Rosters / Data Health /
+     Conflicts / Alias Dupes / Schedule import-export / + Season / Edit
+     Weeks / Delete Season) — was a single no-wrap flex item with no
+     overflow handling, so on a phone every one of these tools was pushed
+     off-screen and unreachable. */
+  #gfwl-admin-btns {
+    flex-wrap: wrap !important;
+    margin-left: 0 !important;
+    width: 100%;
+  }
+
+  /* Round Report's side-by-side "WAVE N" team comparison is nested a level
+     deeper than the Week Report's own grid (which the generic
+     div[style*="grid"] rule above already reaches as a direct child of
+     #gfwl-main) — this descendant selector catches it too. */
+  #gfwl-main div[style*="grid-template-columns:1fr 1fr"] {
+    grid-template-columns: 1fr !important;
+    gap: 8px !important;
+  }
+
+  /* Team Profile — Overview tab: 5-up stat grid and the 260px-fixed
+     chart/table split both overflow a phone screen (neither is a direct
+     child of #gfwl-main, so the rules above don't reach them). */
+  #gfwl-tp-content div[style*="grid-template-columns:repeat(5,1fr)"] {
+    grid-template-columns: repeat(2,1fr) !important;
+    gap: 8px !important;
+  }
+  #gfwl-tp-content div[style*="grid-template-columns:260px 1fr"] {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  /* Team Profile's 5-tab bar (Overview/Decks/Matchups/Cards/Lineup Order) */
+  .gfwl-tp-tabs {
+    overflow-x: auto !important; flex-wrap: nowrap !important; scrollbar-width: none;
+  }
+  .gfwl-tp-tabs::-webkit-scrollbar { display: none; }
+  .gfwl-tp-tabs button { white-space: nowrap; flex-shrink: 0; min-height: 36px; }
+  /* Player-profile "SEASON MATCHES" row: result/deck badges + opponent name
+     + actions all in one no-wrap row can squeeze the Batch/Copy buttons
+     off-screen on a phone. */
+  .gfwl-match-card { flex-wrap: wrap !important; row-gap: 4px; }
+
   /* ══════════════════════════════════════════════════════════════
      DECK VIEWER — JS drawer pattern (match list → tap → full screen)
      ══════════════════════════════════════════════════════════════ */
@@ -518,6 +596,43 @@ select{cursor:pointer}
   /* Match items: bigger touch targets */
   .match-item { min-height: 44px; padding: 8px 10px !important; }
 
+  /* Deck type is searchable now too (see #dsearch placeholder) — no extra
+     mobile sizing needed, the existing .dsearch rule already covers it. */
+
+  /* ══════════════════════════════════════════════════════════════
+     HOME / REPLAY SCRAPER / STUDY
+     ══════════════════════════════════════════════════════════════ */
+  /* Home — Latest Event: stack the decklist-image/donut-chart 2-column
+     grid instead of squeezing both into a phone-width row (class added in
+     homeRenderLatestEvent so this doesn't depend on matching inline-style
+     text). */
+  .home-event-grid { grid-template-columns: 1fr !important; }
+  /* Home — winner decklist tiles (class added in homeRenderWinnerDecklist)
+     — stop forcing the base 10-equal-column .card-grid, which makes card
+     art illegible at phone widths. */
+  .home-winner-grid { grid-template-columns: repeat(5,1fr) !important; }
+
+  #pg-scraper button { min-height: 36px; }
+  #pg-scraper span[style*="width:1px"] { display: none; } /* stray divider once the button row wraps */
+  /* Mitigates the per-match expanded-detail card grid, which (unlike the
+     merged-decklist grid) isn't run through _scraperTightenGrid — keeps
+     cards from shrinking to ~30px while that gets a proper JS fix. */
+  #scraper-results .card-grid { grid-template-columns: repeat(auto-fill, minmax(58px,1fr)) !important; }
+
+  /* Study — Deck Usage chart row: stack donut / legend / match list
+     instead of a fixed 220px+260px two-column overflow (class added in
+     renderStudyPage, same pattern as the existing study-rps-grid /
+     study-deck-cols classes above). */
+  .study-usage-chart { grid-template-columns: 1fr !important; }
+  #study-page-output button { min-height: 36px; }
+  #study-page-output select { min-height: 36px; padding: 6px 10px !important; }
+
+  /* Card-art tooltips (.cth .tip) are hover-only everywhere in the app —
+     on a touch device there's no hover, so give a tapped/long-pressed tile
+     the same ".tip-shown" look a real :hover would (see cardTileTapToggleTip
+     in the JS, wired up once on DOMContentLoaded). */
+  .cth.tip-shown .tip { display: block; }
+
   /* ══════════════════════════════════════════════════════════════
      RPS ANALYSIS
      ══════════════════════════════════════════════════════════════ */
@@ -544,10 +659,19 @@ select{cursor:pointer}
     width: 100% !important; right: 0 !important;
     max-height: 90dvh; overflow-y: auto;
   }
+  /* The actual slide-in element is #batch-panel (fixed width:380px inline —
+     .batch-panel-right above matches no real element, kept harmlessly for
+     compat). Without this, the panel is wider than any phone screen and
+     gets clipped off the right edge — this is the core "add replays to a
+     batch" flow, so this was a real mobile-breaking gap. */
+  #batch-panel {
+    width: 100% !important; right: 0 !important;
+    max-height: 100dvh; overflow-y: auto;
+  }
   #add-to-batch-btn { display: none; }
 
   /* ══════════════════════════════════════════════════════════════
-     DECK DATA + STATS (secondary — just make scrollable)
+     DECK DATA + STATS — Format Data / Top Cards / Leaderboard / Power Rankings
      ══════════════════════════════════════════════════════════════ */
   #pg-formatdata, #pg-topcards, #pg-leaderboard, #pg-powerrankings { padding: 10px !important; }
   .dd-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
@@ -563,9 +687,74 @@ select{cursor:pointer}
     font-size: 10px !important; padding: 3px 8px !important;
     white-space: nowrap; flex-shrink: 0; min-height: 36px;
   }
+  /* These 4 pages' own output containers inherit overflow-x:hidden from the
+     shared #pg-formatdata,#pg-topcards,#pg-leaderboard,#pg-powerrankings
+     rule — their tables (Matchups: 11 cols, Top Cards list: 7 cols,
+     Leaderboard: 7 cols) were being silently clipped on mobile instead of
+     scrollable. Top Cards' list table isn't .dd-table at all so the
+     font/padding rules above never reached it either — covered here too. */
+  #fd-output, #tc-output, #tc-decklist-output, #lb-output, #pr-output {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  #tc-output table { font-size: 11px; }
+  #tc-output table th, #tc-output table td { padding: 5px 6px !important; white-space: nowrap; }
+  /* Each of these 4 pages also has its own in-page sub-tab switcher
+     (Matchups/Top Cards/Leaderboard/Power Rankings) duplicating the mobile
+     nav dropdown (#nav-mobile-sel) that already covers the same 4
+     destinations — it has no wrap/scroll of its own and clips on narrow
+     screens, so hide it on mobile rather than let it overflow. */
+  #pg-formatdata > div > div:first-child > div:first-child,
+  #pg-topcards > div > div:first-child > div:first-child,
+  #pg-leaderboard > div > div:first-child > div:first-child,
+  #pg-powerrankings > div > div:first-child > div:first-child {
+    display: none !important;
+  }
+  /* Top Cards player-search dropdown is absolutely positioned relative to
+     a narrow input wrapper — it can render past the right edge of the
+     viewport (and, since the page is overflow-x:hidden, be unreachable)
+     once the search row wraps. Pin it to the page's own width instead. */
+  #tc-player-search { width: 100% !important; }
+  #tc-player-search-dropdown {
+    left: 0 !important; right: 0 !important;
+    width: auto !important; min-width: 0 !important;
+  }
+  #tc-minmatches-input, #lb-minmatches-input, #pr-minmatches-input { width: 56px !important; }
 
   /* ══════════════════════════════════════════════════════════════
-     IN-GAME TOOLS (deprioritised — just keep it functional)
+     EVENTS TAB
+     ══════════════════════════════════════════════════════════════ */
+  #pg-events .page, #events-list-view, #events-detail-view, #events-deck-view { padding: 0 !important; }
+  #events-search { width: 100% !important; }
+  #events-list-view > div:first-child button,
+  #events-list-view > div:first-child select { min-height: 36px; }
+  #events-detail-body, #events-deck-view, .evt-table-wrap {
+    overflow-x: auto !important; -webkit-overflow-scrolling: touch;
+  }
+  /* Deck detail view: stack the fixed-740px card panel + replay list
+     instead of forcing them into one row (guaranteed overflow at phone
+     widths). */
+  #events-deck-view > div:last-child { flex-direction: column !important; overflow-y: auto !important; }
+  #events-deck-cards { width: 100% !important; }
+  #events-deck-replays { border-left: none !important; border-top: 1px solid var(--border) !important; min-width: 0 !important; }
+
+  /* ══════════════════════════════════════════════════════════════
+     ADMIN PAGE
+     ══════════════════════════════════════════════════════════════ */
+  #pg-admin > div:first-child { padding: 14px 12px !important; }
+  #admin-tab-bar {
+    flex-wrap: nowrap !important; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    gap: 4px !important; scrollbar-width: none;
+  }
+  #admin-tab-bar::-webkit-scrollbar { display: none; }
+  #admin-tab-bar button { font-size: 12px !important; padding: 7px 12px !important; white-space: nowrap; flex-shrink: 0; min-height: 36px; }
+  #admin-perms-section { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .admin-merge-grid { grid-template-columns: 1fr !important; }
+  .admin-merge-preview-row { flex-direction: column !important; }
+  .admin-merge-preview-row > div:nth-child(2) { align-self: center; transform: rotate(90deg); }
+
+  /* ══════════════════════════════════════════════════════════════
+     IN-GAME TOOLS
      ══════════════════════════════════════════════════════════════ */
   #pg-ingame .topbar-igt { flex-wrap: nowrap !important; overflow-x: auto; gap: 4px !important; scrollbar-width: none; }
   #pg-ingame .topbar-igt::-webkit-scrollbar { display: none; }
@@ -579,8 +768,30 @@ select{cursor:pointer}
   }
   #igt-mytrack > div:last-child, #igt-opptrack > div:last-child { grid-template-columns: 1fr !important; }
   .igt-notes-col { border-left: none !important; border-top: 1px solid var(--border) !important; }
-  #igt-tools > div { grid-template-columns: 1fr 1fr !important; }
-  #igt-tools > div > div:last-child { grid-column: 1/-1 !important; }
+  /* Real selector for the TOP ROW 4-card grid (Timer/RPS/Calculator/RNG) —
+     the old selector (#igt-tools > div) targeted a flex column, not the
+     grid one level deeper, so this never actually collapsed on mobile. */
+  #igt-tools > div > div:first-child { grid-template-columns: 1fr 1fr !important; }
+  /* Deck Builder: the right-hand card-search sidebar is a fixed 300px that
+     alone can consume most/all of a phone's width — stack it below the
+     deck area instead. */
+  #igt-deck { flex-direction: column !important; overflow-y: auto !important; }
+  #igt-adv-search-panel { width: 100% !important; border-left: none !important; border-top: 1px solid var(--border) !important; flex-shrink: 0 !important; }
+  #igt-adv-search-results { grid-template-columns: repeat(auto-fill, 84px) !important; }
+  /* Main Deck's wrapper is flex:0 0 auto (sized to desktop's side-by-side
+     Main Deck + Matchup Grid row) — on mobile that refuses to shrink below
+     the un-tightened 10x56px tile grid's full content width (~580px),
+     pushing it and its "MAIN DECK" label past the screen edge even though
+     the grid itself has overflow-x:auto (which only ever kicks in once
+     its own box is actually width-constrained). */
+  .igt-maindeck-wrap { flex: 1 1 100% !important; min-width: 0 !important; max-width: 100%; }
+  #igt-main-tiles { max-width: 100%; }
+  /* Deck Probability rows: shrink the 3 fixed 90px AMT/MIN/MAX columns so
+     the card-name column has room left on a 360px screen. */
+  #igt-prob-misc-row, #igt-prob-rows > div {
+    grid-template-columns: 1fr 44px 44px 44px 28px !important;
+    font-size: 11px !important;
+  }
 }
 
 /* ── Narrow phones ≤420px ─────────────────────────────────────── */
@@ -589,10 +800,11 @@ select{cursor:pointer}
   #profile-grid { grid-template-columns: 1fr !important; }
   #profile-stat-chips > div { flex: 1 1 100%; }
   .pgrid { grid-template-columns: 1fr !important; } /* RPS picks stack */
-  #igt-tools > div { grid-template-columns: 1fr !important; }
+  #igt-tools > div > div:first-child { grid-template-columns: 1fr !important; } /* stack fully on very small phones */
   #igt-main-tiles { grid-template-columns: repeat(8, 56px) !important; }
   #igt-sp-main-tiles { grid-template-columns: repeat(8, 56px) !important; }
   #igt-mt-tiles, #igt-ot-tiles { grid-template-columns: repeat(8, 56px) !important; }
+  #gfwl-tp-content div[style*="grid-template-columns:repeat(5,1fr)"] { grid-template-columns: 1fr !important; }
 }
 </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
@@ -915,7 +1127,7 @@ select{cursor:pointer}
             <button id="deck-clean-btn" onclick="cleanBatchFromDeck()" style="display:none;background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:9px;padding:2px 7px;border-radius:4px;cursor:pointer;white-space:nowrap" title="Remove replays where batch player doesn't appear">🧹 Clean</button>
           </div>
           <div style="display:flex;gap:4px;margin-bottom:4px">
-            <input class="dsearch" id="dsearch" type="text" placeholder="Search opponent…" oninput="filterMatches(this.value)" style="flex:1"/>
+            <input class="dsearch" id="dsearch" type="text" placeholder="Search opponent, deck, or event…" oninput="filterMatches(this.value)" style="flex:1"/>
             <select id="deck-year-filter" onchange="buildDeck()" style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:2px 6px;border-radius:4px;outline:none;width:68px">
               <option value="">All</option>
             </select>
@@ -1435,8 +1647,21 @@ select{cursor:pointer}
             </div>
           </div>
 
+          <!-- Collapse handle for the right panel below — always rendered
+               (never hidden by the collapse toggle itself) so there's
+               always a way to bring the panel back. Lets a user reclaim the
+               full width for the match/deck data on the left at any screen
+               size, not just mobile (requested: "close the right side tab
+               basically in all versions so you can get a better look at
+               all the data in front of you"). State persists per-browser
+               via localStorage (see toggleProfileRightPanel/
+               initProfileRightPanel) so it stays collapsed across visits
+               once someone hides it. -->
+          <div id="profile-right-panel-spine" onclick="toggleProfileRightPanel()" title="Show/hide the Teams &amp; Event Decklists panel" style="flex-shrink:0;width:16px;border-left:1px solid var(--border);background:var(--panel);display:flex;align-items:flex-start;justify-content:center;padding-top:14px;cursor:pointer">
+            <span id="profile-right-panel-arrow" style="color:var(--muted);font-size:12px;line-height:1">▶</span>
+          </div>
           <!-- RIGHT: teams + event decklists panel -->
-          <div style="width:640px;flex-shrink:0;border-left:1px solid var(--border);background:var(--panel);overflow-y:auto;display:flex;flex-direction:column">
+          <div id="profile-right-panel" style="width:640px;flex-shrink:0;border-left:1px solid var(--border);background:var(--panel);overflow-y:auto;display:flex;flex-direction:column">
 
             <!-- GFWL Teams — now the first section in this column (Tags
                  moved up into the header above instead). Compact clickable
@@ -1584,7 +1809,7 @@ select{cursor:pointer}
       </div>
       <div id="events-backfill-status" style="display:none;padding:8px 20px;font-size:11px;color:var(--amber);border-bottom:1px solid var(--border)"></div>
       <div style="padding:10px 20px;font-size:12px;color:var(--muted);flex-shrink:0" id="events-count-row">Loading…</div>
-      <div style="flex:1;overflow-y:auto;min-height:0;padding:0 20px 16px">
+      <div class="evt-table-wrap" style="flex:1;overflow-y:auto;min-height:0;padding:0 20px 16px">
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <thead>
             <tr style="border-bottom:1px solid var(--border2);text-align:left">
@@ -1649,7 +1874,7 @@ select{cursor:pointer}
   <div class="page" id="pg-ingame">
 
     <!-- Top bar: sub-tabs + timer -->
-    <div style="padding:8px 14px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    <div class="topbar-igt" style="padding:8px 14px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
       <button class="dd-tab on" id="igt-tab-deck"     onclick="igtTab('deck',this)">⚙ Deck Builder</button>
       <button class="dd-tab"    id="igt-tab-side"     onclick="igtTab('side',this)">🔄 Side Practice</button>
       <button class="dd-tab"    id="igt-tab-mytrack"  onclick="igtTab('mytrack',this)">📊 My Tracker</button>
@@ -1762,7 +1987,7 @@ select{cursor:pointer}
           </div>
           <!-- Row: Main Deck + Matchup Grid panel, side by side -->
           <div style="display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px">
-            <div style="flex:0 0 auto">
+            <div class="igt-maindeck-wrap" style="flex:0 0 auto">
               <div class="slbl" style="margin-bottom:5px">MAIN DECK <span id="igt-main-count" style="color:var(--muted)">(0/60)</span></div>
               <div id="igt-main-tiles" style="display:grid;grid-template-columns:repeat(10,52px);gap:3px"></div>
             </div>
@@ -2000,7 +2225,7 @@ select{cursor:pointer}
               <div id="igt-mt-side-tiles" style="display:grid;grid-template-columns:repeat(15,78px);gap:2px"></div>
             </div>
           </div>
-          <div style="border-left:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px;overflow-y:auto">
+          <div class="igt-notes-col" style="border-left:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px;overflow-y:auto">
             <div class="slbl">MATCH NOTES</div>
             <textarea id="igt-mt-notes" placeholder="Opponent deck type...&#10;Key plays / reads...&#10;Misplays to avoid...&#10;Side plan for G2/G3..." style="flex:1;min-height:140px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-family:monospace;font-size:11px;padding:8px;resize:none;outline:none;line-height:1.6"></textarea>
             <div class="slbl" style="margin-top:4px">WIN / LOSS RECORD</div>
@@ -2054,7 +2279,7 @@ select{cursor:pointer}
               <div id="igt-ot-side-tiles" style="display:grid;grid-template-columns:repeat(15,78px);gap:2px"></div>
             </div>
           </div>
-          <div style="border-left:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px;overflow-y:auto">
+          <div class="igt-notes-col" style="border-left:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px;overflow-y:auto">
             <div class="slbl">MATCH NOTES</div>
             <textarea id="igt-ot-notes" placeholder="Key plays / reads...&#10;Misplays to avoid...&#10;Side plan for G2/G3..." style="flex:1;min-height:140px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-family:monospace;font-size:11px;padding:8px;resize:none;outline:none;line-height:1.6"></textarea>
           </div>
@@ -3726,6 +3951,7 @@ async function renderHomeLatestEvent(gen) {
   }
 
   const grid = document.createElement('div');
+  grid.className = 'home-event-grid';
   grid.style.cssText = 'display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start';
 
   // Left: winner's decklist image — a NEW, trimmed, READ-ONLY renderer
@@ -3821,6 +4047,10 @@ async function homeRenderWinnerDecklist(container, eventCode, deckId) {
     cards = sortCardsByTypeThenName(cards, c => c.card_type);
     container.innerHTML = '';
     await buildGrid(container, cards, 'S', false, null);
+    // Mobile: stop forcing the base 10-equal-column .card-grid here — see
+    // .home-winner-grid in the @media(max-width:768px) block.
+    const _winnerGrid = container.querySelector('.card-grid');
+    if (_winnerGrid) _winnerGrid.classList.add('home-winner-grid');
   } catch(e) {
     container.innerHTML = '<div style="color:var(--muted);font-size:11px">Could not load decklist.</div>';
   }
@@ -6310,7 +6540,7 @@ async function gfwlEditTeamMeta(season, teamName, btn) {
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:9999;display:flex;align-items:center;justify-content:center';
 
   const modal = document.createElement('div');
-  modal.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;width:400px;max-width:95vw;display:flex;flex-direction:column;gap:12px';
+  modal.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;width:400px;max-width:95vw;max-height:85vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px';
   modal.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between">
       <div style="font-size:14px;font-weight:bold;color:var(--text)">Edit Team</div>
@@ -6929,7 +7159,7 @@ async function gfwlBulkImportTeams() {
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:9999;display:flex;align-items:center;justify-content:center';
 
   const modal = document.createElement('div');
-  modal.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;width:520px;max-width:95vw';
+  modal.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;width:520px;max-width:95vw;max-height:85vh;overflow-y:auto';
   modal.innerHTML = `
     <div style="font-size:14px;font-weight:bold;color:var(--text);margin-bottom:8px">Import Teams — ${_gfwlCurrentSeason}</div>
     <div style="font-size:11px;color:var(--muted);margin-bottom:12px">
@@ -8350,6 +8580,7 @@ async function gfwlOpenPlayerProfile(season, teamName, playerName, seasonReplays
       const score = gfwlEffScore(r);
 
       const card = document.createElement('div');
+      card.className = 'gfwl-match-card';
       card.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 8px;margin:2px 0;border-radius:5px;cursor:pointer;background:var(--card2);border:1px solid var(--border2);transition:border-color .1s';
       card.onmouseenter = () => card.style.borderColor = 'var(--border)';
       card.onmouseleave = () => card.style.borderColor = _miniSelected===r.replayId?'var(--green)':'var(--border2)';
@@ -9194,6 +9425,7 @@ async function gfwlOpenTeamProfile(season, teamName, team) {
 
   // ── Tabs ─────────────────────────────────────────────────────────────────
   const tabsBar = document.createElement('div');
+  tabsBar.className = 'gfwl-tp-tabs';
   tabsBar.style.cssText = 'display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid var(--border)';
   const tabDefs = [['overview','Overview'],['decks','Decks'],['matchups','Matchups'],['cards','Cards'],['lineup','Lineup Order']];
   tabDefs.forEach(([key,label]) => {
@@ -16545,9 +16777,16 @@ function classifyFromCards(cards) {
 function filterMatches(query) {
   const q = (query||'').toLowerCase().trim();
   document.querySelectorAll('#match-list .match-item').forEach(el => {
-    const matchOpp   = el.dataset.opp.includes(q);
-    const matchEvent = (el.dataset.event||'').toLowerCase().includes(q);
-    el.style.display = q && !matchOpp && !matchEvent ? 'none' : '';
+    const matchOpp     = el.dataset.opp.includes(q);
+    const matchEvent   = (el.dataset.event||'').toLowerCase().includes(q);
+    // Deck type is searchable too (both the player's own deck and the
+    // opponent's deck, e.g. typing "chaos turbo" or "warrior" filters the
+    // list the same way searching an opponent name already did) — set
+    // alongside dataset.opp/event below where myDeckLabel/m.oppDeck are
+    // computed.
+    const matchDeck    = (el.dataset.deck||'').includes(q);
+    const matchOppDeck = (el.dataset.oppdeck||'').includes(q);
+    el.style.display = q && !matchOpp && !matchEvent && !matchDeck && !matchOppDeck ? 'none' : '';
   });
 
   // Group headers/bodies (Season 9, PWCQ92, ...) used to stay visible no
@@ -16763,6 +17002,10 @@ function renderMatchSidebar(query) {
       // reclassifying from cards that don't exist.
       const myDeckLabel = (m.myDeck && m.myDeck !== 'Unknown') ? m.myDeck
         : (m.myDeckOverride || (classifyFromCards(m.allMine)||{}).dc || '');
+      // Deck type is searchable via filterMatches() above (both decks, so
+      // "warrior" finds matches whichever side played it).
+      item.dataset.deck = (myDeckLabel || '').toLowerCase();
+      item.dataset.oppdeck = (m.oppDeck && m.oppDeck !== 'Unknown' ? m.oppDeck : '').toLowerCase();
       const matchPrefix = m.result==='w'?'W ':m.result==='l'?'L ':'';
       const scoreDisplay = m.draws>0 ? m.score : `${m.myW}-${m.oppW}`;
       const rl = matchPrefix + scoreDisplay;
@@ -24440,6 +24683,7 @@ async function renderStudyPage() {
     sec1.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No classified decks in this window.' }));
   } else {
     const chartWrap = document.createElement('div');
+    chartWrap.className = 'study-usage-chart';
     chartWrap.style.cssText = 'display:grid;grid-template-columns:220px 1fr 260px;gap:16px;align-items:start';
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'width:100%;max-height:200px';
@@ -35728,7 +35972,7 @@ async function loadMergeProfilesSection(el) {
       '</button>' +
       '<div id="registry-check-results" style="margin-top:10px"></div>' +
     '</div>' +
-    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:18px">' +
+    '<div class="admin-merge-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:18px">' +
       '<div>' +
         '<div style="font-size:11px;color:var(--green);margin-bottom:6px;font-weight:bold;letter-spacing:.06em">KEEP (survives)</div>' +
         '<input id="merge-keep-filter" placeholder="Filter by name…" oninput="mergeFilterSelect(\'keep\')" ' +
@@ -35955,20 +36199,25 @@ function loadAdminToolsSection(el) {
         'Imports a compiled list of DuelingBook ladder matches (captured by the lobby watcher) ' +
         'and attaches each replay to the right player profile, creating a new public profile ' +
         'automatically when the target player has no profile/alias yet. Every replay is tagged ' +
-        'with event ID <b>DBLADDER-&lt;year&gt;</b>, and the year+month are saved as that replay\'s ' +
-        'Year (the same field the "Set Year" tool elsewhere already uses, just with the real month ' +
-        'instead of always Jan 1) so matches sort by actual recency, not just by year — the ' +
-        'opponent\'s profile (if they have one) picks the match up automatically via this app\'s ' +
-        'existing cross-linking, so only ONE profile per match needs to be resolved here. ' +
-        'Re-running with the same rows is safe — a replay already saved under the target\'s batch ' +
-        'is skipped, never duplicated.' +
+        'with event ID <b>DBLADDER-&lt;year&gt;</b> by default (or an explicit event code from the ' +
+        'optional 7th column — e.g. FL-Ladder rows use <b>FL-LADDER-WINTER2027</b>), and the ' +
+        'year+month are saved as that replay\'s Year (the same field the "Set Year" tool elsewhere ' +
+        'already uses, just with the real month instead of always Jan 1) so matches sort by actual ' +
+        'recency, not just by year — the opponent\'s profile (if they have one) picks the match up ' +
+        'automatically via this app\'s existing cross-linking, so only ONE profile per match needs ' +
+        'to be resolved here. Re-running with the same rows is safe — a replay already saved under ' +
+        'the target\'s batch is skipped, never duplicated, UNLESS this row carries an explicit event ' +
+        'code that differs from what\'s already saved on it, in which case it\'s re-tagged to the ' +
+        'explicit code instead of skipped (lets a more specific source, like FL-Ladder, win over a ' +
+        'generic DBLADDER-&lt;year&gt; tag the plain ladder watcher may have already saved it under).' +
       '</div>' +
       '<div style="font-size:12px;color:var(--dim);margin-top:8px;font-family:monospace">' +
         'One match per line: <b>replayId, targetName, opponentName, ranked|unranked, year, month</b> ' +
-        '(month as 1-12 — comma or tab separated; a header row is fine and auto-skipped).' +
+        '(month as 1-12), optionally followed by a 7th <b>eventCode</b> column to override the ' +
+        'default DBLADDER-&lt;year&gt; tag — comma or tab separated; a header row is fine and auto-skipped.' +
       '</div>' +
     '</div>' +
-    '<textarea id="dbladder-import-input" placeholder="e.g.\nABCDEF123, Mirage666, SomeOpponent, ranked, 2026, 3\nGHIJKL456, SuperDuck, AnotherOpponent, unranked, 2026, 11" ' +
+    '<textarea id="dbladder-import-input" placeholder="e.g.\nABCDEF123, Mirage666, SomeOpponent, ranked, 2026, 3\nGHIJKL456, SuperDuck, AnotherOpponent, unranked, 2026, 11\nMNOPQR789, Someone, Someone2, unranked, 2027, 1, FL-LADDER-WINTER2027" ' +
       'style="width:100%;min-height:120px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:8px;border-radius:6px;box-sizing:border-box;resize:vertical"></textarea>' +
     '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
       '<button id="dbladder-import-btn" class="btn-go" onclick="dbLadderImportRun()" style="font-size:14px;padding:10px 18px">▶ Run Import</button>' +
@@ -36473,10 +36722,14 @@ function dbLadderParseRows(text) {
     const cells = raw.split(/\t|,/).map(s => s.trim());
     if (cells.length < 6) {
       if (i === 0) continue; // tolerate a short/garbled header line silently
-      errors.push({ line: i + 1, raw, reason: 'Expected 6 columns (replayId, targetName, opponentName, ranked/unranked, year, month), got ' + cells.length });
+      errors.push({ line: i + 1, raw, reason: 'Expected 6 or 7 columns (replayId, targetName, opponentName, ranked/unranked, year, month, [eventCode]), got ' + cells.length });
       continue;
     }
-    const [replayId, targetName, opponentName, matchTypeRaw, yearRaw, monthRaw] = cells;
+    // Optional 7th column: an explicit event code (e.g. "FL-LADDER-WINTER2027")
+    // to use verbatim instead of the default "DBLADDER-<year>" tag. Blank or
+    // absent falls back to the default, so every existing plain DB Ladder
+    // row (6 columns) is unaffected.
+    const [replayId, targetName, opponentName, matchTypeRaw, yearRaw, monthRaw, eventCodeRaw] = cells;
     if (!/^\d{4}$/.test(yearRaw)) {
       // Not a valid 4-digit year — almost certainly a header row (e.g.
       // "Year" in that column) rather than a malformed data row, since every
@@ -36497,7 +36750,7 @@ function dbLadderParseRows(text) {
       errors.push({ line: i + 1, raw, reason: 'Missing replayId or targetName' });
       continue;
     }
-    rows.push({ replayId, targetName, opponentName: opponentName || '', matchType, year, month, lineNo: i + 1 });
+    rows.push({ replayId, targetName, opponentName: opponentName || '', matchType, year, month, eventCode: (eventCodeRaw || '').trim(), lineNo: i + 1 });
   }
   return { rows, errors };
 }
@@ -36623,13 +36876,17 @@ async function dbLadderImportRun() {
   }
   const batchIdByRegKey = {};
   const existingReplayIdsByBatch = {};
+  const existingReplayByBatch = {}; // batchId -> replayId -> replay object (for the eventCode retag check below)
   allBatches.forEach(b => {
     const names = [(b.player || '').trim().toLowerCase(), ...((b.aliases || []).map(a => (a || '').trim().toLowerCase()))];
     names.forEach(n => { if (n && !batchIdByRegKey[n]) batchIdByRegKey[n] = b.id; });
     existingReplayIdsByBatch[b.id] = new Set((b.replays || []).map(r => r.replayId));
+    const byId = {};
+    (b.replays || []).forEach(r => { byId[r.replayId] = r; });
+    existingReplayByBatch[b.id] = byId;
   });
 
-  let created = 0, attached = 0, skippedDup = 0, errorCount = 0;
+  let created = 0, attached = 0, skippedDup = 0, retagged = 0, errorCount = 0;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     statusEl.textContent = 'Processing ' + (i + 1) + '/' + rows.length + ' — ' + row.targetName + ' (' + row.replayId + ')…';
@@ -36645,13 +36902,44 @@ async function dbLadderImportRun() {
     }
     if (resolved.created) created++;
 
+    const eventLabel = row.eventCode || ('DBLADDER-' + row.year);
+
     if (!dryRun && existingReplayIdsByBatch[resolved.batchId] && existingReplayIdsByBatch[resolved.batchId].has(row.replayId)) {
+      // Already saved. Normally just a skip — but a row carrying an explicit
+      // eventCode (i.e. an FL-Ladder row, or any future source that tags its
+      // own rows) is more specific than a generic "DBLADDER-<year>" label, so
+      // if this replay is already saved under a DIFFERENT label, re-tag it
+      // to the explicit one rather than leaving it mislabeled. This is what
+      // lets the FL-Ladder watcher win a race against the hourly DB Ladder
+      // watcher, which may have already logged the same unranked match under
+      // the generic tag first (both watch unranked duels between known
+      // players) — see the FL-Ladder design doc. A plain DB Ladder row
+      // (no eventCode) never re-tags anything; the dup is just skipped as
+      // before, so this never overwrites an existing FL-Ladder (or any other
+      // explicit) tag by accident.
+      const existingReplay = (existingReplayByBatch[resolved.batchId] || {})[row.replayId];
+      const existingLabel = existingReplay ? (existingReplay.eventLabel || '') : '';
+      if (row.eventCode && existingLabel !== eventLabel) {
+        try {
+          const _ownerId = resolveReplayOwnerBatchId(existingReplay) || resolved.batchId;
+          const labelRes = await fetch(API + '/batches/' + _ownerId + '/replay/' + encodeURIComponent(row.replayId) + '/label', {
+            method: 'PATCH', headers: authHeaders(),
+            body: JSON.stringify({ eventLabel }),
+          });
+          if (!labelRes.ok) throw new Error('HTTP ' + labelRes.status);
+          if (existingReplay) existingReplay.eventLabel = eventLabel;
+          retagged++;
+          log('<span style="color:var(--blue)">🏷 ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved as ' + (existingLabel ? '"' + _escapeHtml(existingLabel) + '"' : '(no label)') + ' — re-tagged to <b>' + _escapeHtml(eventLabel) + '</b>.</span>');
+        } catch (e) {
+          log('<span style="color:var(--red)">✗ ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved, but re-tagging to ' + _escapeHtml(eventLabel) + ' failed: ' + _escapeHtml(e.message) + '</span>');
+          errorCount++;
+        }
+        continue;
+      }
       log('<span style="color:var(--muted)">↷ ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved on this profile — skipped.</span>');
       skippedDup++;
       continue;
     }
-
-    const eventLabel = 'DBLADDER-' + row.year;
     // Same yearOverride field the existing "Set Year" tool uses elsewhere
     // (see applyYearOverride) — that tool only ever lets an admin pick a
     // year and silently stores "<year>-01-01", since it has no better date
@@ -36690,7 +36978,7 @@ async function dbLadderImportRun() {
 
   if (btn) { btn.disabled = false; btn.textContent = '▶ Run Import'; }
   statusEl.style.color = errorCount ? 'var(--amber)' : 'var(--green)';
-  statusEl.textContent = (dryRun ? '(Dry run) ' : '') + attached + ' attached, ' + created + ' new profile(s) created, ' + skippedDup + ' already-saved skipped, ' + errorCount + ' error(s).';
+  statusEl.textContent = (dryRun ? '(Dry run) ' : '') + attached + ' attached, ' + created + ' new profile(s) created, ' + skippedDup + ' already-saved skipped' + (retagged ? ', ' + retagged + ' re-tagged' : '') + ', ' + errorCount + ' error(s).';
   if (!dryRun && (attached || created)) invalidateReplayDataCaches();
 }
 
@@ -36820,7 +37108,7 @@ async function mergeUpdatePreview() {
     '</div>';
   };
   previewEl.innerHTML =
-    '<div style="display:flex;gap:14px;align-items:stretch">' +
+    '<div class="admin-merge-preview-row" style="display:flex;gap:14px;align-items:stretch">' +
       card(keepB, 'KEEP', 'var(--green)') +
       '<div style="display:flex;align-items:center;color:var(--muted);font-size:18px">→</div>' +
       card(awayB, 'MERGE AWAY → DELETED', 'var(--red)') +
@@ -38178,7 +38466,58 @@ async function initAuth() {
 document.addEventListener('DOMContentLoaded', () => {
   setTimeout(initAuth, 100);
   initMobileDrawer();
+  initProfileRightPanel();
+  initCardTileTapTooltips();
 });
+
+// Every card-image tile's name tooltip (.cth .tip) is CSS :hover-only —
+// fine on desktop, but there's no hover on a touch device, so a mobile
+// user has no way to find out what an unlabeled card tile actually is.
+// Rather than hook this up per page (buildGrid/_scraperTightenGrid/etc.
+// are called from many places across Home, Replay Scraper, Study, Deck
+// Viewer, GFWL, ...), one delegated listener on document covers every
+// .cth tile in the app — tapping one toggles the same .tip visible that
+// :hover would show (see ".cth.tip-shown .tip" in the mobile CSS), tapping
+// it again (or tapping elsewhere) hides it. Only matters on touch/narrow
+// screens; harmless no-op on desktop since hover already works there.
+function initCardTileTapTooltips() {
+  document.addEventListener('click', e => {
+    const tile = e.target.closest('.cth');
+    if (tile) {
+      const wasShown = tile.classList.contains('tip-shown');
+      document.querySelectorAll('.cth.tip-shown').forEach(t => { if (t !== tile) t.classList.remove('tip-shown'); });
+      tile.classList.toggle('tip-shown', !wasShown);
+      return;
+    }
+    // Tapped outside any card tile — dismiss whatever tooltip was showing.
+    document.querySelectorAll('.cth.tip-shown').forEach(t => t.classList.remove('tip-shown'));
+  });
+}
+
+// Profile page's right-side "Teams + Event Decklists" panel can be
+// collapsed so the match/deck data on the left has the full window to
+// itself — handy at any screen size, not just mobile, since the panel is
+// 640px wide on desktop and can run long (many GFWL teams + decklists) on
+// a phone. Collapsed state is remembered per-browser (not per-profile —
+// it's a layout preference, same as leaving a sidebar closed in any app)
+// via localStorage, and the spine handle (profile-right-panel-spine) is
+// never itself hidden, so there's always a way to bring the panel back.
+function toggleProfileRightPanel(forceState) {
+  const panel = document.getElementById('profile-right-panel');
+  const arrow = document.getElementById('profile-right-panel-arrow');
+  if (!panel) return;
+  const collapseNow = typeof forceState === 'boolean' ? forceState : panel.style.display !== 'none';
+  panel.style.display = collapseNow ? 'none' : 'flex';
+  if (arrow) arrow.textContent = collapseNow ? '◀' : '▶';
+  const spine = document.getElementById('profile-right-panel-spine');
+  if (spine) spine.title = collapseNow ? 'Show the Teams & Event Decklists panel' : 'Hide the Teams & Event Decklists panel';
+  try { localStorage.setItem('dt_profile_right_panel_collapsed', collapseNow ? '1' : '0'); } catch(e) {}
+}
+function initProfileRightPanel() {
+  let wasCollapsed = false;
+  try { wasCollapsed = localStorage.getItem('dt_profile_right_panel_collapsed') === '1'; } catch(e) {}
+  if (wasCollapsed) toggleProfileRightPanel(true);
+}
 
 // Mobile deck viewer drawer
 function initMobileDrawer() {
