@@ -4450,6 +4450,12 @@ let _scraperBatch = null;
 // any — "only one at a time can be open" (explicit instruction), so this
 // is a single id, not a Set.
 let _scraperExpandedId = null;
+// Which opponent deck type the Merged Decklist (and its YDK download) is
+// isolated to — '' means every matchup (the original/default behavior).
+// Per explicit request: "isolate what matchups we faced... click on warrior
+// for example only showing the cards seen during the matches where we
+// played warrior". Reset whenever the batch itself is cleared.
+let _scraperMatchupFilter = '';
 
 function _scraperEnsureBatch() {
   if (!_scraperBatch) {
@@ -4467,6 +4473,7 @@ function scraperClear() {
   _scraperExpandedId = null;
   _scraperDetailView = 'entire';
   _scraperDetailPerspective = 'mine';
+  _scraperMatchupFilter = '';
   const inp = document.getElementById('scraper-urls-inp');
   if (inp) inp.value = '';
   const statusEl = document.getElementById('scraper-status');
@@ -4821,6 +4828,33 @@ function _scraperRecsForPlayer() {
   });
   return recs;
 }
+
+// One rec's opponent deck type — same classifyFromCards(allOpp) convention
+// the collapsed feed row's own opponent badge already uses (see
+// _scraperFeedRowHtml), pulled out so the Matchup filter dropdown and that
+// badge never disagree about what a given replay's opponent was playing.
+// 'Unknown' (never null) when classifyFromCards can't tell — same fallback
+// bucket every other deck-type dropdown in the app (Top Cards' Opponent
+// filter, etc.) uses, so "Unknown" opponents still get their own, filterable
+// bucket instead of silently vanishing from the dropdown.
+function _scraperOppDeckType(rec) {
+  const cls = classifyFromCards(rec.allOpp);
+  return cls ? cls.dc : 'Unknown';
+}
+
+// _scraperRecsForPlayer(), narrowed to the currently selected Matchup
+// filter (if any) — shared by the merged decklist render and its YDK
+// download so the two never disagree about which replays are in scope.
+function _scraperFilteredRecsForPlayer() {
+  const recs = _scraperRecsForPlayer();
+  if (!_scraperMatchupFilter) return recs;
+  return recs.filter(rec => _scraperOppDeckType(rec) === _scraperMatchupFilter);
+}
+function _scraperSetMatchupFilter(value) {
+  _scraperMatchupFilter = value;
+  const container = document.getElementById('scraper-merged-wrap');
+  if (container) _scraperRenderMergedDecklist(container);
+}
 // "there can only be g1/g2/g3" — labels here are always WITHIN-MATCH game
 // numbers (never a running count across every scraped replay, which is
 // what the first version of this did and was confusing). For each replay
@@ -4857,15 +4891,19 @@ function _scraperMergedGameLabel(cardName, recs) {
 // this is clicked.
 async function _scraperDownloadMergedYdk() {
   const player = _scraperDetectPlayer();
-  const recs = _scraperRecsForPlayer();
+  // Respects the Matchup filter (if one's selected) so the downloaded YDK
+  // always matches whatever the Merged Decklist panel is currently showing
+  // — never silently falls back to every matchup behind the user's back.
+  const recs = _scraperFilteredRecsForPlayer();
   const uniqueCards = await mergeCardsFromMatches(recs);
-  if (!uniqueCards.length) { st('No cards found in scraped replays', 'var(--red)'); return; }
+  if (!uniqueCards.length) { st(_scraperMatchupFilter ? `No cards found vs ${_scraperMatchupFilter}` : 'No cards found in scraped replays', 'var(--red)'); return; }
   const NL = String.fromCharCode(10);
   const lines = ["#created by Kerem's Duel Tools - Replay Scraper", '#main'];
   for (const c of uniqueCards) { if (c.id) { for (let i=0;i<c.qty;i++) lines.push(String(c.id)); } }
   lines.push('#extra', '!side');
   const ydkText = lines.join(NL) + NL;
-  const fname = (player||'player') + '-ReplayScraper.ydk';
+  const matchupSuffix = _scraperMatchupFilter ? ('-vs-' + _scraperMatchupFilter.replace(/[^a-zA-Z0-9]+/g, '')) : '';
+  const fname = (player||'player') + matchupSuffix + '-ReplayScraper.ydk';
   const blob = new Blob([ydkText], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -4883,7 +4921,24 @@ async function _scraperDownloadMergedYdk() {
 async function _scraperRenderMergedDecklist(container) {
   const player = _scraperDetectPlayer();
   if (!player) { container.innerHTML = ''; return; }
-  const recs = _scraperRecsForPlayer();
+  const allRecs = _scraperRecsForPlayer();
+  if (!allRecs.length) { container.innerHTML = ''; return; }
+
+  // Matchup dropdown — opponent deck type per rec (see _scraperOppDeckType),
+  // per explicit request to isolate the merged decklist to "the matches
+  // where we played [against] warrior", etc. Counts are built from the
+  // FULL (unfiltered) rec set so switching to one matchup never makes the
+  // other matchups disappear from the dropdown — same "don't narrow what's
+  // on offer" rule the Top Cards Opponent dropdown follows.
+  const matchupCounts = {};
+  allRecs.forEach(rec => { const d = _scraperOppDeckType(rec); matchupCounts[d] = (matchupCounts[d]||0) + 1; });
+  // A previously-selected matchup that no longer exists in this batch (its
+  // only replay got re-pasted/overwritten, say) falls back to All rather
+  // than leaving the filter stuck pointing at nothing.
+  if (_scraperMatchupFilter && !matchupCounts[_scraperMatchupFilter]) _scraperMatchupFilter = '';
+  const matchupOpts = Object.keys(matchupCounts).sort((a,b) => matchupCounts[b]-matchupCounts[a]);
+
+  const recs = _scraperMatchupFilter ? allRecs.filter(rec => _scraperOppDeckType(rec) === _scraperMatchupFilter) : allRecs;
   const combined = {};
   recs.forEach(rec => {
     (rec.allMine||[]).forEach(c => {
@@ -4891,11 +4946,10 @@ async function _scraperRenderMergedDecklist(container) {
     });
   });
   let cards = Object.values(combined);
-  if (!cards.length) { container.innerHTML = ''; return; }
   const idsToResolve = cards.map(c=>c.id).filter(Boolean);
   if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch(e) {} }
   cards = sortCardsByTypeThenName(cards, c => (c.id && window._cardDataCache[c.id]) ? window._cardDataCache[c.id].card_type : '');
-  const deckClass = classifyFromCards(cards);
+  const deckClass = cards.length ? classifyFromCards(cards) : null;
 
   container.innerHTML = '';
   const hdr = document.createElement('div');
@@ -4903,6 +4957,19 @@ async function _scraperRenderMergedDecklist(container) {
   hdr.innerHTML = '<span style="font-family:monospace;font-size:13px;font-weight:bold;color:var(--text);letter-spacing:.06em">MERGED DECKLIST — ' + _escapeHtml(player) + '</span>' +
     (deckClass ? '<span style="font-size:11px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 8px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
     '<span style="font-size:10px;color:var(--muted)">Auto-combined — max copies seen of each card</span>';
+
+  // Only shown once there's more than one matchup to choose from — a
+  // single-matchup batch has nothing to isolate.
+  if (matchupOpts.length > 1) {
+    const matchupSel = document.createElement('select');
+    matchupSel.title = 'Isolate the merged decklist to one opponent deck type';
+    matchupSel.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:3px 8px;border-radius:4px;cursor:pointer';
+    matchupSel.innerHTML = `<option value=""${_scraperMatchupFilter?'':' selected'}>All Matchups (${allRecs.length})</option>` +
+      matchupOpts.map(d => `<option value="${_escapeHtml(d)}"${d===_scraperMatchupFilter?' selected':''}>${_escapeHtml(d)} (${matchupCounts[d]})</option>`).join('');
+    matchupSel.onchange = () => _scraperSetMatchupFilter(matchupSel.value);
+    hdr.appendChild(matchupSel);
+  }
+
   const ydkBtn = document.createElement('button');
   ydkBtn.textContent = '⬇ Download YDK';
   ydkBtn.title = 'Download this merged decklist as a .ydk file';
@@ -4910,6 +4977,15 @@ async function _scraperRenderMergedDecklist(container) {
   ydkBtn.onclick = () => _scraperDownloadMergedYdk();
   hdr.appendChild(ydkBtn);
   container.appendChild(hdr);
+
+  if (!cards.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-family:monospace;font-size:12px;color:var(--muted);padding:10px 0';
+    empty.textContent = _scraperMatchupFilter ? `No cards seen vs ${_scraperMatchupFilter}.` : 'No cards found in scraped replays.';
+    container.appendChild(empty);
+    return;
+  }
+
   const grid = document.createElement('div');
   container.appendChild(grid);
   await buildGrid(grid, cards, 'S', false, c => _scraperMergedGameLabel(c.name, recs));
@@ -4941,6 +5017,7 @@ function scraperRender() {
   container.appendChild(mainRow);
 
   const mergedWrap = document.createElement('div');
+  mergedWrap.id = 'scraper-merged-wrap'; // stable id so _scraperSetMatchupFilter can re-render just this panel without a full scraperRender()
   mergedWrap.style.cssText = 'flex:0 0 auto';
   mainRow.appendChild(mergedWrap);
   _scraperRenderMergedDecklist(mergedWrap);
@@ -37044,6 +37121,40 @@ async function dbLadderResolveTarget(name, batchIdByRegKey, log) {
   return { batchId: newBatch.id, playerName: name, aliases: [], created: true };
 }
 
+// ── Event-tag priority hierarchy (DB Ladder / FL Ladder retag safety) ──────
+// User, verbatim (2026-12-15): "DB-Ladder should never overwrite EventIDs if
+// eventId on a replay ever exist. It should be a hierarchy: EventID =
+// FormatLibrary EventID, Uncle Mike Event ID, GFWL EventID (S#:WK#) then
+// comes FL Ladder, then DBLadder." A replay's existing tag may only be
+// replaced by one ABOVE it in this list, never by one below it or at the
+// same tier — this is what makes dbLadderImportRun()'s retag branch (below)
+// safe for FL-Ladder to use without risking an FL-Ladder or DB-Ladder
+// import silently clobbering a real Format Library/Uncle Mike/GFWL tag.
+//
+// Highest to lowest: FormatLibrary(5) > Uncle Mike(4) > GFWL(3) >
+// FL Ladder(2) > DBLadder(1) > untagged(0 — nothing to protect, any real
+// tag may apply).
+//
+// Format Library has no single detectable prefix of its own (FLC39,
+// GLCQ25C, PWCQ63, GWM02, TGFC08, GFC25, GFCEU25, GFWC2026, etc. — a whole
+// family of tournament codes, not one convention), so anything that doesn't
+// match one of the other four tiers' specific, known patterns defaults to
+// FormatLibrary. That's the deliberately SAFE default, since it's the
+// HIGHEST tier: an unrecognized label can only end up over-protected (a
+// retag that maybe should have happened doesn't), never under-protected (a
+// retag that shouldn't happen overwrites something real) — matching the
+// user's own "never overwrite downward" principle even for labels this
+// function doesn't specifically recognize.
+function _eventTagPriorityRank(label) {
+  const t = (label || '').trim();
+  if (!t) return 0; // untagged
+  if (/^DBLADDER-/i.test(t) || eventGroupKey(t) === 'DB') return 1; // DBLadder — also catches the legacy "DB LADDER 07/2026" style (see isDbLadderRecord)
+  if (/^FL-LADDER-/i.test(t)) return 2; // FL Ladder
+  if (isGFWLSeason(eventGroupKey(t))) return 3; // GFWL EventID (S#, S#:WK#)
+  if (/^UM-/i.test(t)) return 4; // Uncle Mike EventID (see upsertEventDateFromGoatworld on the server)
+  return 5; // FormatLibrary EventID — default/fallback tier, see comment above
+}
+
 async function dbLadderImportRun() {
   const inputEl = document.getElementById('dbladder-import-input');
   const btn = document.getElementById('dbladder-import-btn');
@@ -37110,33 +37221,52 @@ async function dbLadderImportRun() {
     if (!dryRun && existingReplayIdsByBatch[resolved.batchId] && existingReplayIdsByBatch[resolved.batchId].has(row.replayId)) {
       // Already saved. Normally just a skip — but a row carrying an explicit
       // eventCode (i.e. an FL-Ladder row, or any future source that tags its
-      // own rows) is more specific than a generic "DBLADDER-<year>" label, so
-      // if this replay is already saved under a DIFFERENT label, re-tag it
-      // to the explicit one rather than leaving it mislabeled. This is what
-      // lets the FL-Ladder watcher win a race against the hourly DB Ladder
-      // watcher, which may have already logged the same unranked match under
-      // the generic tag first (both watch unranked duels between known
+      // own rows) MAY be more specific than a generic "DBLADDER-<year>"
+      // label, so if this replay is already saved under a DIFFERENT label
+      // AND the incoming tag outranks the existing one (see
+      // _eventTagPriorityRank — FormatLibrary > Uncle Mike > GFWL >
+      // FL Ladder > DBLadder; a tag may only be replaced by one ABOVE it),
+      // re-tag it rather than leaving it mislabeled. This is what lets the
+      // FL-Ladder watcher win a race against the hourly DB Ladder watcher,
+      // which may have already logged the same unranked match under the
+      // generic tag first (both watch unranked duels between known
       // players) — see the FL-Ladder design doc. A plain DB Ladder row
       // (no eventCode) never re-tags anything; the dup is just skipped as
-      // before, so this never overwrites an existing FL-Ladder (or any other
-      // explicit) tag by accident.
+      // before. The priority check is what stops this from ever overwriting
+      // an existing FL-Ladder/GFWL/Uncle Mike/Format Library tag — not just
+      // string inequality, which used to retag unconditionally on ANY
+      // differing label (the real gap this closes: DBLadder/FL-Ladder could
+      // previously clobber a higher-priority tag just because the strings
+      // didn't match).
       const existingReplay = (existingReplayByBatch[resolved.batchId] || {})[row.replayId];
       const existingLabel = existingReplay ? (existingReplay.eventLabel || '') : '';
       if (row.eventCode && existingLabel !== eventLabel) {
-        try {
-          const _ownerId = resolveReplayOwnerBatchId(existingReplay) || resolved.batchId;
-          const labelRes = await fetch(API + '/batches/' + _ownerId + '/replay/' + encodeURIComponent(row.replayId) + '/label', {
-            method: 'PATCH', headers: authHeaders(),
-            body: JSON.stringify({ eventLabel }),
-          });
-          if (!labelRes.ok) throw new Error('HTTP ' + labelRes.status);
-          if (existingReplay) existingReplay.eventLabel = eventLabel;
-          retagged++;
-          log('<span style="color:var(--blue)">🏷 ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved as ' + (existingLabel ? '"' + _escapeHtml(existingLabel) + '"' : '(no label)') + ' — re-tagged to <b>' + _escapeHtml(eventLabel) + '</b>.</span>');
-        } catch (e) {
-          log('<span style="color:var(--red)">✗ ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved, but re-tagging to ' + _escapeHtml(eventLabel) + ' failed: ' + _escapeHtml(e.message) + '</span>');
-          errorCount++;
+        const newRank = _eventTagPriorityRank(eventLabel);
+        const existingRank = _eventTagPriorityRank(existingLabel);
+        if (newRank > existingRank) {
+          try {
+            const _ownerId = resolveReplayOwnerBatchId(existingReplay) || resolved.batchId;
+            const labelRes = await fetch(API + '/batches/' + _ownerId + '/replay/' + encodeURIComponent(row.replayId) + '/label', {
+              method: 'PATCH', headers: authHeaders(),
+              body: JSON.stringify({ eventLabel }),
+            });
+            if (!labelRes.ok) throw new Error('HTTP ' + labelRes.status);
+            if (existingReplay) existingReplay.eventLabel = eventLabel;
+            retagged++;
+            log('<span style="color:var(--blue)">🏷 ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved as ' + (existingLabel ? '"' + _escapeHtml(existingLabel) + '"' : '(no label)') + ' — re-tagged to <b>' + _escapeHtml(eventLabel) + '</b>.</span>');
+          } catch (e) {
+            log('<span style="color:var(--red)">✗ ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved, but re-tagging to ' + _escapeHtml(eventLabel) + ' failed: ' + _escapeHtml(e.message) + '</span>');
+            errorCount++;
+          }
+          continue;
         }
+        // Existing tag outranks (or ties) the incoming one — protected,
+        // never overwritten. Logged distinctly from a plain duplicate skip
+        // below so an actual "DB-Ladder/FL-Ladder tried to clobber a
+        // higher-priority tag" event is visible in the run log instead of
+        // looking identical to "nothing to do here."
+        log('<span style="color:var(--muted)">🛡 ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved as "' + _escapeHtml(existingLabel) + '" (equal-or-higher priority than ' + _escapeHtml(eventLabel) + ') — kept as-is, not overwritten.</span>');
+        skippedDup++;
         continue;
       }
       log('<span style="color:var(--muted)">↷ ' + _escapeHtml(row.targetName) + ': ' + row.replayId + ' already saved on this profile — skipped.</span>');
