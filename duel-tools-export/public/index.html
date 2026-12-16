@@ -1216,6 +1216,10 @@ select{cursor:pointer}
             style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ↻ Recompute
           </button>
+          <button id="mt-open-btn" onclick="openMatchupTableModal()" title="Full deck-vs-deck win rate grid across every tracked archetype, with its own Year/GFWL Season/Include DB Ladder/All Lists-Tops Only filters"
+            style="background:none;border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
+            ⊞ Matchup Table
+          </button>
         </div>
         <div id="fd-output"><div class="dd-empty">Loading replay data…</div></div>
       </div>
@@ -2595,6 +2599,65 @@ const DECK_CATEGORY = {
 
 const ALL_DECK_CLASSES = Object.keys(DECK_CATEGORY);
 
+// Short column/row headers for the Matchup Table (see openMatchupTableModal
+// below) — a hand-picked, guaranteed-unique map rather than an auto-
+// generated "first letters" abbreviation, because several deck names here
+// share their first letters (Chaos Relinquished/Recruiter/Return would all
+// collapse to "CR" otherwise). Full name is always still shown via the
+// header's title tooltip. Checked for accidental duplicates at load time
+// below so a future deck added to DECK_CATEGORY without an entry here (or
+// with a colliding one) fails loudly in the console instead of silently
+// mislabeling a column.
+const DECK_ABBREV = {
+  'Goat Control':           'GC',
+  'Chaos Control':          'CC',
+  'Chaos Relinquished':     'CRel',
+  'Last Turn':              'LT',
+  'Final Countdown':        'FC',
+  'Pacman':                 'Pac',
+  'Warrior':                'War',
+  'Chaos Warrior':          'CW',
+  'Gearfried Warriors':     'GW',
+  'Earth Aggro':            'EA',
+  'Aggro Lockdown':         'AL',
+  'Gumo Sumo':              'Gumo',
+  'Ben Kai OTK':            'BK',
+  'Chaos Recruiter':        'CRec',
+  'Chaos Turbo':            'CT',
+  'Reasoning Gate Turbo':   'RGT',
+  'Reasoning Gate Machine': 'RGM',
+  'Chaos Return':           'CRtn',
+  'Bazoo Return':           'BRtn',
+  'Monarch':                'Mon',
+  'Zombie':                 'Zom',
+  'Strike Ninja Return':    'SNR',
+  'Stein OTK':              'Stein',
+  'SWAG':                   'SWAG',
+  'Rescue Cat OTK':         'RCat',
+  'Library FTK':            'LFTK',
+  'Empty Jar':              'EJ',
+  'Panda Burn':             'PBrn',
+  'Drain Burn':             'DBrn',
+  'Speed Burn':             'SBrn',
+  'Rescue Cat Burn':        'RCB',
+  'Chaos Fairy':            'CFry',
+  'Rescue Cat Earth Aggro': 'RCEA',
+  'Gravekeeper':            'Grave',
+  'Other':                  'OTH',
+};
+function deckAbbrev(name) {
+  return DECK_ABBREV[name] || (name || '?').slice(0, 4);
+}
+(function _checkDeckAbbrevCoverage() {
+  const seen = {};
+  ALL_DECK_CLASSES.forEach(d => {
+    const ab = DECK_ABBREV[d];
+    if (!ab) { console.warn('[DECK_ABBREV] Missing abbreviation for deck "'+d+'" — Matchup Table will fall back to a truncated name for it.'); return; }
+    if (seen[ab]) console.warn('[DECK_ABBREV] "'+ab+'" is used for both "'+seen[ab]+'" and "'+d+'" — Matchup Table columns will be ambiguous.');
+    seen[ab] = d;
+  });
+})();
+
 const TFIDF_WEIGHTS = {
   'abyss soldier': { 'Goat Control': 0.6, 'Chaos Control': 0.2 },
   'acid trap hole': { 'Stein OTK': 0.8 },
@@ -3802,6 +3865,11 @@ function switchTab(name, btn, skipPushState) {
   // array it closed over alive) forever in the background. Cheap/no-op if
   // it was never running.
   if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
+  // Pinned ("+/−") Top Cards clear on leaving the Top Cards tab for any
+  // other top-level tab — per explicit request — including the Profiles
+  // tab (a player's own Top Cards sub-view shares the same pin state while
+  // you're on Top Cards, but still resets once you've navigated away).
+  if (name !== 'topcards' && _tcPinnedCards.length) _tcPinnedCards = [];
   if (name === 'home') loadHomePage();
   if (name === 'ingame') igtTimerUpdate();
   if (name === 'gfwl') gfwlInit();
@@ -21090,6 +21158,7 @@ const _TOOL_RENDER_FNS = {
   tc: () => renderTopCardsTable(),
   lb: () => renderLeaderboard(),
   pr: () => renderPowerRankings(),
+  mt: () => renderMatchupTableGrid(),
 };
 // Year <select> onchange handler shared by all 4 tool pages — picking
 // "⚙ Custom…" opens the modal instead of re-rendering immediately; picking
@@ -21400,6 +21469,32 @@ function filterFormatDataRecords(records) {
 }
 function filterTopCardsRecords(records) {
   return _applyListsMode(_filterRecordsByYearSeason(records, 'tc-year-filter', 'tc-season-filter'), _tcListsMode);
+}
+// Matchup Table (the full deck-vs-deck grid — see openMatchupTableModal
+// below) gets its own independent Year/GFWL Season/All Lists-Tops Only
+// filters, same as every other tool scope ('fd'/'tc'/'lb'/'pr') already
+// does — only Include DB Ladder is a genuinely shared, single global (see
+// _includeDbLadderRecords's own comment), everything else here is scoped
+// to 'mt' so dialing in a different time window for the grid doesn't
+// disturb whatever the Matchups page's own per-deck view is showing.
+let _mtListsMode = 'all'; // 'all' | 'tops'
+function filterMatchupTableRecords(records) {
+  let out = _applyListsMode(_filterRecordsByYearSeason(records, 'mt-year-filter', 'mt-season-filter'), _mtListsMode);
+  if (!_includeDbLadderRecords) out = out.filter(r => !isDbLadderRecord(r));
+  return out;
+}
+function populateMatchupTableYearSeasonFilters() {
+  populateYearSeasonFilterPair(document.getElementById('mt-year-filter'), document.getElementById('mt-season-filter'), 'last6m');
+}
+async function setMatchupTableListsMode(mode) {
+  _mtListsMode = mode;
+  _syncListsModeButtons('mt-lists-all-btn', 'mt-lists-tops-btn', mode);
+  if (mode === 'tops' && !_eventPlacements) {
+    const out = document.getElementById('mt-grid-output');
+    if (out) out.innerHTML = '<div class="dd-empty">Loading placement data…</div>';
+    await loadEventPlacements();
+  }
+  renderMatchupTableGrid();
 }
 
 function populateFormatDataDropdown() {
@@ -21792,6 +21887,173 @@ function renderFormatDataTable(deckType) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
+// MATCHUP TABLE — a full deck-vs-deck win rate grid across every tracked
+// archetype (ALL_DECK_CLASSES), opened from the Matchups (Format Data)
+// page's own "⊞ Matchup Table" button — per explicit request, as a
+// separate modal/page with its own Year/GFWL Season/Include DB
+// Ladder/All Lists-Tops Only filters + Recompute, same controls the
+// Matchups page itself already has (see filterMatchupTableRecords above).
+// The per-deck page above (renderFormatDataTable) shows one deck's record
+// against a curated, pooled set of named opponents (FD_MATCHUP_FIXED_NAMES
+// + Rest of Field); this instead shows every deck against every other deck
+// at once, unpooled.
+// ══════════════════════════════════════════════════════════════════════
+
+// Same cross-link safety rule renderFormatDataTable's own per-opponent
+// breakdown uses (see nonMirrorsKnown there): a non-mirror cell only counts
+// a match if it's cross-linked to the opponent's own archived replay of
+// that same match, so e.g. Warrior-vs-Chaos-Turbo and Chaos-Turbo-vs-
+// Warrior always sum to 100% instead of drifting apart depending on which
+// side happened to get more replays saved. Mirror cells (deck vs itself)
+// are exempt from that requirement, same as the per-deck page's own
+// `mirrors` tally — a mirror has no "other side" to reconcile against.
+function _buildFullMatchupMatrix(records) {
+  const matrix = {};
+  ALL_DECK_CLASSES.forEach(a => {
+    matrix[a] = {};
+    ALL_DECK_CLASSES.forEach(b => { matrix[a][b] = { w: 0, l: 0 }; });
+  });
+  const fieldTotal = {}; // every decided match for this deck, mirrors included — the "Field" column
+  ALL_DECK_CLASSES.forEach(a => { fieldTotal[a] = 0; });
+  records.forEach(r => {
+    const a = r.myDeck || 'Unknown';
+    const b = r.oppDeck || 'Unknown';
+    if (!matrix[a]) return; // Unknown / not in ALL_DECK_CLASSES — not plottable as a row
+    if (r.matchWon || r.matchLost) fieldTotal[a]++;
+    if (!matrix[b]) return; // opponent deck not plottable as a column either
+    if (a !== b && !r.mirrorPaired) return;
+    if (r.matchWon) matrix[a][b].w++;
+    else if (r.matchLost) matrix[a][b].l++;
+  });
+  return { matrix, fieldTotal };
+}
+
+function openMatchupTableModal() {
+  const existing = document.getElementById('mt-modal-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'mt-modal-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:99000;display:flex;align-items:center;justify-content:center;padding:16px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px;max-width:1400px;width:100%;max-height:92vh;overflow:auto;display:flex;flex-direction:column;gap:12px';
+  overlay.appendChild(box);
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:10px';
+  hdr.innerHTML = '<span style="font-family:monospace;font-weight:bold;font-size:15px;color:var(--text)">⊞ Matchup Table — every tracked deck vs every other deck</span>';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '✕';
+  closeBtn.style.cssText = 'margin-left:auto;background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer';
+  closeBtn.onclick = () => overlay.remove();
+  hdr.appendChild(closeBtn);
+  box.appendChild(hdr);
+
+  const filterBar = document.createElement('div');
+  filterBar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+  filterBar.innerHTML = `
+    <div class="slbl" style="margin:0">YEAR</div>
+    <select id="mt-year-filter" onchange="onToolYearChange(this)" style="width:auto;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 10px;border-radius:6px;outline:none;cursor:pointer;min-width:84px"><option value="">All</option></select>
+    <div class="slbl" style="margin:0">GFWL S#</div>
+    <select id="mt-season-filter" onchange="renderMatchupTableGrid()" style="width:auto;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 10px;border-radius:6px;outline:none;cursor:pointer;min-width:84px"><option value="">All</option></select>
+    <button id="mt-custom-edit-btn" onclick="openCustomFilterModal('mt')" title="Edit Custom Year/Season/Event filter" style="display:none;align-items:center;gap:4px;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:6px 10px;border-radius:4px;cursor:pointer;white-space:nowrap">✎ Edit Custom Filter</button>
+    <button id="mt-custom-clear-btn" onclick="clearCustomFilter('mt')" title="Clear Custom filter" style="display:none;align-items:center;gap:4px;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:6px 10px;border-radius:4px;cursor:pointer;white-space:nowrap">✕ Clear</button>
+    <div style="display:flex;gap:4px;background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:2px">
+      <button id="mt-lists-all-btn" onclick="setMatchupTableListsMode('all')" title="Every recorded match" style="background:var(--card);color:var(--text);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">All Lists</button>
+      <button id="mt-lists-tops-btn" onclick="setMatchupTableListsMode('tops')" title="Only matches whose decklist placed Top 8/16 at a Format Library-tracked event" style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
+    </div>
+    <label title="DB Ladder matches are excluded by default, same as the Matchups page — check to fold them in. Shared with the Matchups page's own checkbox." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
+      <input type="checkbox" id="mt-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
+    </label>
+    <button id="mt-recompute-btn" onclick="recomputeMatchupTable()" title="Forces a fresh re-fetch from the server, same as the Matchups page's own Recompute" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">↻ Recompute</button>
+  `;
+  box.appendChild(filterBar);
+
+  const gridOutput = document.createElement('div');
+  gridOutput.id = 'mt-grid-output';
+  gridOutput.innerHTML = '<div class="dd-empty">Loading…</div>';
+  box.appendChild(gridOutput);
+
+  document.body.appendChild(overlay);
+  _syncListsModeButtons('mt-lists-all-btn', 'mt-lists-tops-btn', _mtListsMode);
+  const mtCb = document.getElementById('mt-include-dbladder-cb');
+  if (mtCb) mtCb.checked = _includeDbLadderRecords;
+  populateMatchupTableYearSeasonFilters();
+  renderMatchupTableGrid();
+}
+
+async function recomputeMatchupTable() {
+  const btn = document.getElementById('mt-recompute-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Recomputing...'; }
+  const yearSel = document.getElementById('mt-year-filter');
+  const seasonSel = document.getElementById('mt-season-filter');
+  const keepYear = yearSel ? yearSel.value : '';
+  const keepSeason = seasonSel ? seasonSel.value : '';
+  await loadFormatData(true); // same underlying _globalRecords the Matchups page itself reads
+  populateMatchupTableYearSeasonFilters();
+  if (yearSel && keepYear) yearSel.value = keepYear;
+  if (seasonSel && keepSeason) seasonSel.value = keepSeason;
+  renderMatchupTableGrid();
+  if (btn) { btn.disabled = false; btn.textContent = '↻ Recompute'; }
+}
+
+function renderMatchupTableGrid() {
+  const out = document.getElementById('mt-grid-output');
+  if (!out) return; // modal closed since this was scheduled
+  if (!_globalRecords.length) {
+    out.innerHTML = '<div class="dd-empty">No replays found. Import or analyze a batch first.</div>';
+    return;
+  }
+  const records = filterMatchupTableRecords(_globalRecords).filter(r => !r.incomplete && !r.omitted);
+  if (!records.length) {
+    out.innerHTML = '<div class="dd-empty">No replays match the current filters.</div>';
+    return;
+  }
+  const { matrix, fieldTotal } = _buildFullMatchupMatrix(records);
+  // Rows ordered by Field (most-played decks first) and limited to decks
+  // that actually have at least one decided match under the current
+  // filters — a full 34-row table of mostly-empty decks isn't useful, and
+  // the ones with real data sort to the top either way.
+  const rowDecks = ALL_DECK_CLASSES.filter(d => fieldTotal[d] > 0).sort((a,b) => fieldTotal[b]-fieldTotal[a]);
+  if (!rowDecks.length) {
+    out.innerHTML = '<div class="dd-empty">No decks with decided matches under the current filters.</div>';
+    return;
+  }
+  // Columns: same deck set, same order, as the rows — a square grid.
+  const colDecks = rowDecks;
+
+  function cellHtml(rowDeck, colDeck) {
+    const cell = matrix[rowDeck][colDeck];
+    const n = cell.w + cell.l;
+    const isMirror = rowDeck === colDeck;
+    if (!n) return `<td style="padding:5px 7px;text-align:center;color:var(--dim);font-size:10px" title="${_escapeHtml(rowDeck)} vs ${_escapeHtml(colDeck)} — no decided matches">—</td>`;
+    const wp = pct(cell.w, n);
+    const color = isMirror ? 'var(--muted)' : (wp >= 50 ? 'var(--green)' : 'var(--red)');
+    const bg = isMirror ? 'background:var(--card2)' : '';
+    return `<td style="padding:5px 7px;text-align:center;${bg}" title="${_escapeHtml(rowDeck)} vs ${_escapeHtml(colDeck)}: ${cell.w}-${cell.l}">` +
+      `<div style="font-weight:bold;color:${color};font-size:11.5px">${wp}%</div>` +
+      `<div style="color:var(--muted);font-size:9.5px">${cell.w}-${cell.l}</div></td>`;
+  }
+
+  let html = `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} decided match(es) · ${rowDecks.length} deck(s) with data. Diagonal (shaded) = mirror matches. Win% colored vs that row's own record (green ≥50%, red &lt;50%). Hover a cell for the exact W-L and matchup.</div>`;
+  html += '<div style="overflow:auto;max-width:100%"><table style="border-collapse:collapse;font-family:monospace;white-space:nowrap">';
+  html += '<thead><tr><th style="padding:5px 7px;text-align:left;color:var(--muted);position:sticky;left:0;background:var(--panel);z-index:1">Deck</th>' +
+    '<th style="padding:5px 7px;color:var(--muted)" title="Total decided matches for this deck, across the whole field (not just the decks shown as columns)">Field</th>' +
+    colDecks.map(d => `<th style="padding:5px 7px;color:var(--muted);font-size:11px" title="${_escapeHtml(d)}">${_escapeHtml(deckAbbrev(d))}</th>`).join('') +
+    '</tr></thead><tbody>';
+  rowDecks.forEach(rowDeck => {
+    html += `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 7px;text-align:left;color:var(--text);font-weight:bold;font-size:11.5px;position:sticky;left:0;background:var(--panel)" title="${_escapeHtml(rowDeck)}">${_escapeHtml(deckAbbrev(rowDeck))}</td>` +
+      `<td style="padding:5px 7px;text-align:center;color:var(--muted)">${fieldTotal[rowDeck]}</td>` +
+      colDecks.map(colDeck => cellHtml(rowDeck, colDeck)).join('') +
+      '</tr>';
+  });
+  html += '</tbody></table></div>';
+  out.innerHTML = html;
+}
+
+// ══════════════════════════════════════════════════════════════════════
 // TOP CARDS — per-card win rates within a deck type, highest first.
 // Same idea as masterduelmeta.com/top-cards, scoped to this league's own
 // replay data instead of ranked-ladder aggregate stats. Shares Format
@@ -21936,14 +22198,17 @@ function setIncludeDbLadder(checked) {
   _includeDbLadderRecords = !!checked;
   const fdCb = document.getElementById('fd-include-dbladder-cb');
   const prCb = document.getElementById('pr-include-dbladder-cb');
+  const mtCb = document.getElementById('mt-include-dbladder-cb');
   if (fdCb) fdCb.checked = _includeDbLadderRecords;
   if (prCb) prCb.checked = _includeDbLadderRecords;
+  if (mtCb) mtCb.checked = _includeDbLadderRecords;
   if (document.getElementById('fd-deck-select')) {
     populateFormatDataDropdown();
     const sel = document.getElementById('fd-deck-select');
     renderFormatDataTable(sel ? sel.value : '');
   }
   if (document.getElementById('pr-output')) renderPowerRankings();
+  if (document.getElementById('mt-grid-output')) renderMatchupTableGrid();
 }
 
 // "↻ Recompute" — same semantics as Format Data's: throws away the cached
@@ -23062,7 +23327,11 @@ function renderTopCardsTable(deckType) {
   const cardSearchEl = document.getElementById('tc-card-search');
   const cardQuery = (cardSearchEl ? cardSearchEl.value : '').trim().toLowerCase();
   const rows = _computeObservedCardStats(records, minSample, cardQuery);
-  _tcLastRows = rows;
+  // Keep the active sort column/direction across a filter change (same rule
+  // Decklist+Parsed mode already follows — see _tcSortDecklistRows's own
+  // call site), then re-apply any pinned cards on top of that real order.
+  const sortedRows = _tcApplyPinning(_tcSortObservedRows(rows, _tcObservedSort.key, _tcObservedSort.dir));
+  _tcLastRows = sortedRows;
   // Card-agnostic, dataset-level — computed once against the same filtered
   // `records` regardless of how many (if any) cards clear the Min Matches
   // floor below, so it's shown even on an empty-rows result.
@@ -23085,10 +23354,62 @@ function renderTopCardsTable(deckType) {
     out.innerHTML = summary + '<div id="tc-grid" class="dd-empty">Loading card images…</div>';
     renderTopCardsGrid(rows, myGen);
   } else {
-    out.innerHTML = summary + buildTopCardsListHtml(rows, baseline);
+    _tcObservedWrapId = 'tc-observed-table-wrap';
+    out.innerHTML = summary + `<div id="${_tcObservedWrapId}">` + buildTopCardsListHtml(sortedRows, baseline) + '</div>';
   }
 }
 
+// ── Observed/Parsed mode sort state (mirrors _tcDecklistSort/_tcSortTh
+// below, for Decklist+Parsed mode — added per explicit request: this
+// table's headers didn't sort at all before, while Decklist+Parsed's did).
+// Rows with no data for a column always sort last, same rule as Decklist
+// mode's _tcSortDecklistRows, with N as the tie-break.
+let _tcObservedSort = { key: 'overall', dir: 'desc' };
+// Which container sortTopCardsObserved() re-renders into — the main Top
+// Cards page and the player-profile Top Cards tab both use the shared
+// buildTopCardsListHtml/sortTopCardsObserved, but render into different
+// containers; each render function sets this to its own wrap id right
+// before rendering so a header click updates whichever one is on screen.
+let _tcObservedWrapId = 'tc-observed-table-wrap';
+function _tcSortObservedRows(rows, key, dir) {
+  function val(r) {
+    if (key === 'n') return r.n;
+    if (key === 'overall') return r.n ? pct(r.w, r.n) : null;
+    if (key === 'preside') return (r.preside && r.preside.n) ? r.preside.pct : null;
+    if (key === 'postside') return (r.postside && r.postside.n) ? r.postside.pct : null;
+    return null;
+  }
+  if (key === 'name') {
+    return rows.slice().sort((a, b) => dir === 'asc'
+      ? (a.name||'').localeCompare(b.name||'')
+      : (b.name||'').localeCompare(a.name||''));
+  }
+  return rows.slice().sort((a, b) => {
+    const va = val(a), vb = val(b);
+    const aHas = va !== null, bHas = vb !== null;
+    if (aHas !== bHas) return aHas ? -1 : 1; // rows with no data for this column always sort last, either direction
+    if (!aHas) return b.n - a.n;
+    const cmp = dir === 'asc' ? (va - vb) : (vb - va);
+    return cmp !== 0 ? cmp : (b.n - a.n);
+  });
+}
+// Called from a column header's onclick. Re-sorts the already-computed rows
+// (re-applying any active pin stacking on top — see _tcApplyPinning below)
+// and re-renders just the table, so clicking a header doesn't need to
+// re-run _computeObservedCardStats.
+function sortTopCardsObserved(key) {
+  _tcObservedSort = (_tcObservedSort.key === key)
+    ? { key, dir: _tcObservedSort.dir === 'desc' ? 'asc' : 'desc' }
+    : { key, dir: key === 'name' ? 'asc' : 'desc' };
+  _tcLastRows = _tcApplyPinning(_tcSortObservedRows(_tcLastRows, _tcObservedSort.key, _tcObservedSort.dir));
+  const wrap = document.getElementById(_tcObservedWrapId);
+  if (wrap) wrap.innerHTML = buildTopCardsListHtml(_tcLastRows, _tcLastBaseline);
+}
+function _tcObsSortTh(label, key, title, leftAlign) {
+  const active = _tcObservedSort.key === key;
+  const arrow = active ? (_tcObservedSort.dir === 'desc' ? ' ▼' : ' ▲') : '';
+  return `<th style="padding:6px 8px;cursor:pointer;user-select:none;${leftAlign?'text-align:left;':''}${active?'color:var(--text)':''}" title="${title?title+' — ':''}Click to sort (Highest first; click again for Lowest)" onclick="sortTopCardsObserved('${key}')">${label}${arrow}</th>`;
+}
 function buildTopCardsListHtml(rows, baseline) {
   // Gap vs Par on Pre-Side/Post-Side reads against the matching Baseline
   // Win Rates condition (Game 1 Overall / Post-Side Overall) when the
@@ -23097,13 +23418,14 @@ function buildTopCardsListHtml(rows, baseline) {
   const postBasePct = baseline ? baseline.post.overall.pct : null;
   let html = '<table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:12.5px;white-space:normal;table-layout:auto">';
   html += '<thead><tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:right">' +
-    '<th style="padding:6px 8px;text-align:left">Card</th>' +
+    _tcObsSortTh('Card', 'name', null, true) +
     '<th style="padding:6px 8px">W-L</th>' +
-    '<th style="padding:6px 8px">N</th>' +
-    '<th style="padding:6px 8px" title="Overall win% — every decided match, scored by the match\'s overall result">Overall Win %</th>' +
+    _tcObsSortTh('N', 'n') +
+    _tcObsSortTh('Overall Win %', 'overall', 'Overall win% — every decided match, scored by the match\'s overall result') +
     '<th style="padding:6px 8px">95% CI</th>' +
-    '<th style="padding:6px 8px" title="Game 1 only, before either side sides their deck. Small number alongside = this card\'s Game 1 win% minus the Game 1 — Overall baseline (Gap vs Par)">Pre-Side Win %</th>' +
-    '<th style="padding:6px 8px" title="Games 2+3, after siding. Small number alongside = this card\'s Post-Side win% minus the Post-Side — Overall baseline (Gap vs Par)">Post-Side Win %</th>' +
+    _tcObsSortTh('Pre-Side Win %', 'preside', 'Game 1 only, before either side sides their deck. Small number alongside = this card\'s Game 1 win% minus the Game 1 — Overall baseline (Gap vs Par)') +
+    _tcObsSortTh('Post-Side Win %', 'postside', 'Games 2+3, after siding. Small number alongside = this card\'s Post-Side win% minus the Post-Side — Overall baseline (Gap vs Par)') +
+    '<th style="padding:6px 8px" title="Pin this card to the top of the list — stays stacked across filter/sort changes until you leave the Top Cards tab">Pin</th>' +
     '</tr></thead><tbody>';
   rows.forEach((r, idx) => {
     const wp = pct(r.w, r.n);
@@ -23116,6 +23438,7 @@ function buildTopCardsListHtml(rows, baseline) {
       `<td style="padding:6px 8px;color:var(--muted)">${ci.low}–${ci.high}%</td>` +
       `<td style="padding:6px 8px">${_fmtBucketCell(r.preside, g1BasePct)}</td>` +
       `<td style="padding:6px 8px">${_fmtBucketCell(r.postside, postBasePct)}</td>` +
+      _tcPinButtonHtml(r) +
       `</tr>`;
   });
   html += '</tbody></table>';
@@ -23190,10 +23513,10 @@ async function renderDecklistModeTable(records, deck, oppFilter, myGen, recordsF
   // data actually backs its Match Win % number. This was letting cards like
   // a 1-copy tech seen in 11 matches rank at the top of the table despite a
   // 10%-of-2338 (~234) Min Matches floor that was supposed to filter it out.
-  const rows = _tcSortDecklistRows(
+  const rows = _tcApplyPinning(_tcSortDecklistRows(
     result.rows.filter(r => r.included.n >= minSample),
     _tcDecklistSort.key, _tcDecklistSort.dir
-  );
+  ));
   _tcLastRows = rows;
   // Same Baseline Win Rates concept as Observed Mode, against this same
   // (deck/opponent/year/season/player/event-filtered) `records` set.
@@ -23367,6 +23690,7 @@ function buildDecklistModeTableHtml(rows, baseline) {
     _tcSortTh('Impact', 'impact', 'Included win% minus Omitted win%, when both sides have at least 8 decided units') +
     '<th style="padding:6px 8px" title="Distinct (player, event) decklists behind this row">Decklists</th>' +
     '<th style="padding:6px 8px" title="Distinct players behind this row">Players</th>' +
+    '<th style="padding:6px 8px" title="Pin this card to the top of the list — stays stacked across filter/sort changes until you leave the Top Cards tab">Pin</th>' +
     '</tr></thead><tbody>';
   rows.forEach((r, idx) => {
     const b0 = r.buckets.find(b=>b.key==='0'), b1 = r.buckets.find(b=>b.key==='1'), b2 = r.buckets.find(b=>b.key==='2'), b3 = r.buckets.find(b=>b.key==='3+');
@@ -23383,10 +23707,77 @@ function buildDecklistModeTableHtml(rows, baseline) {
       `<td style="padding:6px 8px">${impactHtml}</td>` +
       `<td style="padding:6px 8px;color:var(--muted)">${r.totalDecklists}</td>` +
       `<td style="padding:6px 8px;color:var(--muted)">${r.totalPlayers}</td>` +
+      _tcPinButtonHtml(r) +
       `</tr>`;
   });
   html += '</tbody></table>';
   return html;
+}
+
+// ── Pinned ("+/−") cards ─────────────────────────────────────────────────
+// Lets a viewing session stack favorite cards at the top of the Top Cards
+// list regardless of sort column — per explicit request, so multiple cards
+// can be lined up in a chosen order for side-by-side comparison. Session-
+// only (not persisted to the server, not shared between viewers) and
+// shared across BOTH Parsed and Decklist+Parsed mode (toggling a pin in
+// one mode keeps it pinned if you switch to the other). Cleared whenever
+// the user navigates away from the Top Cards tab — see switchTab()'s
+// `name !== 'topcards'` branch. Keyed by lowercased card name rather than
+// Observed mode's `.key` field, since Decklist mode rows have no `.key` —
+// name is the one thing both row shapes share and is what's actually shown.
+let _tcPinnedCards = [];
+function _tcPinKey(r) { return (r.name || '').toLowerCase(); }
+function _tcIsPinned(r) { return _tcPinnedCards.includes(_tcPinKey(r)); }
+// Reorders `rows` so every pinned row comes first (in the order it was
+// pinned), followed by the rest in whatever order they were already in.
+// Pure — returns a new array. Callers always pass in an array that's
+// already been fully re-sorted by the active sort column/direction (see
+// sortTopCardsObserved/sortTopCardsDecklist/_tcTogglePin below) — pinning
+// is a presentation-only re-stack on top of that real order, never a
+// replacement for it, which is what keeps an unpinned card landing back in
+// its correct place by value instead of wherever it sat while pinned.
+function _tcApplyPinning(rows) {
+  if (!_tcPinnedCards.length) return rows;
+  const pinned = [], rest = [];
+  rows.forEach(r => { (_tcIsPinned(r) ? pinned : rest).push(r); });
+  pinned.sort((a, b) => _tcPinnedCards.indexOf(_tcPinKey(a)) - _tcPinnedCards.indexOf(_tcPinKey(b)));
+  return pinned.concat(rest);
+}
+// Called from a row's +/− button. Toggles that card's pinned state, then
+// fully re-sorts the current mode's rows by value (NOT just reordering the
+// already-pinned array in place) before reapplying pin-stacking on top —
+// a full re-sort first is what keeps an unpinned card from staying stuck
+// near the top purely because of where it sat while it was pinned.
+function _tcTogglePin(name, ev) {
+  if (ev) ev.stopPropagation();
+  const key = (name || '').toLowerCase();
+  const idx = _tcPinnedCards.indexOf(key);
+  if (idx === -1) _tcPinnedCards.push(key); else _tcPinnedCards.splice(idx, 1);
+  if (_tcDataMode === 'decklist') {
+    const resorted = _tcSortDecklistRows(_tcLastRows, _tcDecklistSort.key, _tcDecklistSort.dir);
+    _tcLastRows = _tcApplyPinning(resorted);
+    const wrap = document.getElementById(_tcDecklistWrapId);
+    if (wrap) wrap.innerHTML = buildDecklistModeTableHtml(_tcLastRows, _tcLastBaseline);
+  } else {
+    const resorted = _tcSortObservedRows(_tcLastRows, _tcObservedSort.key, _tcObservedSort.dir);
+    _tcLastRows = _tcApplyPinning(resorted);
+    const wrap = document.getElementById(_tcObservedWrapId);
+    if (wrap) wrap.innerHTML = buildTopCardsListHtml(_tcLastRows, _tcLastBaseline);
+  }
+}
+function _tcPinButtonHtml(r) {
+  const pinned = _tcIsPinned(r);
+  // Backslash-escape (NOT &#39;/&quot; HTML-entity escaping) for the name
+  // literal going inside the onclick attribute's single-quoted JS string —
+  // entities get decoded by the HTML parser before the result is handed to
+  // the JS parser as source text, so an &#39; here would decode back into a
+  // bare ' and break the string right back open; a literal backslash
+  // survives that decoding step untouched, same as any other JS string
+  // escape embedded in markup.
+  const nameAttr = _escapeHtml(r.name).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  return `<td style="padding:6px 8px;text-align:center" onclick="event.stopPropagation()">` +
+    `<button onclick="_tcTogglePin('${nameAttr}', event)" title="${pinned ? 'Remove from pinned (stacked) cards' : 'Pin this card to the top — stays stacked across filter/sort changes until you leave Top Cards'}" ` +
+    `style="width:22px;height:22px;border-radius:5px;border:1px solid var(--border);background:${pinned?'var(--red)':'var(--card2)'};color:${pinned?'#fff':'var(--text)'};cursor:pointer;font-weight:bold;font-size:13px;line-height:1;padding:0">${pinned?'−':'+'}</button></td>`;
 }
 
 // ── Card Timing drill-down modal ─────────────────────────────────────────
@@ -25419,7 +25810,7 @@ async function renderProfileTopCards() {
       r.preside = presideByName[key] || { w:0, l:0, n:0, pct:0, lowSample:false };
       r.postside = _tcPhaseCell(postsideTally, key);
     });
-    const rows = _tcSortDecklistRows(result.rows.filter(r => r.included.n >= minSample), _tcDecklistSort.key, _tcDecklistSort.dir);
+    const rows = _tcApplyPinning(_tcSortDecklistRows(result.rows.filter(r => r.included.n >= minSample), _tcDecklistSort.key, _tcDecklistSort.dir));
     _tcLastRows = rows;
     if (!rows.length) {
       out.innerHTML = baselineHtml + (result.decklistGroupsUsed
@@ -25430,14 +25821,15 @@ async function renderProfileTopCards() {
     const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered, ${rows.length} card(s) compared.</div>`;
     out.innerHTML = summary + '<div id="profile-tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows, baseline) + '</div>';
   } else {
-    const rows = _computeObservedCardStats(records, minSample, '');
+    _tcObservedWrapId = 'profile-tc-observed-table-wrap';
+    const rows = _tcApplyPinning(_tcSortObservedRows(_computeObservedCardStats(records, minSample, ''), _tcObservedSort.key, _tcObservedSort.dir));
     _tcLastRows = rows;
     if (!rows.length) {
       out.innerHTML = baselineHtml + `<div class="dd-empty">No cards with ${minSample}+ decided matches. Try lowering Min Matches.</div>`;
       return;
     }
     const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} match(es), ${rows.length} card(s) with ${minSample}+ decided matches.</div>`;
-    out.innerHTML = summary + buildTopCardsListHtml(rows, baseline);
+    out.innerHTML = summary + `<div id="${_tcObservedWrapId}">` + buildTopCardsListHtml(rows, baseline) + '</div>';
   }
 }
 
