@@ -11166,12 +11166,26 @@ async function go() {
     // this paste actually has something NEW for it — never touching
     // its already-computed cardTiming/parsed data at all. Mirrors
     // addToBatch()'s own dupUpdates path (see its comment there).
+    //
+    // 2026-12-16: the label relabel is now priority-gated via
+    // _eventTagPriorityRank (see that function's own comment) — a manual
+    // paste's new label only overwrites an already-saved replay's label
+    // when it strictly OUTRANKS what's already there, same "never
+    // overwrite downward" rule the DB Ladder/FL Ladder importer already
+    // enforces. Before this, ANY differing label unconditionally won here,
+    // which is exactly how a lower-priority re-import (e.g. a pasted
+    // DBLadder/FL-Ladder row, or a stray Academy row) could silently
+    // clobber a real GFWL/Uncle Mike/Format Library tag on a manual paste.
     const _existingEntry = (_activeBatch.replays||[]).find(r => r.replayId === _idNow);
     if (_existingEntry && !replayNeedsRetry(_existingEntry)) {
       const _newLabel = _idEventMap[_idNow];
       const _newDate  = _idDateMap[_idNow];
       let _didUpdate = false;
-      if (_newLabel && _newLabel !== _existingEntry.eventLabel) {
+      const _newLabelOutranks = !!_newLabel && _eventTagPriorityRank(_newLabel) > _eventTagPriorityRank(_existingEntry.eventLabel);
+      if (_newLabel && _newLabel !== _existingEntry.eventLabel && !_newLabelOutranks) {
+        console.warn('[go] Not overwriting', _idNow, '— existing label "'+(_existingEntry.eventLabel||'')+'" has equal-or-higher priority than incoming "'+_newLabel+'".');
+      }
+      if (_newLabel && _newLabel !== _existingEntry.eventLabel && _newLabelOutranks) {
         _existingEntry.eventLabel = _newLabel;
         _didUpdate = true;
         try {
@@ -26154,22 +26168,31 @@ async function addToBatch() {
   // "N duplicate(s) will be skipped" confirm below never appeared at all,
   // even though nothing was really changing. A real no-op duplicate must
   // still fall into dupIdsNoUpdate so that confirm shows up.
+  // 2026-12-16: a pasted label only counts as "changed" here when it
+  // strictly OUTRANKS what's already saved (_eventTagPriorityRank — same
+  // "never overwrite downward" rule dbLadderImportRun() and go()'s Pass 1
+  // already enforce). Before this, ANY differing label counted, so a
+  // re-paste carrying a lower-priority label (e.g. a DBLadder/FL-Ladder/
+  // Academy row for a replay already tagged GFWL/Uncle Mike/Format
+  // Library) would silently clobber the real tag.
   const dupUpdates = dupIds.filter(id => {
     if (!existingInThisBatch.has(id)) return false;
     const rep = _activeBatch.replays.find(r => r.replayId === id);
     if (!rep) return false;
     const newLabel = _idEventMapA[id];
     const newDate  = _idDateMapA[id];
-    const labelChanged = !!newLabel && newLabel !== rep.eventLabel;
+    const labelOutranks = !!newLabel && _eventTagPriorityRank(newLabel) > _eventTagPriorityRank(rep.eventLabel);
+    const labelChanged = !!newLabel && newLabel !== rep.eventLabel && labelOutranks;
     // "it needs to check the year. if it already has an eventID then no
     // need to check it" — check against the EFFECTIVE label (the new one
-    // about to be applied, if any, else what's already on the replay),
-    // same as the real update loop below already does once the label's
-    // been mutated in place (see its own "never override a known real
-    // date" comment) and the same guard go()'s Pass 1 skip-branch uses.
-    // Without this, a replay whose label paste just resolved it to a real
-    // known date would still get flagged here as needing a year check.
-    const effectiveLabel = newLabel || rep.eventLabel;
+    // about to be applied, if any and it outranks the existing one, else
+    // what's already on the replay), same as the real update loop below
+    // already does once the label's been mutated in place (see its own
+    // "never override a known real date" comment) and the same guard
+    // go()'s Pass 1 skip-branch uses. Without this, a replay whose label
+    // paste just resolved it to a real known date would still get flagged
+    // here as needing a year check.
+    const effectiveLabel = labelChanged ? newLabel : rep.eventLabel;
     const dateChanged  = !!newDate && newDate !== rep.yearOverride && !eventHasKnownYear(effectiveLabel);
     return labelChanged || dateChanged;
   });
@@ -26318,8 +26341,18 @@ async function addToBatch() {
     if (!rep) continue;
     const newLabel = _idEventMapA[id];
     const newDate = _idDateMapA[id];
+    // Re-check priority here too, independently of why this id landed in
+    // dupUpdates (it may be here purely for a date change, with a
+    // non-outranking label alongside it) — same _eventTagPriorityRank gate
+    // as the filter above, so this loop can never overwrite a
+    // same-or-higher-priority tag even if it's reached via a date-only
+    // qualifying reason.
+    const _labelOutranksU = !!newLabel && _eventTagPriorityRank(newLabel) > _eventTagPriorityRank(rep.eventLabel);
     try {
-      if (newLabel && newLabel !== rep.eventLabel) {
+      if (newLabel && newLabel !== rep.eventLabel && !_labelOutranksU) {
+        console.warn('[addToBatch] Not overwriting', id, '— existing label "'+(rep.eventLabel||'')+'" has equal-or-higher priority than incoming "'+newLabel+'".');
+      }
+      if (newLabel && newLabel !== rep.eventLabel && _labelOutranksU) {
         rep.eventLabel = newLabel;
         const _labelOwnerId = resolveReplayOwnerBatchId(rep) || _activeBatch.id;
         const _labelRes = await fetch(API+'/batches/'+_labelOwnerId+'/replay/'+encodeURIComponent(id)+'/label', {
@@ -37121,24 +37154,49 @@ async function dbLadderResolveTarget(name, batchIdByRegKey, log) {
   return { batchId: newBatch.id, playerName: name, aliases: [], created: true };
 }
 
-// ── Event-tag priority hierarchy (DB Ladder / FL Ladder retag safety) ──────
+// ── Event-tag priority hierarchy (DB Ladder / FL Ladder / manual-import retag safety) ──
 // User, verbatim (2026-12-15): "DB-Ladder should never overwrite EventIDs if
 // eventId on a replay ever exist. It should be a hierarchy: EventID =
 // FormatLibrary EventID, Uncle Mike Event ID, GFWL EventID (S#:WK#) then
 // comes FL Ladder, then DBLadder." A replay's existing tag may only be
 // replaced by one ABOVE it in this list, never by one below it or at the
-// same tier — this is what makes dbLadderImportRun()'s retag branch (below)
-// safe for FL-Ladder to use without risking an FL-Ladder or DB-Ladder
-// import silently clobbering a real Format Library/Uncle Mike/GFWL tag.
+// same tier.
 //
-// Highest to lowest: FormatLibrary(5) > Uncle Mike(4) > GFWL(3) >
-// FL Ladder(2) > DBLadder(1) > untagged(0 — nothing to protect, any real
-// tag may apply).
+// Updated 2026-12-16, user verbatim: split a 6th tier, "Academy (RA or
+// Obelisk)", out from the general Uncle Mike tier, seated BELOW GFWL and
+// ABOVE FL Ladder:
+//   1. FormatLibrary EventID
+//   2. Uncle Mike EventID
+//   3. GFWL EventID (S#:WK#)
+//   4. Academy (RA or Obelisk)
+//   5. FL Ladder
+//   6. DBLadder (lowest)
+// Academy replays (goatworld.community's "Slifer, Ra & Obelisk" category)
+// are tagged server-side with the literal prefix "UM-ACAD" (see
+// GOATWORLD_MODES on the server) — every OTHER Uncle Mike category
+// (UM-Ladder, UM-CM, UM-SnG, UM-3v3LGR, and tournament rows tagged with
+// their own UM-<slug>) stays in the higher, general Uncle Mike tier; only
+// the UM-ACAD prefix specifically drops to the new Academy tier.
+//
+// Highest to lowest: FormatLibrary(6) > Uncle Mike(5) > GFWL(4) >
+// Academy(3) > FL Ladder(2) > DBLadder(1) > untagged(0 — nothing to
+// protect, any real tag may apply).
+//
+// This is what makes BOTH automated retagging (dbLadderImportRun()'s retag
+// branch, below) AND manual re-import/re-paste retagging (go()'s Pass 1
+// "already saved" branch and addToBatch()'s dupUpdates path, elsewhere in
+// this file — user, verbatim 2026-12-16: "when imported replays manually,
+// thru the tool or whatever... the DB Ladder should be checking if that
+// replay already exists on that profile and should ignore it if it does
+// [i.e. not overwrite a same-or-higher-priority tag], and... the eventID is
+// updated to the newly imported one's attempt" only when that attempt
+// actually outranks what's already there) safe from clobbering a real,
+// higher-priority tag just because the strings don't match.
 //
 // Format Library has no single detectable prefix of its own (FLC39,
 // GLCQ25C, PWCQ63, GWM02, TGFC08, GFC25, GFCEU25, GFWC2026, etc. — a whole
 // family of tournament codes, not one convention), so anything that doesn't
-// match one of the other four tiers' specific, known patterns defaults to
+// match one of the other five tiers' specific, known patterns defaults to
 // FormatLibrary. That's the deliberately SAFE default, since it's the
 // HIGHEST tier: an unrecognized label can only end up over-protected (a
 // retag that maybe should have happened doesn't), never under-protected (a
@@ -37150,9 +37208,10 @@ function _eventTagPriorityRank(label) {
   if (!t) return 0; // untagged
   if (/^DBLADDER-/i.test(t) || eventGroupKey(t) === 'DB') return 1; // DBLadder — also catches the legacy "DB LADDER 07/2026" style (see isDbLadderRecord)
   if (/^FL-LADDER-/i.test(t)) return 2; // FL Ladder
-  if (isGFWLSeason(eventGroupKey(t))) return 3; // GFWL EventID (S#, S#:WK#)
-  if (/^UM-/i.test(t)) return 4; // Uncle Mike EventID (see upsertEventDateFromGoatworld on the server)
-  return 5; // FormatLibrary EventID — default/fallback tier, see comment above
+  if (/^UM-ACAD/i.test(t)) return 3; // Academy (RA or Obelisk) — goatworld's "Slifer, Ra & Obelisk" category specifically, split out from the general Uncle Mike tier below
+  if (isGFWLSeason(eventGroupKey(t))) return 4; // GFWL EventID (S#, S#:WK#)
+  if (/^UM-/i.test(t)) return 5; // Uncle Mike EventID — every other goatworld category (see upsertEventDateFromGoatworld on the server)
+  return 6; // FormatLibrary EventID — default/fallback tier, see comment above
 }
 
 async function dbLadderImportRun() {
