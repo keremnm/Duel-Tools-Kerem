@@ -11244,14 +11244,23 @@ async function go() {
     // which is exactly how a lower-priority re-import (e.g. a pasted
     // DBLadder/FL-Ladder row, or a stray Academy row) could silently
     // clobber a real GFWL/Uncle Mike/Format Library tag on a manual paste.
-    const _existingEntry = (_activeBatch.replays||[]).find(r => r.replayId === _idNow);
+    // Matched by _replayCoreId, not exact replayId equality — DuelingBook's
+    // two URL id formats ("<playerId>-<replayId>" vs just "<replayId>")
+    // mean the SAME real replay can already be saved under a differently-
+    // shaped string than the one this paste produced (see _replayCoreId's
+    // own comment). Every write below uses _existingEntry.replayId (the
+    // REAL stored id), never _idNow (this paste's own id string) — using
+    // _idNow here would PATCH/override a replayId that was never actually
+    // saved, silently no-op'ing against the server while looking like it
+    // worked.
+    const _existingEntry = (_activeBatch.replays||[]).find(r => _replayCoreId(r.replayId) === _replayCoreId(_idNow));
     if (_existingEntry && !replayNeedsRetry(_existingEntry)) {
       const _newLabel = _idEventMap[_idNow];
       const _newDate  = _idDateMap[_idNow];
       let _didUpdate = false;
       const _newLabelOutranks = !!_newLabel && _eventTagPriorityRank(_newLabel) > _eventTagPriorityRank(_existingEntry.eventLabel);
       if (_newLabel && _newLabel !== _existingEntry.eventLabel && !_newLabelOutranks) {
-        console.warn('[go] Not overwriting', _idNow, '— existing label "'+(_existingEntry.eventLabel||'')+'" has equal-or-higher priority than incoming "'+_newLabel+'".');
+        console.warn('[go] Not overwriting', _existingEntry.replayId, '— existing label "'+(_existingEntry.eventLabel||'')+'" has equal-or-higher priority than incoming "'+_newLabel+'".');
       }
       if (_newLabel && _newLabel !== _existingEntry.eventLabel && _newLabelOutranks) {
         _existingEntry.eventLabel = _newLabel;
@@ -11262,17 +11271,17 @@ async function go() {
           // this specific replay actually lives (see resolveReplayOwnerBatchId's
           // own comment).
           const _saveId = resolveReplayOwnerBatchId(_existingEntry) || _activeBatch.id;
-          const _lblRes = await fetch(API+'/batches/'+_saveId+'/replay/'+encodeURIComponent(_idNow)+'/label', {
+          const _lblRes = await fetch(API+'/batches/'+_saveId+'/replay/'+encodeURIComponent(_existingEntry.replayId)+'/label', {
             method:'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: _newLabel })
           });
-          if (!_lblRes.ok) console.warn('[go] label update HTTP', _lblRes.status, 'for', _idNow);
-        } catch(e) { console.warn('[go] Failed to update label for already-saved replay', _idNow, e.message); }
+          if (!_lblRes.ok) console.warn('[go] label update HTTP', _lblRes.status, 'for', _existingEntry.replayId);
+        } catch(e) { console.warn('[go] Failed to update label for already-saved replay', _existingEntry.replayId, e.message); }
       }
       // Same "never override a known real date" guard as everywhere else.
       if (_newDate && _newDate !== _existingEntry.yearOverride && !eventHasKnownYear(_existingEntry.eventLabel)) {
         _didUpdate = true;
-        try { await applyYearOverride({ replayId: _idNow, player: _activeBatch.player }, _newDate); _existingEntry.yearOverride = _newDate; }
-        catch(e) { console.warn('[go] Failed to update date for already-saved replay', _idNow, e.message); }
+        try { await applyYearOverride({ replayId: _existingEntry.replayId, player: _activeBatch.player }, _newDate); _existingEntry.yearOverride = _newDate; }
+        catch(e) { console.warn('[go] Failed to update date for already-saved replay', _existingEntry.replayId, e.message); }
       }
       if (_didUpdate) _alreadySavedUpdated++; else _alreadySavedSkipped++;
       st(`Skipping already-saved ${i+1}/${ids.length} — ${_idNow}`, 'var(--muted)');
@@ -11286,7 +11295,14 @@ async function go() {
     const result = await loadReplay(ids[i]);
     // Store in memory immediately (works even if server is down)
     if (!_activeBatch.replays) _activeBatch.replays = [];
-    _activeBatch.replays = _activeBatch.replays.filter(r => r.replayId !== result.id);
+    // Core-id-aware (see _replayCoreId) — this is also the path a
+    // needs-retry existing entry falls through to (the `continue` above
+    // only fires when !replayNeedsRetry), so the stale row being replaced
+    // may be stored under a differently-shaped id string than result.id
+    // (one with the player-id prefix, one without) for the SAME real
+    // replay; an exact-string filter here would miss it and leave both
+    // the old broken row and the new fixed one in place side by side.
+    _activeBatch.replays = _activeBatch.replays.filter(r => _replayCoreId(r.replayId) !== _replayCoreId(result.id));
     // Parse immediately — store parsed result, not raw allPlays
     const _aliases = (() => {
       const batchAliases = _activeBatch.aliases || [];
@@ -26515,13 +26531,24 @@ async function addToBatch() {
   // duplicate (which, unlike a same-batch duplicate, nothing server-side
   // catches either — addReplayToBatchData's own dedup is scoped to one
   // batch too), double-counting that match in win/loss and deck stats.
-  const existing = new Set((_activeBatch.replays||[]).map(r => r.replayId));
+  // Keyed by _replayCoreId (DuelingBook's own trailing replay id), not the
+  // full stored replayId string — a replay already saved under one URL
+  // format ("<playerId>-<replayId>") must still be recognized as a
+  // duplicate when this paste produces the OTHER format (just
+  // "<replayId>") for the same real match, or vice versa (see
+  // _replayCoreId's own comment). First-seen wins per core id, same as
+  // a Set would for an exact string.
+  const existingByCoreId = {}; // coreId -> replay object
+  (_activeBatch.replays||[]).forEach(r => {
+    const c = _replayCoreId(r.replayId);
+    if (c && !existingByCoreId[c]) existingByCoreId[c] = r;
+  });
   // Snapshot of what's already in THIS batch specifically, taken before the
-  // cross-batch additions below get merged into `existing` — needed to
-  // scope the "update eventLabel/date on an already-saved duplicate" path
-  // further down to replays this batch can actually PATCH directly, rather
-  // than reaching into some other batch of this player's.
-  const existingInThisBatch = new Set(existing);
+  // cross-batch additions below get merged into `existingByCoreId` — needed
+  // to scope the "update eventLabel/date on an already-saved duplicate"
+  // path further down to replays this batch can actually PATCH directly,
+  // rather than reaching into some other batch of this player's.
+  const existingInThisBatchByCoreId = { ...existingByCoreId };
   try {
     const playerNorm = (_activeBatch.player||'').trim().toLowerCase();
     const aliasNorms = (_activeBatch.aliases||[]).map(a => (a||'').trim().toLowerCase());
@@ -26540,11 +26567,14 @@ async function addToBatch() {
     // so the response is only ever as big as this one player's own data.
     const matchingBatches = await getBatchesByPlayer([...wantedNames]);
     for (const b of matchingBatches) {
-      for (const r of (b.replays||[])) existing.add(r.replayId);
+      for (const r of (b.replays||[])) {
+        const c = _replayCoreId(r.replayId);
+        if (c && !existingByCoreId[c]) existingByCoreId[c] = r;
+      }
     }
   } catch(e) { console.warn('[addToBatch] Cross-batch duplicate check failed, falling back to this batch only:', e.message); }
-  const dupIds = ids.filter(id => existing.has(id));
-  const newIds = ids.filter(id => !existing.has(id));
+  const dupIds = ids.filter(id => !!existingByCoreId[_replayCoreId(id)]);
+  const newIds = ids.filter(id => !existingByCoreId[_replayCoreId(id)]);
   // A duplicate that's (a) already in THIS batch (not some other batch of
   // this player's — see existingInThisBatch's own comment) and (b) carries
   // a new eventLabel and/or date in THIS paste gets its eventLabel/date
@@ -26568,8 +26598,7 @@ async function addToBatch() {
   // Academy row for a replay already tagged GFWL/Uncle Mike/Format
   // Library) would silently clobber the real tag.
   const dupUpdates = dupIds.filter(id => {
-    if (!existingInThisBatch.has(id)) return false;
-    const rep = _activeBatch.replays.find(r => r.replayId === id);
+    const rep = existingInThisBatchByCoreId[_replayCoreId(id)];
     if (!rep) return false;
     const newLabel = _idEventMapA[id];
     const newDate  = _idDateMapA[id];
@@ -26727,9 +26756,16 @@ async function addToBatch() {
   // up, not just in this one batch.
   const _failedUpdates = [];
   for (let u=0; u<dupUpdates.length; u++) {
-    const id = dupUpdates[u];
+    const id = dupUpdates[u]; // this paste's own id string — only used to look up _idEventMapA/_idDateMapA and for status/error text
     st('Updating '+(u+1)+'/'+dupUpdates.length+' — '+id, 'var(--muted)');
-    const rep = _activeBatch.replays.find(r => r.replayId === id);
+    // Looked up by core id (see existingInThisBatchByCoreId above), NOT by
+    // exact replayId — `id` may be shaped differently than the actually-
+    // stored row's replayId for the same real replay (see _replayCoreId's
+    // own comment). Every API call below uses rep.replayId (the REAL
+    // stored id), never `id` — calling with `id` would target a replayId
+    // the server never actually saved, so the PATCH/override would either
+    // 404 or silently apply to nothing.
+    const rep = existingInThisBatchByCoreId[_replayCoreId(id)];
     if (!rep) continue;
     const newLabel = _idEventMapA[id];
     const newDate = _idDateMapA[id];
@@ -26742,12 +26778,12 @@ async function addToBatch() {
     const _labelOutranksU = !!newLabel && _eventTagPriorityRank(newLabel) > _eventTagPriorityRank(rep.eventLabel);
     try {
       if (newLabel && newLabel !== rep.eventLabel && !_labelOutranksU) {
-        console.warn('[addToBatch] Not overwriting', id, '— existing label "'+(rep.eventLabel||'')+'" has equal-or-higher priority than incoming "'+newLabel+'".');
+        console.warn('[addToBatch] Not overwriting', rep.replayId, '— existing label "'+(rep.eventLabel||'')+'" has equal-or-higher priority than incoming "'+newLabel+'".');
       }
       if (newLabel && newLabel !== rep.eventLabel && _labelOutranksU) {
         rep.eventLabel = newLabel;
         const _labelOwnerId = resolveReplayOwnerBatchId(rep) || _activeBatch.id;
-        const _labelRes = await fetch(API+'/batches/'+_labelOwnerId+'/replay/'+encodeURIComponent(id)+'/label', {
+        const _labelRes = await fetch(API+'/batches/'+_labelOwnerId+'/replay/'+encodeURIComponent(rep.replayId)+'/label', {
           method:'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: newLabel })
         });
         if (!_labelRes.ok) throw new Error('label update HTTP '+_labelRes.status);
@@ -26756,11 +26792,11 @@ async function addToBatch() {
       // skip if this replay's (possibly just-updated) event already
       // resolves to a real date on its own.
       if (newDate && !eventHasKnownYear(rep.eventLabel)) {
-        await applyYearOverride({ replayId: id, player: _activeBatch.player }, newDate);
+        await applyYearOverride({ replayId: rep.replayId, player: _activeBatch.player }, newDate);
       }
     } catch(e) {
-      console.error('Failed to update replay', id, e);
-      _failedUpdates.push({ id, error: e.message });
+      console.error('Failed to update replay', rep.replayId, e);
+      _failedUpdates.push({ id: rep.replayId, error: e.message });
     }
     if (u<dupUpdates.length-1) await sleep(600);
   }
@@ -37595,6 +37631,40 @@ async function dbLadderResolveTarget(name, batchIdByRegKey, log) {
 // retag that shouldn't happen overwrites something real) — matching the
 // user's own "never overwrite downward" principle even for labels this
 // function doesn't specifically recognize.
+
+// ── Same-replay detection across DuelingBook's two URL id formats ──────────
+// User, verbatim 2026-12-16, comparing https://www.duelingbook.com/replay?id=
+// 654415-87901770 (a manually-pasted URL) against ...?id=87901770 (the SAME
+// real replay, imported via DB Ladder): "the reason this happens is in the
+// replay?ID code. so 87901770 is the replay ID, 654415 is the player id...
+// if they have the same 8 character [trailing id] then the DB Ladder should
+// be ignored... either replay links will have 6 character-8character or
+// just the 8 character." DuelingBook's own URLs come in both forms for the
+// same match — "<playerId>-<replayId>" or just "<replayId>" alone — and
+// whichever form a given import path happened to capture (a manually-copied
+// match URL usually keeps the player-id prefix; the DB Ladder scraper's own
+// source page apparently doesn't) becomes this app's stored replayId
+// verbatim. Two saved rows for the real same match can therefore end up
+// with genuinely different replayId STRINGS, which the server's own
+// strict-equality dedup (addReplayToBatchData, server.js — never edited
+// here) structurally cannot catch, since "654415-87901770" and "87901770"
+// look like two unrelated replays to it. _replayCoreId pulls out just the
+// trailing id component (after the last hyphen, or the whole string if
+// there's no hyphen) — the part that's actually DuelingBook's own replay
+// id and is what both forms will always agree on — so every CLIENT-SIDE
+// "does this replay already exist" check (dbLadderImportRun, go()'s Pass 1,
+// addToBatch()) can recognize the two forms as the same real replay before
+// ever calling the add-replay API, instead of relying on a server-side
+// dedup that can't see the connection. The player-id prefix length isn't
+// fixed at 6 (extractIdsWithEvents' own reId regex already allows 4-9
+// digits before the hyphen), so this splits on the LAST hyphen rather than
+// assuming a fixed width on either side.
+function _replayCoreId(replayId) {
+  const s = (replayId || '').trim();
+  const i = s.lastIndexOf('-');
+  return i === -1 ? s : s.slice(i + 1);
+}
+
 function _eventTagPriorityRank(label) {
   const t = (label || '').trim();
   if (!t) return 0; // untagged
@@ -37640,15 +37710,21 @@ async function dbLadderImportRun() {
     return;
   }
   const batchIdByRegKey = {};
-  const existingReplayIdsByBatch = {};
-  const existingReplayByBatch = {}; // batchId -> replayId -> replay object (for the eventCode retag check below)
+  // batchId -> coreId (see _replayCoreId) -> replay object. Keyed by core
+  // id, not the full replayId string, so a replay already saved under one
+  // DuelingBook URL format ("<playerId>-<replayId>") is still recognized
+  // as a duplicate when a DB Ladder row carries the OTHER format (just
+  // "<replayId>") for the same real match — user, verbatim 2026-12-16,
+  // confirmed this is exactly what was slipping past the old exact-string
+  // check and producing a visible duplicate row (same replay, once tagged
+  // manually, once re-added as DBLADDER-).
+  const existingReplayByCoreIdByBatch = {};
   allBatches.forEach(b => {
     const names = [(b.player || '').trim().toLowerCase(), ...((b.aliases || []).map(a => (a || '').trim().toLowerCase()))];
     names.forEach(n => { if (n && !batchIdByRegKey[n]) batchIdByRegKey[n] = b.id; });
-    existingReplayIdsByBatch[b.id] = new Set((b.replays || []).map(r => r.replayId));
-    const byId = {};
-    (b.replays || []).forEach(r => { byId[r.replayId] = r; });
-    existingReplayByBatch[b.id] = byId;
+    const byCoreId = {};
+    (b.replays || []).forEach(r => { const c = _replayCoreId(r.replayId); if (c && !byCoreId[c]) byCoreId[c] = r; });
+    existingReplayByCoreIdByBatch[b.id] = byCoreId;
   });
 
   let created = 0, attached = 0, skippedDup = 0, retagged = 0, errorCount = 0;
@@ -37669,7 +37745,8 @@ async function dbLadderImportRun() {
 
     const eventLabel = row.eventCode || ('DBLADDER-' + row.year);
 
-    if (!dryRun && existingReplayIdsByBatch[resolved.batchId] && existingReplayIdsByBatch[resolved.batchId].has(row.replayId)) {
+    const _existingByCoreId = (existingReplayByCoreIdByBatch[resolved.batchId] || {})[_replayCoreId(row.replayId)];
+    if (!dryRun && _existingByCoreId) {
       // Already saved. Normally just a skip — but a row carrying an explicit
       // eventCode (i.e. an FL-Ladder row, or any future source that tags its
       // own rows) MAY be more specific than a generic "DBLADDER-<year>"
@@ -37689,7 +37766,7 @@ async function dbLadderImportRun() {
       // differing label (the real gap this closes: DBLadder/FL-Ladder could
       // previously clobber a higher-priority tag just because the strings
       // didn't match).
-      const existingReplay = (existingReplayByBatch[resolved.batchId] || {})[row.replayId];
+      const existingReplay = _existingByCoreId;
       const existingLabel = existingReplay ? (existingReplay.eventLabel || '') : '';
       if (row.eventCode && existingLabel !== eventLabel) {
         const newRank = _eventTagPriorityRank(eventLabel);
@@ -37697,7 +37774,11 @@ async function dbLadderImportRun() {
         if (newRank > existingRank) {
           try {
             const _ownerId = resolveReplayOwnerBatchId(existingReplay) || resolved.batchId;
-            const labelRes = await fetch(API + '/batches/' + _ownerId + '/replay/' + encodeURIComponent(row.replayId) + '/label', {
+            // existingReplay.replayId (the REAL stored id), not row.replayId
+            // — this row's own id string may be shaped differently (see
+            // _replayCoreId's own comment) than what's actually saved, and
+            // the PATCH route is keyed by the exact stored replayId.
+            const labelRes = await fetch(API + '/batches/' + _ownerId + '/replay/' + encodeURIComponent(existingReplay.replayId) + '/label', {
               method: 'PATCH', headers: authHeaders(),
               body: JSON.stringify({ eventLabel }),
             });
@@ -37749,8 +37830,12 @@ async function dbLadderImportRun() {
         body: JSON.stringify({ ...r.data, yearOverride: yearOverrideValue }),
       });
       if (!saveRes.ok) throw new Error('HTTP ' + saveRes.status);
-      if (!existingReplayIdsByBatch[resolved.batchId]) existingReplayIdsByBatch[resolved.batchId] = new Set();
-      existingReplayIdsByBatch[resolved.batchId].add(row.replayId);
+      // Record the newly-saved row in the same core-id index the dup check
+      // above reads, so a LATER row in this same paste for the same real
+      // replay (under either URL format) is caught too, not just rows
+      // already present before this run started.
+      if (!existingReplayByCoreIdByBatch[resolved.batchId]) existingReplayByCoreIdByBatch[resolved.batchId] = {};
+      existingReplayByCoreIdByBatch[resolved.batchId][_replayCoreId(row.replayId)] = { ...r.data, replayId: row.replayId, eventLabel };
       attached++;
       log('<span style="color:var(--green)">✓ ' + row.replayId + ' → <b>' + _escapeHtml(resolved.playerName) + '</b> (vs ' + _escapeHtml(row.opponentName || '?') + ', ' + row.matchType + ') as ' + eventLabel + (resolved.created ? ' — new profile' : '') + (r.mismatch ? ' <span style="color:var(--amber)">(names in replay didn\'t match known aliases — saved anyway, no resolved W/L yet)</span>' : '') + '</span>');
     } catch (e) {
