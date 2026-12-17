@@ -30282,6 +30282,19 @@ function buildDonutChart(canvasId, legendId, entries, title) {
 let _allProfileBatches = [];   // all batches loaded from server
 let _activeProfile    = null;  // currently viewed player name
 
+// Generation counter for openProfile() — bumped on every call, checked after
+// its async batch-resolution step (and periodically during its record-build
+// loop) so that quickly clicking from Profile A to Profile B no longer risks
+// A's slower in-flight load finishing LAST and overwriting B's already-
+// rendered, correct view with A's now-stale data. Per explicit report:
+// "going back and forth between profiles... keeping the last profile i was
+// on's data there" — the view used to flip to the new player's name/loading
+// state immediately (that part was already race-safe, see the comment
+// above), but nothing stopped an older, still-running call from finishing
+// its OWN network fetch + record build after a newer one and clobbering
+// _activeProfile/the DOM with the wrong player's data once it did.
+let _profileOpenGen = 0;
+
 async function loadProfiles() {
   // Always reset to browser view
   const browser = document.getElementById('profile-browser');
@@ -31495,6 +31508,11 @@ Adding new ones will retroactively scan all saved replays.`,
 }
 
 async function openProfile(player, batches, records, skipPushState) {
+  // See _profileOpenGen's own comment above — claim this call's generation
+  // number now, before anything else, so every later check in this function
+  // compares against whatever the MOST RECENT call claimed, not whatever
+  // was current when this one started.
+  const _myProfileGen = ++_profileOpenGen;
   // "if you click on a profile during the session only it should put the
   // last profile you visited at the top with a gold glow" — openProfile is
   // the one universal entry point every path into a profile already goes
@@ -31605,6 +31623,14 @@ async function openProfile(player, batches, records, skipPushState) {
       batches = batches.map(b => (b.replays && b.replays.length > 0) ? b : (fullById[b.id] || b));
     }
   }
+  // A newer openProfile() call already claimed a later generation while the
+  // network fetch(es) above were in flight — someone clicked through to
+  // another profile before this one finished loading. Stop here: everything
+  // from this point on writes to shared state/DOM (_activeProfile, the
+  // header, the match list, Deck Viewer/RPS's _activeBatch), and finishing
+  // this stale call would overwrite whatever the newer, correct call already
+  // rendered. See _profileOpenGen's own comment for the full report this fixes.
+  if (_myProfileGen !== _profileOpenGen) return;
   records = [];
   // Yielded every _yieldEvery replays below — a veteran player with a
   // long history can have thousands of replays here, and buildMatchRecord
@@ -31629,7 +31655,14 @@ async function openProfile(player, batches, records, skipPushState) {
       // by every user, forever.
       const m = buildMatchRecord(r, player, _openAliases, batch);
       if (m) records.push(m);
-      if (++_recBuiltCount % _yieldEvery === 0) await new Promise(res => setTimeout(res, 0));
+      if (++_recBuiltCount % _yieldEvery === 0) {
+        await new Promise(res => setTimeout(res, 0));
+        // Bail out of a now-abandoned profile's record build the moment a
+        // newer openProfile() call exists, instead of burning CPU/battery
+        // all the way to the end just to throw the result away at the final
+        // check above — same race this function is already guarding against.
+        if (_myProfileGen !== _profileOpenGen) return;
+      }
     }
   }
   // No filter active by default on a newly opened profile — show this
@@ -36967,7 +37000,408 @@ function loadAdminToolsSection(el) {
       '</label>' +
     '</div>' +
     '<div id="dbladder-import-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
-    '<div id="dbladder-import-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:360px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>';
+    '<div id="dbladder-import-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:360px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>Bulk Relabel Replays by Event Label</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'Finds every replay in the database currently tagged with a given event label — e.g. a ' +
+        'placeholder like <b>PENDING</b> waiting to be resolved to the real event — across EVERY ' +
+        'player\'s batches system-wide, not just one profile, and relabels all of them to a new ' +
+        'value in one pass. Matches the whole label exactly by default (case-insensitive); check ' +
+        '"Match by group code" to instead catch every label that reduces to the same code (e.g. ' +
+        'searching <b>S10</b> in group mode catches "S10: WK 1", "S10: WK 2", etc. — rarely what you ' +
+        'want for a one-off fix, but useful for a whole-season rename). Review the affected replay ' +
+        'list before applying — nothing is written until you click Apply and confirm.' +
+      '</div>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">' +
+      '<input id="admin-relabel-search-input" placeholder="e.g. PENDING" style="flex:1;min-width:200px;font-size:13px;padding:7px 10px"/>' +
+      '<label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap">' +
+        '<input type="checkbox" id="admin-relabel-group-mode"/> Match by group code' +
+      '</label>' +
+      '<button id="admin-relabel-search-btn" class="btn-go" onclick="adminRelabelSearch()" style="font-size:13px;padding:8px 16px">🔍 Search</button>' +
+    '</div>' +
+    '<div id="admin-relabel-status" style="font-size:13px;color:var(--muted);min-height:20px"></div>' +
+    '<div id="admin-relabel-results" style="display:flex;flex-direction:column;margin-top:4px;max-height:320px;overflow-y:auto"></div>' +
+    '<div id="admin-relabel-apply-row" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--border2)">' +
+      '<input id="admin-relabel-newlabel-input" placeholder="New event label" style="flex:1;min-width:200px;font-size:13px;padding:7px 10px"/>' +
+      '<button id="admin-relabel-apply-btn" class="btn-go" onclick="adminRelabelApply()" style="font-size:13px;padding:8px 16px">✔ Apply to All Found</button>' +
+    '</div>' +
+    '<div id="admin-relabel-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:300px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>Unknown / Unresolved Replays</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'A replay gets saved but left <b>unresolved</b> when neither DuelingBook username in it ' +
+        '(player1/player2) matched the profile it was imported into — usually because that player ' +
+        'used a handle Duel Tools doesn\'t know as one of their aliases yet. These sit flagged with ' +
+        'no result until an alias fix re-parses them. Watch the replay to see who\'s who, then attach ' +
+        'the real handle as an alias on the right profile (defaults to the profile this replay is ' +
+        'filed under — search to pick a different one if the handle actually belongs to someone else ' +
+        'already tracked) — this both saves the alias and immediately re-parses every one of that ' +
+        'profile\'s unresolved replays, not just this one. Manually-entered matches (no real ' +
+        'DuelingBook replay behind them) are never unresolved in this sense and are excluded.' +
+      '</div>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">' +
+      '<button id="admin-unknown-scan-btn" class="btn-go" onclick="adminScanUnknownReplays()" style="font-size:14px;padding:10px 18px">🔍 Scan for Unresolved Replays</button>' +
+      '<input id="admin-unknown-filter-input" placeholder="Filter by player, opponent, or event…" oninput="renderAdminUnknownResults()" style="flex:1;min-width:200px;font-size:13px;padding:7px 10px;display:none" />' +
+    '</div>' +
+    '<div id="admin-unknown-status" style="font-size:13px;color:var(--muted);min-height:20px"></div>' +
+    '<div id="admin-unknown-results" style="display:flex;flex-direction:column;margin-top:4px;max-height:420px;overflow-y:auto"></div>' +
+    '<datalist id="admin-unknown-playerlist"></datalist>';
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// UNKNOWN / UNRESOLVED REPLAYS — Admin Tools: system-wide view of every
+// saved-but-unresolved replay (see detectAndApplyLikelyAlias's own comment
+// above for the full "why this happens" background — this is the manual,
+// always-available counterpart to that automatic best-effort detector,
+// for the cases it isn't confident enough to fix on its own). Lets an
+// admin watch the replay, recognize whose handle it actually is, and
+// attach it as an alias on the right profile in one action — reusing the
+// exact same registry+batch alias write and re-parse steps editAliases()
+// uses by hand from a Profile page, just driven from a system-wide list
+// instead of needing to already be on the right profile to notice it.
+// ══════════════════════════════════════════════════════════════════════
+let _adminUnknownState = { rows: [], allBatches: [] };
+
+async function adminScanUnknownReplays() {
+  const btn = document.getElementById('admin-unknown-scan-btn');
+  const filterInput = document.getElementById('admin-unknown-filter-input');
+  const statusEl = document.getElementById('admin-unknown-status');
+  const resultsEl = document.getElementById('admin-unknown-results');
+  btn.disabled = true; btn.textContent = 'Scanning…';
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading every batch in the database…';
+  resultsEl.innerHTML = '';
+
+  let batches = [];
+  try {
+    batches = await getAllBatchesFull(true, (done, total) => {
+      statusEl.textContent = `Loading batches… ${done}/${total}`;
+    });
+  } catch(e) {
+    btn.disabled = false; btn.textContent = '🔍 Scan for Unresolved Replays';
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Failed to load batches: ' + e.message;
+    return;
+  }
+
+  const rows = [];
+  for (const b of batches) {
+    for (const r of (b.replays||[])) {
+      if (r.isManual) continue; // manually-entered matches have no real replay behind them — never "unresolved"
+      if (r.timedOut) continue; // a timed-out fetch, not an identity mismatch — the existing retry tools own this
+      if (r.parsed) continue;
+      if (!r.player1 || !r.player2) continue;
+      rows.push({ batchId: b.id, replayId: r.replayId, eventLabel: r.eventLabel||'', player1: r.player1, player2: r.player2, batchOwner: b.player||'(unknown)' });
+    }
+  }
+  _adminUnknownState.rows = rows;
+  _adminUnknownState.allBatches = batches;
+
+  // Populate the "attach to" datalist from every known profile name, once
+  // per scan — the registry is the canonical name list (same source
+  // editAliases/detectAndApplyLikelyAlias treat as canonical).
+  const dl = document.getElementById('admin-unknown-playerlist');
+  if (dl) {
+    const names = [...new Set(batches.map(b => b.player).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    dl.innerHTML = names.map(n => '<option value="'+_escapeHtml(n)+'"></option>').join('');
+  }
+
+  btn.disabled = false; btn.textContent = '🔍 Scan for Unresolved Replays';
+  filterInput.style.display = rows.length ? '' : 'none';
+  renderAdminUnknownResults();
+}
+
+function renderAdminUnknownResults() {
+  const statusEl = document.getElementById('admin-unknown-status');
+  const resultsEl = document.getElementById('admin-unknown-results');
+  const filterInput = document.getElementById('admin-unknown-filter-input');
+  const allRows = _adminUnknownState.rows;
+  if (!allRows.length) {
+    statusEl.style.color = 'var(--green)';
+    statusEl.textContent = '✓ No unresolved replays found.';
+    resultsEl.innerHTML = '';
+    return;
+  }
+  const q = ((filterInput && filterInput.value) || '').trim().toLowerCase();
+  const rows = q ? allRows.filter(r =>
+    r.batchOwner.toLowerCase().includes(q) || r.player1.toLowerCase().includes(q) ||
+    r.player2.toLowerCase().includes(q) || r.eventLabel.toLowerCase().includes(q)
+  ) : allRows;
+
+  statusEl.style.color = 'var(--amber)';
+  statusEl.textContent = `${allRows.length} unresolved replay(s) found` + (q ? ` — ${rows.length} matching "${q}"` : '') + '.';
+
+  const DISPLAY_CAP = 200;
+  const shown = rows.slice(0, DISPLAY_CAP);
+  resultsEl.innerHTML = (rows.length > DISPLAY_CAP ? '<div style="color:var(--muted);font-size:11px;padding:0 2px 6px">Showing the first '+DISPLAY_CAP+' of '+rows.length+' — refine the filter to narrow this down.</div>' : '') +
+    shown.map((r, i) => {
+      const rowKey = r.batchId + '|' + r.replayId;
+      return '<div style="padding:8px 10px;border-bottom:1px solid var(--border2)" data-unk-row="' + _escapeHtml(rowKey) + '">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<div style="flex:1;min-width:0;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + _escapeHtml(r.eventLabel) + '">' +
+            '<b style="color:var(--text)">' + _escapeHtml(r.player1) + '</b> vs <b style="color:var(--text)">' + _escapeHtml(r.player2) + '</b>' +
+            ' — filed under <b style="color:var(--amber)">' + _escapeHtml(r.batchOwner) + '</b>' +
+            (r.eventLabel ? ' — "' + _escapeHtml(r.eventLabel) + '"' : '') +
+          '</div>' +
+          '<a href="' + replayUrl(r.replayId) + '" target="_blank" style="color:var(--blue);flex:none;font-size:11px">▶ Watch</a>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+          '<select id="admin-unknown-which-' + i + '" style="font-size:11px;padding:4px 6px">' +
+            '<option value="' + _escapeHtml(r.player1) + '">' + _escapeHtml(r.player1) + ' is really…</option>' +
+            '<option value="' + _escapeHtml(r.player2) + '">' + _escapeHtml(r.player2) + ' is really…</option>' +
+          '</select>' +
+          '<input id="admin-unknown-target-' + i + '" list="admin-unknown-playerlist" value="' + _escapeHtml(r.batchOwner) + '" placeholder="attach alias to…" style="font-size:11px;padding:4px 6px;width:160px"/>' +
+          '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:5px 10px" data-row="' + _escapeHtml(rowKey) + '" data-idx="' + i + '" onclick="adminUnknownAttachAlias(this)">+ Add Alias &amp; Re-parse</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  // Stash the exact row objects the shown indices refer to, so the click
+  // handler (which only gets the button's own index) can look its row back up.
+  _adminUnknownState.shown = shown;
+}
+
+async function adminUnknownAttachAlias(btn) {
+  const idx = parseInt(btn.getAttribute('data-idx'), 10);
+  const row = _adminUnknownState.shown && _adminUnknownState.shown[idx];
+  if (!row) return;
+  const whichSel = document.getElementById('admin-unknown-which-' + idx);
+  const targetInput = document.getElementById('admin-unknown-target-' + idx);
+  const aliasToAdd = (whichSel && whichSel.value || '').trim();
+  const targetPlayer = (targetInput && targetInput.value || '').trim();
+  if (!aliasToAdd || !targetPlayer) { alert('Pick which name is the alias and who to attach it to first.'); return; }
+
+  const targetBatches = _adminUnknownState.allBatches.filter(b => (b.player||'').toLowerCase() === targetPlayer.toLowerCase());
+  if (!targetBatches.length) {
+    if (!confirm('"' + targetPlayer + '" doesn\'t match any existing profile exactly. Attaching an alias to a brand-new name here won\'t do anything useful — double-check the spelling (pick one from the list) and try again.\n\nContinue anyway?')) return;
+  }
+
+  if (!confirm('Add "' + aliasToAdd + '" as an alias on ' + targetPlayer + '\'s profile, and re-parse their unresolved replays?')) return;
+
+  btn.disabled = true; btn.textContent = 'Working…';
+  try {
+    // 1. Registry — merge with whatever's already there, same union rule
+    // editAliases()/detectAndApplyLikelyAlias() both already follow.
+    const regKey = targetPlayer.toLowerCase();
+    const reg = window._playerRegistry && window._playerRegistry[regKey];
+    const seen = new Set([targetPlayer, ...((reg && reg.aliases)||[])].map(a => (a||'').toLowerCase()));
+    const mergedAliases = [...((reg && reg.aliases)||[])];
+    if (!seen.has(aliasToAdd.toLowerCase())) mergedAliases.push(aliasToAdd);
+    await fetch(API+'/players/'+encodeURIComponent(targetPlayer)+'/aliases', {
+      method:'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases })
+    });
+    if (!window._playerRegistry) window._playerRegistry = {};
+    window._playerRegistry[regKey] = { ...(reg||{name:targetPlayer}), name: targetPlayer, aliases: mergedAliases };
+
+    // 2. Every one of this player's own batches — same two-sided write
+    // editAliases() does, for every batch.aliases reader elsewhere in this
+    // file that never consults the registry directly.
+    for (const b of targetBatches) {
+      const bSeen = new Set([...(b.aliases||[])].map(a=>(a||'').toLowerCase()));
+      const bMerged = [...(b.aliases||[])];
+      if (!bSeen.has(aliasToAdd.toLowerCase())) bMerged.push(aliasToAdd);
+      try { await fetch(API+'/batches/'+b.id, { method:'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: bMerged }) }); } catch(e) {}
+      b.aliases = bMerged;
+    }
+
+    // 3. Re-parse every unresolved replay in each of those batches — not
+    // just this one row — same "fix the whole backlog at once" behavior
+    // editAliases() already gives from a Profile page.
+    let reparsed = 0;
+    for (const b of targetBatches) {
+      const unresolved = (b.replays||[]).filter(r => !r.isManual && !r.timedOut && !r.parsed);
+      for (const r of unresolved) {
+        const ok = await adminReparseReplay(targetPlayer, r.replayId, null, true);
+        if (ok) reparsed++;
+        await new Promise(res => setTimeout(res, 150));
+      }
+    }
+
+    invalidateReplayDataCaches();
+    btn.textContent = '✓ Done (' + reparsed + ' re-parsed)';
+
+    // Drop every row this just resolved (same replayId, regardless of which
+    // batch it was filed under) from BOTH the full and shown lists, then
+    // re-render so the list reflects what's actually still unresolved.
+    const resolvedIds = new Set(targetBatches.flatMap(b => (b.replays||[]).filter(r=>r.parsed).map(r=>r.replayId)));
+    _adminUnknownState.rows = _adminUnknownState.rows.filter(r => !resolvedIds.has(r.replayId));
+    renderAdminUnknownResults();
+  } catch(e) {
+    alert('Failed to attach alias: ' + e.message);
+    btn.disabled = false; btn.textContent = '+ Add Alias & Re-parse';
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// BULK RELABEL REPLAYS — Admin Tools: search every batch system-wide for
+// replays carrying a given event label (e.g. a "PENDING" placeholder, or a
+// stray/garbled code) and relabel all of them to a new value in one pass.
+// Reuses the exact same PATCH .../replay/:replayId/label endpoint every
+// other per-replay retag call site in this file already uses (see
+// addToBatch's dupUpdates loop) — nothing new server-side, just a
+// system-wide search UI in front of it, since no endpoint exists to query
+// replays by label across every batch at once.
+// ══════════════════════════════════════════════════════════════════════
+let _adminRelabelState = { matches: [] }; // [{ batchId, replayId, player, eventLabel }]
+
+async function adminRelabelSearch() {
+  const input = document.getElementById('admin-relabel-search-input');
+  const groupModeEl = document.getElementById('admin-relabel-group-mode');
+  const query = (input.value || '').trim();
+  const statusEl = document.getElementById('admin-relabel-status');
+  const resultsEl = document.getElementById('admin-relabel-results');
+  const applyRow = document.getElementById('admin-relabel-apply-row');
+  const btn = document.getElementById('admin-relabel-search-btn');
+  if (!query) { alert('Enter an event label or code to search for first.'); return; }
+  const groupMode = !!(groupModeEl && groupModeEl.checked);
+
+  btn.disabled = true; btn.textContent = 'Searching…';
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading every batch in the database…';
+  resultsEl.innerHTML = '';
+  applyRow.style.display = 'none';
+
+  let batches = [];
+  try {
+    batches = await getAllBatchesFull(true, (done, total) => {
+      statusEl.textContent = `Loading batches… ${done}/${total}`;
+    });
+  } catch(e) {
+    btn.disabled = false; btn.textContent = '🔍 Search';
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Failed to load batches: ' + e.message;
+    return;
+  }
+
+  const qLower = query.toLowerCase();
+  const qGroup = eventGroupKey(query) || query.toUpperCase();
+  const matches = [];
+  for (const batch of batches) {
+    for (const r of (batch.replays||[])) {
+      const label = r.eventLabel || '';
+      const isMatch = groupMode
+        ? eventGroupKey(label) === qGroup
+        : label.toLowerCase() === qLower;
+      if (!isMatch) continue;
+      matches.push({ batchId: batch.id, replayId: r.replayId, player: batch.player || '(unknown)', eventLabel: label });
+    }
+  }
+  _adminRelabelState.matches = matches;
+  btn.disabled = false; btn.textContent = '🔍 Search';
+  renderAdminRelabelResults();
+}
+
+function renderAdminRelabelResults() {
+  const statusEl = document.getElementById('admin-relabel-status');
+  const resultsEl = document.getElementById('admin-relabel-results');
+  const applyRow = document.getElementById('admin-relabel-apply-row');
+  const matches = _adminRelabelState.matches;
+  if (!matches.length) {
+    statusEl.style.color = 'var(--muted)';
+    statusEl.textContent = 'No matching replays found.';
+    resultsEl.innerHTML = '';
+    applyRow.style.display = 'none';
+    return;
+  }
+  const distinctLabels = [...new Set(matches.map(m => m.eventLabel))];
+  const distinctPlayers = new Set(matches.map(m => m.player.toLowerCase())).size;
+  statusEl.style.color = 'var(--amber)';
+  statusEl.textContent = `${matches.length} replay(s) found across ${distinctLabels.length} distinct label(s) and ${distinctPlayers} player(s). Review below, then set a new label and Apply.`;
+  const DISPLAY_CAP = 300;
+  const shown = matches.slice(0, DISPLAY_CAP);
+  resultsEl.innerHTML = (matches.length > DISPLAY_CAP ? '<div style="color:var(--muted);font-size:11px;padding:0 2px 6px">Showing the first '+DISPLAY_CAP+' of '+matches.length+' — Apply still applies to all of them, not just what\'s shown.</div>' : '') +
+    shown.map(m => (
+      '<div style="display:flex;align-items:center;gap:8px;font-size:11px;padding:5px 0;border-top:1px solid var(--border2)">' +
+        '<span style="color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + _escapeHtml(m.eventLabel) + '">' +
+          _escapeHtml(m.replayId) + ' — "' + _escapeHtml(m.eventLabel) + '" — <b style="color:var(--text)">' + _escapeHtml(m.player) + '</b>' +
+        '</span>' +
+        '<a href="' + replayUrl(m.replayId) + '" target="_blank" style="color:var(--blue);flex:none">▶ Watch</a>' +
+        '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:4px 8px;color:var(--red)" onclick="adminRelabelExclude(\'' + m.batchId + '\',\'' + m.replayId + '\')">✕ Exclude</button>' +
+      '</div>'
+    )).join('');
+  applyRow.style.display = 'flex';
+}
+
+// Drops one row from the pending apply set without re-running the (heavy,
+// whole-database) search — e.g. for a row that turns out to be a different
+// real event that just happens to share this label by coincidence.
+function adminRelabelExclude(batchId, replayId) {
+  _adminRelabelState.matches = _adminRelabelState.matches.filter(m => !(m.batchId === batchId && m.replayId === replayId));
+  renderAdminRelabelResults();
+}
+
+async function adminRelabelApply() {
+  const newLabelInput = document.getElementById('admin-relabel-newlabel-input');
+  const newLabel = (newLabelInput.value || '').trim();
+  const matches = _adminRelabelState.matches;
+  const applyBtn = document.getElementById('admin-relabel-apply-btn');
+  const logEl = document.getElementById('admin-relabel-log');
+  const statusEl = document.getElementById('admin-relabel-status');
+  if (!newLabel) { alert('Enter the new event label to apply first.'); return; }
+  if (!matches.length) { alert('Nothing to apply — search for replays first.'); return; }
+
+  const distinctLabels = [...new Set(matches.map(m => m.eventLabel))];
+  const labelDesc = distinctLabels.length === 1 ? '"' + distinctLabels[0] + '"' : distinctLabels.length + ' different label(s)';
+  const confirmMsg = `Relabel ${matches.length} replay(s) currently tagged ${labelDesc} to "${newLabel}"?\n\n` +
+    `This writes to the live database immediately, replay by replay — there is no single ` +
+    `undo button, only re-running this same search for "${newLabel}" and relabeling back.`;
+  if (!confirm(confirmMsg)) return;
+
+  applyBtn.disabled = true; applyBtn.textContent = 'Applying…';
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  const log = (html, color) => {
+    const d = document.createElement('div');
+    if (color) d.style.color = color;
+    d.innerHTML = html;
+    logEl.appendChild(d);
+    logEl.scrollTop = logEl.scrollHeight;
+  };
+
+  const CHUNK = 10; // small concurrent batches — same spirit as every other bulk PATCH loop in this file, fast without hammering the server's single DB connection
+  let done = 0, failed = 0;
+  const failures = [];
+  for (let i = 0; i < matches.length; i += CHUNK) {
+    const chunk = matches.slice(i, i + CHUNK);
+    const results = await Promise.all(chunk.map(async m => {
+      try {
+        const res = await fetch(API+'/batches/'+m.batchId+'/replay/'+encodeURIComponent(m.replayId)+'/label', {
+          method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: newLabel })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return { ok: true, m };
+      } catch(e) {
+        return { ok: false, m, error: e.message };
+      }
+    }));
+    results.forEach(r => { if (r.ok) done++; else { failed++; failures.push(r.m.replayId + ': ' + r.error); } });
+    statusEl.style.color = 'var(--muted)';
+    statusEl.textContent = `Relabeling… ${done + failed}/${matches.length} (${failed} failed so far)`;
+    log(`${Math.min(i+CHUNK, matches.length)}/${matches.length} — ${done} ok, ${failed} failed so far`);
+  }
+
+  invalidateReplayDataCaches();
+  applyBtn.disabled = false; applyBtn.textContent = '✔ Apply to All Found';
+
+  if (failed) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = `Done with errors: ${done} relabeled, ${failed} failed.`;
+    log('Failures:<br>' + failures.map(_escapeHtml).join('<br>'), 'var(--red)');
+  } else {
+    statusEl.style.color = 'var(--green)';
+    statusEl.textContent = `✓ ${done} replay(s) relabeled to "${newLabel}".`;
+  }
+  // Re-run the same search — the just-relabeled rows should no longer match
+  // (unless the new label happens to equal the search query), which is the
+  // real confirmation the writes actually landed.
+  await adminRelabelSearch();
 }
 
 async function adminBackfillCardTiming() {
