@@ -18,6 +18,23 @@ const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('he
 const BOOTSTRAP_EMAIL    = process.env.ADMIN_EMAIL    || 'admin@dueltools.com';
 const BOOTSTRAP_PASSWORD = process.env.ADMIN_PASSWORD || 'ilovesui';
 
+// Which origins may make cross-origin requests to this API. This app's own
+// frontend is same-origin and is never subject to this check at all (CORS is
+// a browser rule about *other* sites' pages talking to this API, not about
+// this site talking to itself) — so this list only ever affects someone
+// else's page trying to call this API out of a visitor's browser. Previously
+// every response allowed '*' (any origin); narrowing this to an explicit
+// allow-list closes that off, per user request 2026-12-19 ("a small way that
+// a novice can't work around"). Add another entry here if a second real
+// domain for this site is ever needed.
+const ALLOWED_ORIGINS = [
+  'https://duel-tools-kerem-production.up.railway.app',
+];
+function corsOriginFor(req) {
+  const origin = req && req.headers && req.headers.origin;
+  return (origin && ALLOWED_ORIGINS.includes(origin)) ? origin : null;
+}
+
 // ── DB ────────────────────────────────────────────────────────────────────────
 let pgClient = null;
 // True once the small players/users/gfwl/eventDates/overrides/_changeLog/
@@ -263,16 +280,49 @@ function applyKnownEventDatesAtStartup() {
 // See the _pgBatchesLoaded declaration up top for the incident this fixes.
 async function loadBatchesFromPostgres(client) {
   if (_pgBatchesLoaded || !client) return;
+  // Paginated keyset load (2026-12-19 fix) — the original single
+  // "SELECT id, value FROM duel_tools_batches" started getting cancelled by
+  // Postgres's own statement_timeout once this table grew large enough:
+  // Railway logs showed "canceling statement due to statement timeout"
+  // repeating forever on every boot/30s retry, with the app otherwise
+  // healthy and Postgres itself completely untouched (confirmed live via
+  // GET /api/health: db:'postgres', players/users present, batches stuck at
+  // 0). One giant query either finishes or it doesn't — there was no partial
+  // credit, so every retry re-hit the identical wall. Paging through in
+  // fixed-size chunks ordered by id means every individual query stays small
+  // and fast regardless of how much bigger this table gets later, instead of
+  // this exact incident recurring at some larger table size down the road.
+  // Accumulates into a local object and only swaps it into db.batches once
+  // every page has landed successfully, so a request arriving mid-load never
+  // sees a partially-populated batch list — the original version was
+  // naturally all-or-nothing within one synchronous loop over a single
+  // query's rows; this preserves that same guarantee across what's now
+  // several separately-awaited page queries.
+  const PAGE_SIZE = 250;
+  const accumulated = {};
+  let lastId = '';
+  let totalRows = 0;
   try {
     // This is a one-time bulk read of the biggest table in the app, not a
     // per-request query — give it much more room than the normal 20s
-    // request timeout before putting that back for everything else.
+    // request timeout before putting that back for everything else. Now
+    // only needs to cover ONE page at a time, not the whole table, but kept
+    // generous since a single page's row count still varies with however
+    // large individual batches' JSONB payloads happen to be.
     try { await client.query('SET statement_timeout = 120000'); } catch(e) { console.warn('[PG] Could not raise statement_timeout for batches load:', e.message); }
-    const batchRes = await client.query('SELECT id, value FROM duel_tools_batches');
-    db.batches = {};
-    for (const row of batchRes.rows) { db.batches[row.id] = row.value; }
+    for (;;) {
+      const pageRes = await client.query(
+        'SELECT id, value FROM duel_tools_batches WHERE id > $1 ORDER BY id LIMIT $2',
+        [lastId, PAGE_SIZE]
+      );
+      for (const row of pageRes.rows) { accumulated[row.id] = row.value; }
+      totalRows += pageRes.rows.length;
+      if (pageRes.rows.length < PAGE_SIZE) break; // short page — this was the last one
+      lastId = pageRes.rows[pageRes.rows.length - 1].id;
+    }
+    db.batches = accumulated;
     _pgBatchesLoaded = true;
-    console.log('[PG] Loaded', batchRes.rows.length, 'batches.');
+    console.log('[PG] Loaded', totalRows, 'batches (paginated,', PAGE_SIZE, 'rows/page).');
   } catch(e) {
     console.error('[PG] Failed to load batches — app is running with an EMPTY in-memory batch list (Postgres itself is untouched) and will retry within 30s:', e.message);
   } finally {
@@ -1214,7 +1264,9 @@ function json(res, status, data) {
   // why a save could be fully correct and durable here and still look like
   // it "reset on refresh": the refresh may never have asked again in the
   // first place. This header removes that possibility outright.
-  const headers = { 'Content-Type':'application/json','Access-Control-Allow-Origin':'*', 'Cache-Control':'no-store, no-cache, must-revalidate', 'Pragma':'no-cache' };
+  const headers = { 'Content-Type':'application/json', 'Cache-Control':'no-store, no-cache, must-revalidate', 'Pragma':'no-cache' };
+  const _jsonOrigin = corsOriginFor(res.req);
+  if (_jsonOrigin) headers['Access-Control-Allow-Origin'] = _jsonOrigin;
   if (body.length > 800 && acceptsGzip(res)) {
     zlib.gzip(body, (err, compressed) => {
       if (err) { res.writeHead(status, headers); res.end(body); return; }
@@ -2792,7 +2844,8 @@ function verifyWilsonCI() {
 // ── HTTP server ───────────────────────────────────────────────────────────────
 const server = http.createServer(async (req, res) => {
   res.req = req; // lets json()/static serving check this request's Accept-Encoding
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const _topOrigin = corsOriginFor(req);
+  if (_topOrigin) res.setHeader('Access-Control-Allow-Origin', _topOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
@@ -3474,9 +3527,45 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── GET /api/players ────────────────────────────────────────────────────────
+  // By default this strips each decklist's heavy base64 .ydkData field (it is
+  // the large majority of this endpoint's payload and is unused by startup/
+  // list rendering) and replaces it with a lightweight hasYdk marker so
+  // existence checks keep working. Pass ?full=1 to get the old, complete
+  // response (nothing is deleted from storage — this only affects what this
+  // one response includes). Full decklist content (incl. ydkData) for a
+  // single entry is available on demand via
+  // GET /api/players/:name/decklist/:code below.
   if (parts[0]==='players' && !parts[1] && method==='GET') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view player profiles' });
-    return json(res, 200, Object.values(db.players));
+    const all = Object.values(db.players);
+    if (url.searchParams.get('full') === '1') return json(res, 200, all);
+    const trimmed = all.map(p => {
+      const decks = p.eventDecklists || [];
+      let anyYdk = false;
+      const trimmedDecks = decks.map(d => {
+        if (!d || !d.ydkData) return d;
+        anyYdk = true;
+        const { ydkData, ...rest } = d;
+        return { ...rest, hasYdk: true };
+      });
+      if (!anyYdk) return p;
+      return { ...p, eventDecklists: trimmedDecks };
+    });
+    return json(res, 200, trimmed);
+  }
+  // ── GET /api/players/:name/decklist/:code — on-demand full decklist fetch
+  // (includes ydkData) for one eventDecklists entry, matched by its .code.
+  // Used by the client to lazy-load ydk content after the trimmed
+  // GET /api/players list above omitted it.
+  if (parts[0]==='players' && parts[1] && parts[2]==='decklist' && parts[3] && method==='GET') {
+    if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view player profiles' });
+    const key = decodeURIComponent(parts[1]).toLowerCase();
+    const p = db.players[key];
+    if (!p) return json(res, 404, { error:'Player not found' });
+    const codeWanted = decodeURIComponent(parts[3]).toLowerCase();
+    const d = (p.eventDecklists||[]).find(x => (x.code||'').toLowerCase() === codeWanted);
+    if (!d) return json(res, 404, { error:'Decklist not found' });
+    return json(res, 200, d);
   }
   // ── POST /api/players ───────────────────────────────────────────────────────
   if (parts[0]==='players' && !parts[1] && method==='POST') {
@@ -3760,7 +3849,9 @@ const server = http.createServer(async (req, res) => {
       _allFullCache = { parts: serializedParts };
     }
     const useGzip = acceptsGzip(res);
-    const headers = { 'Content-Type':'application/json', 'Access-Control-Allow-Origin':'*', 'Cache-Control':'no-store, no-cache, must-revalidate', 'Pragma':'no-cache' };
+    const headers = { 'Content-Type':'application/json', 'Cache-Control':'no-store, no-cache, must-revalidate', 'Pragma':'no-cache' };
+    const _streamOrigin = corsOriginFor(res.req);
+    if (_streamOrigin) headers['Access-Control-Allow-Origin'] = _streamOrigin;
     if (useGzip) { headers['Content-Encoding'] = 'gzip'; headers['Vary'] = 'Accept-Encoding'; }
     res.writeHead(200, headers);
     const sink = useGzip ? zlib.createGzip() : res;
@@ -4502,7 +4593,7 @@ const server = http.createServer(async (req, res) => {
   // ── POST /api/event-dates/refresh — scrape formatlibrary.com ─────────────
   if (parts[0]==='event-dates' && parts[1]==='refresh' && method==='POST') {
     // Run in background, return immediately
-    res.writeHead(200, {'Content-Type':'application/json','Access-Control-Allow-Origin':'*'});
+    { const _o = corsOriginFor(req); res.writeHead(200, Object.assign({'Content-Type':'application/json'}, _o ? {'Access-Control-Allow-Origin':_o} : {})); }
     res.end(JSON.stringify({ ok:true, message:'Refresh started in background' }));
     scrapeFormatLibraryEvents().catch(e => console.error('[EventDates] Scrape error:', e.message));
     return;
@@ -5132,7 +5223,7 @@ const server = http.createServer(async (req, res) => {
     }
     const codeList = [...codes].filter(Boolean);
 
-    res.writeHead(200, {'Content-Type':'application/json','Access-Control-Allow-Origin':'*'});
+    { const _o = corsOriginFor(req); res.writeHead(200, Object.assign({'Content-Type':'application/json'}, _o ? {'Access-Control-Allow-Origin':_o} : {})); }
     res.end(JSON.stringify({ ok:true, message:'Backfill started for '+codeList.length+' event(s).', total: codeList.length }));
 
     _eventsBackfillRunning = true;
