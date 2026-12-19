@@ -1450,6 +1450,7 @@ select{cursor:pointer}
           <button onclick="studyGotoProfile()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:4px 10px;border-radius:5px;cursor:pointer;white-space:nowrap">← Back to Profile</button>
           <div style="font-size:16px;font-weight:bold;color:var(--text)">📖 Study: <span id="study-page-player" style="color:var(--green)"></span></div>
           <div style="display:flex;gap:8px;margin-left:auto">
+            <button onclick="openScoutingReportPopup()" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">📋 Scouting Report</button>
             <button onclick="profileGotoDeckViewer()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">📼 Deck Viewer</button>
             <button onclick="profileGotoRPS()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">✊ RPS Analysis</button>
           </div>
@@ -2557,6 +2558,25 @@ select{cursor:pointer}
 let _authToken = localStorage.getItem('dt_token') || null;
 let _authUser  = null;
 let _userRole  = 'user';
+
+// Moved here from the second <script> block (2026-12-19) — this file is
+// split across two separate inline <script> tags, and initApp() (bottom of
+// THIS block) calls loadBatches() synchronously, which calls authHeaders()
+// before its first await. The second block (where authHeaders used to live)
+// hasn't executed yet at that point — classic inline <script> tags run
+// strictly in document order — so every single page load threw
+// "authHeaders is not defined" out of loadBatches() before it ever sent its
+// request, silently leaving _lastBatchListCache empty for the rest of the
+// page's life (Profiles/Home's eager preload never actually ran; both still
+// worked in practice because their own later, user-triggered fetches run
+// long after both script blocks have finished loading). authHeaders has no
+// dependencies beyond _authToken right above, so moving it here (instead of
+// deferring initApp() itself, which risked changing load-order timing for
+// everything else it kicks off) fixes this with no behavior change once
+// both blocks have actually finished loading.
+function authHeaders() {
+  return _authToken ? { 'Content-Type':'application/json', 'Authorization':'Bearer '+_authToken } : { 'Content-Type':'application/json' };
+}
 
 // Duel Tools v1781244128 — built fresh
 
@@ -26777,6 +26797,349 @@ function studyRenderG2G3DecklistWindow(playerName, deckType, oppDeckFilter, buil
   win.document.close();
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// SCOUTING REPORT — "📋 Scouting Report" button on the Study page.
+// Generates an editable natural-language scouting writeup for the player
+// Study is currently open on (deck-type breakdown + a notable recent
+// result + per-deck main/side notes), plus a set of individually
+// clipboard-copyable decklist screenshots (expected Main/Side for their
+// top deck(s), and G2/G3 post-board reconstructions against their most-
+// faced opponent deck types) — built entirely from data this page already
+// computes (studyBuildExpectedDecklist/studyBuildG2G3Decklist/
+// studyComputeTechCards/studyOpponentDeckOptions), not a second data model.
+// Per explicit request (2026-12-19): text is editable before copying, and
+// screenshots copy straight to the clipboard (not a download), rendered
+// with the same tile-grid look as the rest of Study/the decklist popups
+// (reuses _studyFlatTileGridHtml — nothing new invented there) with every
+// card image fully loaded before the screenshot is taken.
+// ══════════════════════════════════════════════════════════════════════
+
+// How few total tracked replays a roster teammate needs (summed across
+// every batch matching their canonical name/alias — same resolution
+// gfwlCanonicalPlayerKey/gfwlRosterAliasMap use elsewhere) before they're
+// flagged in the report as someone who might be leaning on a teammate's
+// decklist rather than their own. A judgment call, not a derived constant.
+const SCOUT_LOW_DATA_TEAMMATE_THRESHOLD = 15;
+// A secondary deck only gets its own report section/screenshots if it's at
+// least this share of the player's windowed matches — otherwise a single
+// off-meta loss out of 30 games would clutter the report with a near-empty
+// "secondary deck" section.
+const SCOUT_SECONDARY_DECK_MIN_SHARE = 0.10;
+
+// Gathers everything the report needs for `playerName`. Reuses Study's own
+// current _studyState (filterKeys/windowCount) so the report reflects
+// whichever seasons/years are checked on the page right now, same as every
+// other section of Study — opening the report doesn't silently re-scope the
+// data to something the admin didn't pick.
+async function studyBuildScoutingReportData(playerName) {
+  if (!_activeProfile || _activeProfile.player !== playerName) return null;
+  const records = _activeProfile.records || [];
+  const filterKeys = _studyState.filterKeys;
+  const windowCount = _studyState.windowCount || STUDY_DEFAULT_WINDOW;
+  const filteredRecords = records.filter(r => { const k = studyRecordFilterKey(r); return k && filterKeys.has(k); });
+  const windowed = studyWindowedRecords(records, windowCount, filterKeys);
+  const deckCounts = studyDeckCounts(windowed);
+  const totalWindowed = windowed.length;
+  const teamInfo = studyPlayerTeamInfo(playerName);
+
+  const topDecks = deckCounts.slice(0, 2);
+  const deckSections = [];
+  for (let i = 0; i < topDecks.length; i++) {
+    const [deckType, count] = topDecks[i];
+    const pct = totalWindowed ? Math.round((count / totalWindowed) * 100) : 0;
+    if (i > 0 && (count / totalWindowed) < SCOUT_SECONDARY_DECK_MIN_SHARE) continue;
+    const deckMatchesAll = filteredRecords.filter(r => (r.myDeck || 'Unknown') === deckType);
+    let built, tech;
+    try { built = await studyBuildExpectedDecklist(playerName, deckType, filteredRecords, '', filterKeys); } catch(e) { built = null; }
+    try { tech = await studyComputeTechCards(deckType, deckMatchesAll); } catch(e) { tech = null; }
+    const oppOptions = studyOpponentDeckOptions(deckMatchesAll);
+    const g2g3 = [];
+    for (const [oppDeck] of oppOptions.slice(0, 2)) {
+      let b; try { b = await studyBuildG2G3Decklist(playerName, deckType, filteredRecords, oppDeck, filterKeys); } catch(e) { b = null; }
+      if (b && b.deck.length) g2g3.push({ oppDeck, built: b });
+    }
+    // Most recently-saved decklist's event code for this specific deck type
+    // (e.g. "GGN2026") — used in the per-deck summary line the same way the
+    // user's own example calls out "Chaos Control (GGN2026)".
+    const evDecks = getEventDecks(playerName).filter(d => (d.deckTypeOverride || '') === deckType);
+    const sortedEvDecks = [...evDecks].sort((a, b) => compareRecordsRecentFirst({ eventLabel: a.code }, { eventLabel: b.code }));
+    deckSections.push({ deckType, count, pct, built, tech, g2g3, lastDecklistCode: sortedEvDecks[0] ? sortedEvDecks[0].code : null });
+  }
+
+  // Most notable recent win — most recent win in the window, ties broken
+  // toward the higher-priority event (reuses _eventTagPriorityRank, same
+  // ranking dbLadderImportRun/the TWG importer use elsewhere, so "notable"
+  // here means the same thing it does everywhere else in this app: a real
+  // GFWL season/Uncle Mike/Format Library result outranks a bare ladder tag).
+  const wins = windowed.filter(r => r.matchWon);
+  const notableWin = wins.length
+    ? [...wins].sort((a, b) => _eventTagPriorityRank(eventGroupKey(b.eventLabel || '') || '') - _eventTagPriorityRank(eventGroupKey(a.eventLabel || '') || ''))[0]
+    : null;
+  const notableLoss = windowed.find(r => !r.matchWon && (r.matchLost || r.score)) || null;
+
+  const recentDecks = studyPickRecentEventDecklists(getEventDecks(playerName), filterKeys);
+
+  // Teammates with little data of their own — a cheap heuristic off
+  // _lastBatchListCache (already loaded at login, no extra fetch), matched
+  // by canonical name so an alias doesn't get double-counted as a stranger.
+  let lowDataTeammates = [];
+  if (teamInfo && _gfwlData[teamInfo.season] && _gfwlData[teamInfo.season].teams[teamInfo.team]) {
+    const roster = _gfwlData[teamInfo.season].teams[teamInfo.team].roster || [];
+    const myKey = gfwlCanonicalPlayerKey(playerName);
+    roster.forEach(re => {
+      const rName = (re && re.player || '').trim();
+      if (!rName) return;
+      const rKey = gfwlCanonicalPlayerKey(rName);
+      if (rKey === myKey) return;
+      const total = (_lastBatchListCache || [])
+        .filter(b => gfwlCanonicalPlayerKey(b.player || '') === rKey)
+        .reduce((s, b) => s + (b.replayCount || 0), 0);
+      if (total < SCOUT_LOW_DATA_TEAMMATE_THRESHOLD) lowDataTeammates.push(rName);
+    });
+  }
+
+  return { playerName, teamInfo, totalWindowed, windowCount, deckCounts, deckSections, notableWin, notableLoss, recentDecks, lowDataTeammates };
+}
+
+// Deck-type color dot — green for the primary (most-played) deck, purple
+// for the secondary, matching the user's own example formatting exactly
+// (🟢 for the #1 deck, 🟣 for the #2).
+function _scoutDeckDot(idx) { return idx === 0 ? '🟢' : '🟣'; }
+
+// Builds the editable report text. Pure/synchronous — takes the data
+// studyBuildScoutingReportData already assembled and formats it; never
+// fetches anything itself, so re-rendering after an edit is instant.
+function scoutingReportGenerateText(data) {
+  if (!data) return '';
+  const lines = [];
+  const teamStr = data.teamInfo ? data.teamInfo.team : 'No team on record';
+  lines.push('👤 **' + data.playerName + ' (' + teamStr + ')**');
+
+  if (data.deckSections.length) {
+    const expectedParts = data.deckSections.map((d, i) => _scoutDeckDot(i) + ' **' + d.deckType + '** (~' + d.pct + '%)');
+    const lastParts = data.deckSections.map(d => d.deckType + ' ' + d.count);
+    lines.push('🎯 **Expected:** ' + expectedParts.join(' · ') + '. Last ' + data.totalWindowed + ': ' + lastParts.join(' · ') + '.');
+  } else {
+    lines.push('🎯 **Expected:** Not enough recent data to project a deck.');
+  }
+  lines.push('');
+
+  // Editorial verdict line — auto-drafted from whatever real facts are on
+  // hand (the win share of their main deck, and the single most notable
+  // recent win this window has), left short and factual on purpose: this is
+  // exactly the part meant to be hand-edited with real scouting judgment
+  // before it goes out, not a finished verdict.
+  const verdictBits = [];
+  if (data.deckSections.length) {
+    const top = data.deckSections[0];
+    verdictBits.push('Leaning on ' + top.deckType + ' (' + top.pct + '% of their last ' + data.totalWindowed + ').');
+  }
+  if (data.notableWin) {
+    const ev = eventGroupKey(data.notableWin.eventLabel || '') || data.notableWin.eventLabel || 'a recent match';
+    verdictBits.push('Notable recent win: ' + (data.notableWin.score ? data.notableWin.score + ' ' : '') + 'vs ' + (data.notableWin.oppName || '?') + ' (' + (data.notableWin.oppDeck || 'Unknown') + ') in ' + ev + '.');
+  }
+  lines.push('> ' + (verdictBits.length ? verdictBits.join(' ') : '(add scouting notes here)'));
+  lines.push('');
+
+  data.deckSections.forEach((d, i) => {
+    const dot = _scoutDeckDot(i);
+    const codeStr = d.lastDecklistCode ? ' (' + d.lastDecklistCode + ')' : '';
+    if (d.built && d.built.main.length) {
+      lines.push(dot + ' **' + d.deckType + codeStr + ':** Main ' + d.built.mainTotal + '/' + STUDY_MAIN_TARGET +
+        (d.built.sourceDecklistCount ? ', updated to their most recently saved list' : ', reconstructed from replay data') + '.');
+      if (d.tech && d.tech.flagged && d.tech.flagged.length) {
+        lines.push('🃏 **Notable inclusions:** ' + d.tech.flagged.map(c => c.name).join(' · ') + ' — all run well under the ' + d.deckType + ' format baseline.');
+      }
+      if (d.built.side.length) {
+        lines.push('🃏 **Side cards:** ' + d.built.side.map(c => c.name).join(' · ') + '.');
+      }
+    } else {
+      lines.push(dot + ' **' + d.deckType + codeStr + ':** Not enough data to reconstruct a decklist yet.');
+    }
+    lines.push('');
+  });
+
+  if (data.lowDataTeammates.length) {
+    lines.push('⚠️ **Watch him most on this team.** ' + data.lowDataTeammates.join(', ') + (data.lowDataTeammates.length > 1 ? ' have' : ' has') + ' little data of their own — they may be copying his updated lists.');
+    lines.push('');
+  }
+
+  if (data.recentDecks.length) {
+    const byDeck = {};
+    data.recentDecks.forEach(d => { const t = d.deckTypeOverride || 'Unknown'; (byDeck[t] = byDeck[t] || []).push(d.code); });
+    const listStr = Object.entries(byDeck).map(([t, codes]) => codes.join(' / ') + ' (' + t + ')').join(' · ');
+    const teamSuffix = data.teamInfo ? ' with their ' + data.teamInfo.team + ' ' + data.teamInfo.season + ' WL data' : '';
+    lines.push('📸 Lists: ' + listStr + teamSuffix + '.');
+  }
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── Screenshot targets ──────────────────────────────────────────────────
+// Each target describes one clipboard-copyable image: a title, and the HTML
+// (built via the exact same _studyFlatTileGridHtml tile grid the on-page
+// Study/decklist-popup windows already use) to render into an off-screen
+// container before shooting it. Kept as plain data (not pre-rendered DOM)
+// so the popup can list them immediately and only pay the render+screenshot
+// cost when a specific one is actually copied.
+function scoutingReportBuildScreenshotTargets(data) {
+  const targets = [];
+  data.deckSections.forEach(d => {
+    if (!d.built || (!d.built.main.length && !d.built.side.length)) return;
+    targets.push({
+      key: 'main_' + d.deckType,
+      label: d.deckType + ' — Main/Side',
+      title: data.playerName + ' — Expected ' + d.deckType,
+      cols: [
+        { heading: 'MAIN DECK (' + d.built.mainTotal + '/' + STUDY_MAIN_TARGET + ')', html: _studyFlatTileGridHtml(d.built.main, 10) },
+        { heading: 'SIDE DECK (' + d.built.sideTotal + '/' + STUDY_SIDE_TARGET + ')', html: _studyFlatTileGridHtml(d.built.side, 10) + (d.built.possibleSide.length ? '<div style="font-size:12px;font-weight:700;color:#8a8a9a;letter-spacing:1px;margin:14px 0 6px">POSSIBLE SIDE CARDS</div>' + _studyFlatTileGridHtml(d.built.possibleSide, 10) : '') },
+      ],
+    });
+    d.g2g3.forEach(g => {
+      targets.push({
+        key: 'g2g3_' + d.deckType + '_' + g.oppDeck,
+        label: d.deckType + ' post-board vs ' + g.oppDeck,
+        title: data.playerName + ' — ' + d.deckType + ' Game 2/3 vs ' + g.oppDeck,
+        cols: [
+          { heading: 'GAME 2/3 DECKLIST (' + g.built.deckTotal + '/' + STUDY_MAIN_TARGET + ') vs ' + g.oppDeck, html: _studyFlatTileGridHtml(g.built.deck, 10) },
+        ].concat(g.built.possibleExtra.length ? [{ heading: 'ALSO SEEN IN GAME 2/3', html: _studyFlatTileGridHtml(g.built.possibleExtra, 10) }] : []),
+      });
+    });
+  });
+  return targets;
+}
+
+// Renders one screenshot target into a visible-to-the-renderer-but-off-
+// screen container, waits for every card image in it to actually finish
+// loading (html2canvas screenshots whatever's painted RIGHT NOW — a card
+// image still in flight paints blank/broken), then shoots it with
+// html2canvas and copies the PNG straight to the clipboard. Falls back to a
+// same-tab download if the Clipboard API (or permission for it) isn't
+// available, since that's still strictly better than losing the image.
+async function scoutingReportCopyScreenshot(target, btn) {
+  const orig = btn ? btn.textContent : null;
+  if (btn) { btn.disabled = true; btn.textContent = 'Rendering…'; }
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;background:#06060c;padding:20px;font-family:monospace;width:fit-content';
+  host.innerHTML = '<div style="color:#f5a623;font-size:15px;font-weight:700;letter-spacing:1px;margin-bottom:12px">📖 ' + _escapeHtml(target.title) + '</div>' +
+    '<div style="display:flex;gap:24px;align-items:flex-start">' +
+    target.cols.map((c, i) => '<div' + (i > 0 ? ' style="border-left:1px solid #333;padding-left:24px"' : '') + '><div style="font-size:12px;font-weight:700;color:#e8e8f0;letter-spacing:1.5px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">' + c.heading + '</div>' + c.html + '</div>').join('') +
+    '</div>';
+  document.body.appendChild(host);
+  try {
+    const imgs = Array.from(host.querySelectorAll('img'));
+    await Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => { img.onload = res; img.onerror = res; setTimeout(res, 6000); })));
+    // One extra frame so the browser has actually painted the now-loaded
+    // images before html2canvas samples the element.
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const canvas = await html2canvas(host, { backgroundColor: '#06060c', scale: 2 });
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('Could not render image');
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      if (btn) { btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1800); }
+    } else {
+      throw new Error('Clipboard image copy not supported in this browser');
+    }
+  } catch(e) {
+    // Fallback: download instead of losing the image.
+    try {
+      const canvas = await html2canvas(host, { backgroundColor: '#06060c', scale: 2 });
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = target.key + '.png';
+      a.click();
+      if (btn) { btn.textContent = '⬇ Downloaded'; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1800); }
+      st('Clipboard copy unavailable — downloaded instead: ' + e.message, 'var(--amber)');
+    } catch(e2) {
+      if (btn) { btn.textContent = '✗ Failed'; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1800); }
+      st('Screenshot failed: ' + e2.message, 'var(--red)');
+    }
+  } finally {
+    host.remove();
+  }
+}
+
+async function openScoutingReportPopup() {
+  if (!_activeProfile) return;
+  const playerName = _activeProfile.player;
+  const existing = document.getElementById('scouting-report-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'scouting-report-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100002;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:760px;width:100%;max-height:88vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;font-family:monospace';
+  box.innerHTML = '<div style="display:flex;align-items:center;gap:8px">' +
+    '<span style="font-weight:bold;font-size:14px;color:var(--green)">📋 Scouting Report — ' + _escapeHtml(playerName) + '</span>' +
+    '<button onclick="document.getElementById(\'scouting-report-overlay\').remove()" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>' +
+    '</div>' +
+    '<div style="font-size:11px;color:var(--muted)">Built from the seasons/years currently checked above on the Study page. Edit the text freely before sending it — this is a starting draft, not a finished report.</div>' +
+    '<div id="scout-report-body" style="display:flex;flex-direction:column;gap:12px"><div style="color:var(--muted);font-size:12px">Building report…</div></div>';
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  let data;
+  try { data = await studyBuildScoutingReportData(playerName); } catch(e) { data = null; }
+  const bodyEl = box.querySelector('#scout-report-body');
+  if (!data) { bodyEl.innerHTML = '<div style="color:var(--red);font-size:12px">Could not build a report — no match data loaded for this player.</div>'; return; }
+
+  const text = scoutingReportGenerateText(data);
+  const targets = scoutingReportBuildScreenshotTargets(data);
+
+  bodyEl.innerHTML = '';
+
+  const textWrap = document.createElement('div');
+  const textLbl = document.createElement('div');
+  textLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.1em;font-weight:bold;margin-bottom:5px';
+  textLbl.textContent = 'REPORT TEXT — EDITABLE';
+  textWrap.appendChild(textLbl);
+  const textarea = document.createElement('textarea');
+  textarea.id = 'scout-report-textarea';
+  textarea.value = text;
+  textarea.style.cssText = 'width:100%;min-height:260px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;line-height:1.6;padding:12px;border-radius:8px;box-sizing:border-box;resize:vertical';
+  textWrap.appendChild(textarea);
+  const copyTextBtn = document.createElement('button');
+  copyTextBtn.textContent = '📋 Copy Text';
+  copyTextBtn.style.cssText = 'margin-top:8px;background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:11px;padding:7px 16px;border-radius:6px;cursor:pointer';
+  copyTextBtn.onclick = () => {
+    navigator.clipboard.writeText(textarea.value).then(() => {
+      copyTextBtn.textContent = '✓ Copied'; setTimeout(() => copyTextBtn.textContent = '📋 Copy Text', 1500);
+    }).catch(e => st('Copy failed: ' + e.message, 'var(--red)'));
+  };
+  textWrap.appendChild(copyTextBtn);
+  bodyEl.appendChild(textWrap);
+
+  if (targets.length) {
+    const shotsLbl = document.createElement('div');
+    shotsLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.1em;font-weight:bold;margin-top:4px';
+    shotsLbl.textContent = 'DECKLIST SCREENSHOTS — click to copy to clipboard';
+    bodyEl.appendChild(shotsLbl);
+    const shotsWrap = document.createElement('div');
+    shotsWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    targets.forEach(t => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px 10px';
+      const lbl = document.createElement('div');
+      lbl.style.cssText = 'flex:1;font-size:12px;color:var(--text)';
+      lbl.textContent = t.label;
+      row.appendChild(lbl);
+      const btn = document.createElement('button');
+      btn.textContent = '📋 Copy Screenshot';
+      btn.style.cssText = 'background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-size:11px;font-weight:bold;padding:6px 12px;border-radius:5px;cursor:pointer;white-space:nowrap';
+      btn.onclick = () => scoutingReportCopyScreenshot(t, btn);
+      row.appendChild(btn);
+      shotsWrap.appendChild(row);
+    });
+    bodyEl.appendChild(shotsWrap);
+  } else {
+    bodyEl.appendChild(Object.assign(document.createElement('div'), { style: 'color:var(--dim);font-size:11px', textContent: 'Not enough decklist data to build screenshots yet.' }));
+  }
+}
+
 function profileSubTab(tab, btn) {
   document.querySelectorAll('#profile-tab-matchups,#profile-tab-gfwl,#profile-tab-topcards,#profile-tab-cardwr').forEach(b => b.classList.remove('on'));
   btn.classList.add('on');
@@ -37452,10 +37815,8 @@ async function manualSave() {
   }
 }
 
-function authHeaders() {
-  return _authToken ? { 'Content-Type':'application/json', 'Authorization':'Bearer '+_authToken } : { 'Content-Type':'application/json' };
-}
-
+// authHeaders() moved to the top script block (near _authToken) — see that
+// copy's own comment for why.
 function isAdminRole(r) { return r === 'admin'; }
 function isMinerRole(r) { return r === 'admin' || r === 'miner'; }
 // Import from Format Library / Import from Uncle Mike's / Clean Invalid
