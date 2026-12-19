@@ -927,8 +927,11 @@ select{cursor:pointer}
     </div>
     <div class="topbar-right">
       <button id="manual-save-btn" onclick="manualSave()" title="Force save all data to Postgres now" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-size:10px;padding:2px 10px;border-radius:4px;cursor:pointer">💾 Save</button>
-      <button id="admin-panel-btn" onclick="switchTab('admin', document.getElementById('ntab-admin'))" style="display:none;background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:10px;padding:2px 10px;border-radius:4px;cursor:pointer">⚙ Users</button>
-      <button id="error-log-btn" onclick="viewErrorLog()" style="display:none;background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:10px;padding:2px 10px;border-radius:4px;cursor:pointer" title="Server error log">⚠ Errors</button>
+      <!-- "⚙ Users" (admin-panel-btn) and "⚠ Errors" (error-log-btn) removed
+           from here per explicit instruction — redundant with the "⚙ Admin"
+           nav tab (Users is that page's own default tab) and relocated into
+           Admin → Tools (viewErrorLog()) respectively. Leave only Save and
+           the Admin nav tab in this bar. -->
       <div id="dt-user-info" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
         <span id="dt-user-name"></span>
         <button onclick="fetch(API+'/auth/logout',{method:'POST',headers:authHeaders()}).finally(()=>{localStorage.removeItem('dt_token');location.reload()})" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:10px;padding:2px 8px;border-radius:4px;cursor:pointer">Sign out</button>
@@ -10613,7 +10616,13 @@ function gfwlTPRenderLineup(container) {
   const lineups = team.lineups;
 
   const topBar = document.createElement('div');
-  topBar.style.cssText = 'display:flex;justify-content:flex-end;margin-bottom:14px';
+  topBar.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-bottom:14px';
+  const scanBtn = document.createElement('button');
+  scanBtn.textContent = '📷 Scan Lineup Image';
+  scanBtn.title = 'Reads a lineup/pairings screenshot right in your browser (OCR) and pre-fills the slots below for you to check over before saving.';
+  scanBtn.style.cssText = 'background:var(--card);color:var(--amber,#fbbf24);border:1px solid var(--amber,#fbbf24);border-radius:8px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px 14px;cursor:pointer';
+  scanBtn.onclick = () => gfwlTPShowLineupScanForm();
+  topBar.appendChild(scanBtn);
   const addBtn = document.createElement('button');
   addBtn.textContent = '+ Add Lineup';
   addBtn.style.cssText = 'background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:8px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px 14px;cursor:pointer';
@@ -10623,23 +10632,29 @@ function gfwlTPRenderLineup(container) {
 
   if (!lineups.length) {
     const sec = gfwlMakeSection('LINEUP ORDER');
-    sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No lineups on record yet for this team. Add one by hand, or send a pairings-sheet image in chat for Claude to read in.' }));
+    sec.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No lineups on record yet for this team. Add one by hand, or scan a lineup/pairings image above — it reads the team and players right in your browser and pre-fills the slots for you to check.' }));
     container.appendChild(sec);
     return;
   }
 
-  const SLOTS = ['A','B','C','D','E'];
+  // Slot set is normally A-E (5, regular season) but a lineup entered for a
+  // playoff week carries a 6th slot F (lu.stage === 'playoffs' — see
+  // gfwlTPShowLineupForm/gfwlLineupSlotsFor) — show the F column in this
+  // summary table whenever ANY on-record lineup actually used it, rather
+  // than hardcoding one or the other.
+  const SLOTS = lineups.some(lu => lu.stage === 'playoffs') ? ['A','B','C','D','E','F'] : ['A','B','C','D','E'];
+  const blankBySlot = () => { const o={}; SLOTS.forEach(s=>o[s]=0); return o; };
   const perPlayer = {}; // canonLower -> { name, total:0, bySlot:{A:0,...} }
   _gfwlTP.roster.forEach(p => {
     const canon = (p.player||'').toLowerCase().trim();
-    if (canon) perPlayer[canon] = { name: p.player, total: 0, bySlot: { A:0,B:0,C:0,D:0,E:0 } };
+    if (canon) perPlayer[canon] = { name: p.player, total: 0, bySlot: blankBySlot() };
   });
   lineups.forEach(lu => {
     SLOTS.forEach(s => {
       const pname = (lu.slots||{})[s];
       if (!pname) return;
       const canon = pname.toLowerCase().trim();
-      if (!perPlayer[canon]) perPlayer[canon] = { name: pname, total: 0, bySlot: { A:0,B:0,C:0,D:0,E:0 } };
+      if (!perPlayer[canon]) perPlayer[canon] = { name: pname, total: 0, bySlot: blankBySlot() };
       perPlayer[canon].total++;
       perPlayer[canon].bySlot[s]++;
     });
@@ -10679,7 +10694,8 @@ function gfwlTPRenderLineup(container) {
     row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;padding:6px 0;border-bottom:1px solid var(--border)';
     const label = document.createElement('div');
     label.style.cssText = 'flex:1;color:var(--text)';
-    const slotStr = SLOTS.map(s => s+': '+_escapeHtml((lu.slots||{})[s] || '—')).join('  ·  ');
+    const rowSlots = gfwlLineupSlotsFor(lu.stage || gfwlGuessLineupStage(lu.week));
+    const slotStr = rowSlots.map(s => s+': '+_escapeHtml((lu.slots||{})[s] || '—')).join('  ·  ');
     label.innerHTML = '<b>'+_escapeHtml(lu.week||'Week ?')+'</b> vs '+_escapeHtml(lu.opponentTeam||'Unknown')+' <span style="color:var(--muted);font-size:11px">— '+slotStr+'</span>'+(lu.source==='image' ? ' <span style="color:var(--dim);font-size:10px">(from image)</span>' : '');
     row.appendChild(label);
     const editBtn = document.createElement('button');
@@ -10696,11 +10712,21 @@ function gfwlTPRenderLineup(container) {
   });
 }
 
+// A lineup has 5 slots (A-E) during the regular season, or 6 (A-F) during
+// playoffs — user request 2026-12-19. Playoff rounds have no "Week N"
+// number of their own in this app's labeling (Quarterfinals/Semifinals/
+// Finals/Wildcard — see TWG_ROUND_RE elsewhere), so default the guess off
+// whatever's typed into the Week field whenever an explicit stage isn't
+// already on record.
+const GFWL_PLAYOFF_ROUND_RE = /quarterfinal|semifinal|\bfinals?\b|wildcard|playoff/i;
+function gfwlLineupSlotsFor(stage) { return stage === 'playoffs' ? ['A','B','C','D','E','F'] : ['A','B','C','D','E']; }
+function gfwlGuessLineupStage(weekText) { return GFWL_PLAYOFF_ROUND_RE.test(weekText||'') ? 'playoffs' : 'regular'; }
+
 // Add/edit modal for a single lineup submission.
 function gfwlTPShowLineupForm(existing) {
   const existingEl = document.getElementById('gfwl-tp-lineup-overlay');
   if (existingEl) existingEl.remove();
-  const SLOTS = ['A','B','C','D','E'];
+  let SLOTS = gfwlLineupSlotsFor(existing ? (existing.stage || gfwlGuessLineupStage(existing.week)) : 'regular');
   const overlay = document.createElement('div');
   overlay.id = 'gfwl-tp-lineup-overlay';
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px';
@@ -10733,22 +10759,57 @@ function gfwlTPShowLineupForm(existing) {
   oppInput.style.cssText = 'font-size:12px;padding:6px 8px;width:100%;box-sizing:border-box';
   box.appendChild(oppInput);
 
+  // Stage picker — which slot count (5 vs 6) applies. Defaults from the
+  // existing entry's own stage if it has one, else a guess off the Week
+  // text, re-guessed live as the admin types a round name in.
+  let stage = existing ? (existing.stage || gfwlGuessLineupStage(existing.week)) : 'regular';
+  const stageRow = document.createElement('div');
+  stageRow.style.cssText = 'display:flex;gap:14px;align-items:center;font-size:12px';
+  stageRow.innerHTML = `<span style="color:var(--muted);font-size:10px;letter-spacing:.05em">STAGE</span>
+    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="gfwl-lineup-stage" value="regular" ${stage==='regular'?'checked':''}/> Regular Season (A-E)</label>
+    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="gfwl-lineup-stage" value="playoffs" ${stage==='playoffs'?'checked':''}/> Playoffs (A-F)</label>`;
+  box.appendChild(stageRow);
+
+  const slotsContainer = document.createElement('div');
+  slotsContainer.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+  box.appendChild(slotsContainer);
+
   const rosterOptions = '<option value="">—</option>' + _gfwlTP.roster.map(p => '<option value="'+_escapeHtml(p.player||'')+'">'+_escapeHtml(p.player||'')+'</option>').join('');
-  const slotSelects = {};
-  SLOTS.forEach(s => {
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:8px';
-    const lbl = document.createElement('div');
-    lbl.style.cssText = 'width:20px;color:var(--muted);font-family:monospace;font-size:12px;font-weight:bold';
-    lbl.textContent = s;
-    const sel = document.createElement('select');
-    sel.style.cssText = 'font-size:12px;flex:1';
-    sel.innerHTML = rosterOptions;
-    sel.value = existing ? ((existing.slots||{})[s] || '') : '';
-    row.appendChild(lbl); row.appendChild(sel);
-    box.appendChild(row);
-    slotSelects[s] = sel;
+  let slotSelects = {};
+  function renderSlotRows() {
+    const prevValues = {}; Object.keys(slotSelects).forEach(s => { prevValues[s] = slotSelects[s].value; });
+    SLOTS = gfwlLineupSlotsFor(stage);
+    slotsContainer.innerHTML = '';
+    slotSelects = {};
+    SLOTS.forEach(s => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px';
+      const lbl = document.createElement('div');
+      lbl.style.cssText = 'width:20px;color:var(--muted);font-family:monospace;font-size:12px;font-weight:bold';
+      lbl.textContent = s;
+      const sel = document.createElement('select');
+      sel.style.cssText = 'font-size:12px;flex:1';
+      sel.innerHTML = rosterOptions;
+      sel.value = prevValues[s] || (existing ? ((existing.slots||{})[s] || '') : '');
+      row.appendChild(lbl); row.appendChild(sel);
+      slotsContainer.appendChild(row);
+      slotSelects[s] = sel;
+    });
+  }
+  renderSlotRows();
+  stageRow.querySelectorAll('input[name="gfwl-lineup-stage"]').forEach(r => {
+    r.onchange = () => { stage = r.value; renderSlotRows(); };
   });
+  weekInput.addEventListener('input', () => {
+    // Only auto-switch while the admin hasn't manually overridden the
+    // radios themselves this session — don't fight a deliberate pick.
+    if (!stageRow.dataset.touched) {
+      stage = gfwlGuessLineupStage(weekInput.value);
+      stageRow.querySelector('input[value="'+stage+'"]').checked = true;
+      renderSlotRows();
+    }
+  });
+  stageRow.querySelectorAll('input').forEach(r => r.addEventListener('change', () => { stageRow.dataset.touched = '1'; }));
 
   const actionsRow = document.createElement('div');
   actionsRow.style.cssText = 'display:flex;gap:8px;margin-top:8px';
@@ -10762,7 +10823,7 @@ function gfwlTPShowLineupForm(existing) {
     SLOTS.forEach(s => { slots[s] = slotSelects[s].value || null; });
     const entry = {
       id: existing ? existing.id : ('lu_'+Date.now()+'_'+Math.random().toString(36).slice(2,8)),
-      week, opponentTeam: oppInput.value.trim(), slots,
+      week, opponentTeam: oppInput.value.trim(), stage, slots,
       source: existing ? (existing.source||'manual') : 'manual',
       enteredAt: existing ? existing.enteredAt : new Date().toISOString(),
     };
@@ -10801,6 +10862,268 @@ async function gfwlTPSaveLineup(entry, isEdit) {
     window.alert('Failed to save lineup: '+e.message);
   }
   gfwlTPRender();
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// LINEUP IMAGE SCAN — reads a lineup/pairings screenshot (e.g. the GFWL
+// pairings-bot post in Discord: each team's name as its own header line,
+// the 5 (regular season) or 6 (playoffs) players sent that week listed
+// right below it in slot order, until the next team's name) entirely in
+// the browser via Tesseract.js OCR — no server.js changes, no per-use cost.
+// User spec 2026-12-19: find the team name, find the players below it,
+// 1st player under a team header is Slot A, the last one before another
+// team's name is the final slot (E regular season, F playoffs). Nothing is
+// ever auto-saved from OCR — this only pre-fills the same slot-editing form
+// gfwlTPShowLineupForm already uses, for the admin to check over first.
+// ══════════════════════════════════════════════════════════════════════
+let _tesseractLoadPromise = null;
+function loadTesseractLib() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (_tesseractLoadPromise) return _tesseractLoadPromise;
+  _tesseractLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    s.onload = () => window.Tesseract ? resolve(window.Tesseract) : reject(new Error('OCR library loaded but Tesseract is missing — try again.'));
+    s.onerror = () => { _tesseractLoadPromise = null; reject(new Error('Failed to load the OCR library from the CDN — check your connection and try again.')); };
+    document.head.appendChild(s);
+  });
+  return _tesseractLoadPromise;
+}
+
+// Finds the current team's section within the OCR'd text (a line matching
+// the team name, up to the next line that matches a DIFFERENT known team
+// name, or end of text) and best-effort matches each line in between
+// against the roster. Reuses fuzzyMatchScore (same helper findOrPromptPlayer
+// already trusts for OCR'd/typo'd DuelingBook names) rather than inventing a
+// second similarity metric. Pure function — no DOM, unit-testable on its own.
+function gfwlParseLineupOcrText(rawText, currentTeamName, roster, allTeamNames) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map(l => l.replace(/[|_~]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  const teamNames = (allTeamNames || []).filter(Boolean);
+  const headerHits = []; // { lineIdx, teamName, score }
+  lines.forEach((l, i) => {
+    let best = null, bestScore = 0;
+    teamNames.forEach(t => {
+      const score = fuzzyMatchScore(l, t);
+      if (score > bestScore) { bestScore = score; best = t; }
+    });
+    if (best && bestScore >= 0.7) headerHits.push({ lineIdx: i, teamName: best, score: bestScore });
+  });
+
+  let myHeaderIdx = -1, myBest = 0;
+  headerHits.forEach((h, idx) => {
+    const sc = fuzzyMatchScore(h.teamName, currentTeamName);
+    if (sc > myBest) { myBest = sc; myHeaderIdx = idx; }
+  });
+
+  if (myHeaderIdx === -1 || myBest < 0.7) {
+    return {
+      ok: false, lines, headerHits,
+      error: 'Couldn\'t find "' + currentTeamName + '" anywhere in the scanned text clearly enough to match. ' +
+             'Double-check the image includes this team\'s section (and is readable) — you can still fill in slots by hand below using the raw text as reference.',
+    };
+  }
+
+  const startLine = headerHits[myHeaderIdx].lineIdx + 1;
+  const endLine = (myHeaderIdx + 1 < headerHits.length) ? headerHits[myHeaderIdx + 1].lineIdx : lines.length;
+  const candidateLines = lines.slice(startLine, endLine).filter(Boolean);
+  const otherHeader = headerHits.find((h, idx) => idx !== myHeaderIdx);
+
+  const rosterList = (roster || []).map(p => p.player).filter(Boolean);
+  const slotGuesses = candidateLines.map(line => {
+    let best = null, bestScore = 0;
+    rosterList.forEach(name => {
+      const score = fuzzyMatchScore(line, name);
+      if (score > bestScore) { bestScore = score; best = name; }
+    });
+    return { raw: line, matched: (best && bestScore >= 0.55) ? best : null, score: bestScore };
+  });
+
+  return { ok: true, lines, headerHits, candidateLines, slotGuesses, opponentTeam: otherHeader ? otherHeader.teamName : '' };
+}
+
+function gfwlTPShowLineupScanForm() {
+  const existingEl = document.getElementById('gfwl-tp-lineup-overlay');
+  if (existingEl) existingEl.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'gfwl-tp-lineup-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:720px;width:100%;max-height:90vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;font-family:monospace';
+  overlay.appendChild(box);
+
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px">
+      <span style="font-weight:bold;font-size:14px;color:var(--amber,#fbbf24)">📷 Scan Lineup Image</span>
+      <button id="gfwl-lineupscan-close" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.6">
+      Upload a lineup/pairings screenshot — the team name as a header, with the players sent that week listed right below it, in order. Read entirely in your browser (nothing uploaded anywhere); nothing is saved until you check it over and hit Add Lineup below.
+    </div>
+    <input id="gfwl-lineupscan-file" type="file" accept="image/*" style="font-size:12px"/>
+    <div style="display:flex;gap:14px;flex-wrap:wrap">
+      <div style="flex:1;min-width:220px">
+        <img id="gfwl-lineupscan-preview" style="max-width:100%;max-height:360px;border:1px solid var(--border);border-radius:6px;display:none"/>
+      </div>
+      <div id="gfwl-lineupscan-resultcol" style="flex:1;min-width:260px;display:flex;flex-direction:column;gap:10px"></div>
+    </div>
+    <div id="gfwl-lineupscan-status" style="font-size:12px;color:var(--muted)"></div>
+  `;
+  document.body.appendChild(overlay);
+  box.querySelector('#gfwl-lineupscan-close').onclick = () => overlay.remove();
+
+  const fileInput = box.querySelector('#gfwl-lineupscan-file');
+  const preview = box.querySelector('#gfwl-lineupscan-preview');
+  const resultCol = box.querySelector('#gfwl-lineupscan-resultcol');
+  const statusEl = box.querySelector('#gfwl-lineupscan-status');
+
+  fileInput.onchange = async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    preview.src = URL.createObjectURL(file);
+    preview.style.display = 'block';
+    resultCol.innerHTML = '';
+    statusEl.style.color = 'var(--muted)';
+    statusEl.textContent = 'Loading OCR library...';
+    try {
+      const Tesseract = await loadTesseractLib();
+      statusEl.textContent = 'Reading image... 0%';
+      const result = await Tesseract.recognize(file, 'eng', {
+        logger: p => { if (p.status === 'recognizing text') statusEl.textContent = 'Reading image... ' + Math.round((p.progress||0)*100) + '%'; },
+      });
+      const rawText = (result && result.data && result.data.text) || '';
+      statusEl.style.color = 'var(--green)';
+      statusEl.textContent = 'Scanned. Review the matches below before saving — OCR isn\'t perfect, double-check anything that looks off.';
+      gfwlRenderLineupScanResult(resultCol, rawText);
+    } catch (e) {
+      statusEl.style.color = 'var(--red)';
+      statusEl.textContent = 'OCR failed: ' + e.message;
+    }
+  };
+}
+
+function gfwlRenderLineupScanResult(resultCol, rawText) {
+  const season = _gfwlTP.season;
+  const currentTeamName = _gfwlTP.teamName;
+  const allTeamNames = Object.keys((_gfwlData[season] && _gfwlData[season].teams) || {});
+  const parsed = gfwlParseLineupOcrText(rawText, currentTeamName, _gfwlTP.roster, allTeamNames);
+
+  resultCol.innerHTML = '';
+
+  if (!parsed.ok) {
+    const warn = document.createElement('div');
+    warn.style.cssText = 'font-size:11px;color:var(--amber,#fbbf24);line-height:1.5;border:1px solid var(--amber,#fbbf24);border-radius:6px;padding:8px';
+    warn.textContent = parsed.error;
+    resultCol.appendChild(warn);
+  }
+
+  const candidateLines = parsed.ok ? parsed.candidateLines : [];
+  const slotGuesses = parsed.ok ? parsed.slotGuesses : [];
+  // Guess the stage from however many player lines were actually found
+  // between this team's header and whatever came next — 6 means playoffs,
+  // anything else (5, or OCR noise) defaults to regular season; the admin
+  // can still flip it by hand below.
+  let stage = candidateLines.length >= 6 ? 'playoffs' : 'regular';
+
+  const weekInput = document.createElement('input');
+  weekInput.type = 'text';
+  weekInput.placeholder = 'Week (e.g. Week 3) — not read from the image, type it in';
+  weekInput.style.cssText = 'font-size:12px;padding:6px 8px;width:100%;box-sizing:border-box';
+  resultCol.appendChild(weekInput);
+
+  const oppInput = document.createElement('input');
+  oppInput.type = 'text';
+  oppInput.placeholder = 'Opponent team';
+  oppInput.value = parsed.ok ? (parsed.opponentTeam || '') : '';
+  oppInput.style.cssText = 'font-size:12px;padding:6px 8px;width:100%;box-sizing:border-box';
+  resultCol.appendChild(oppInput);
+
+  const stageRow = document.createElement('div');
+  stageRow.style.cssText = 'display:flex;gap:14px;align-items:center;font-size:12px';
+  stageRow.innerHTML = `<span style="color:var(--muted);font-size:10px;letter-spacing:.05em">STAGE</span>
+    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="gfwl-lineupscan-stage" value="regular" ${stage==='regular'?'checked':''}/> Regular Season (A-E)</label>
+    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="gfwl-lineupscan-stage" value="playoffs" ${stage==='playoffs'?'checked':''}/> Playoffs (A-F)</label>`;
+  resultCol.appendChild(stageRow);
+
+  const slotsContainer = document.createElement('div');
+  slotsContainer.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+  resultCol.appendChild(slotsContainer);
+
+  const rosterOptions = '<option value="">—</option>' + _gfwlTP.roster.map(p => '<option value="'+_escapeHtml(p.player||'')+'">'+_escapeHtml(p.player||'')+'</option>').join('');
+  let slotSelects = {};
+  function renderSlotRows() {
+    SLOTS = gfwlLineupSlotsFor(stage);
+    slotsContainer.innerHTML = '';
+    slotSelects = {};
+    SLOTS.forEach((s, i) => {
+      const guess = slotGuesses[i];
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px';
+      const lbl = document.createElement('div');
+      lbl.style.cssText = 'width:20px;color:var(--muted);font-family:monospace;font-size:12px;font-weight:bold';
+      lbl.textContent = s;
+      const sel = document.createElement('select');
+      sel.style.cssText = 'font-size:12px;flex:1';
+      sel.innerHTML = rosterOptions;
+      sel.value = (guess && guess.matched) ? guess.matched : '';
+      row.appendChild(lbl); row.appendChild(sel);
+      if (guess && !guess.matched && guess.raw) {
+        const rawNote = document.createElement('span');
+        rawNote.style.cssText = 'font-size:10px;color:var(--dim)';
+        rawNote.textContent = 'OCR read: "' + guess.raw + '" — no confident roster match, pick by hand';
+        rawNote.title = rawNote.textContent;
+        row.appendChild(rawNote);
+      } else if (guess && guess.matched && guess.score < 0.85) {
+        const conf = document.createElement('span');
+        conf.style.cssText = 'font-size:10px;color:var(--amber,#fbbf24)';
+        conf.textContent = '~' + Math.round(guess.score*100) + '% match — check this one';
+        row.appendChild(conf);
+      }
+      slotsContainer.appendChild(row);
+      slotSelects[s] = sel;
+    });
+  }
+  let SLOTS = [];
+  renderSlotRows();
+  stageRow.querySelectorAll('input').forEach(r => { r.onchange = () => { stage = r.value; renderSlotRows(); }; });
+
+  if (parsed.lines && parsed.lines.length) {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.style.cssText = 'cursor:pointer;font-size:10px;color:var(--muted)';
+    summary.textContent = 'Show raw OCR text (' + parsed.lines.length + ' line(s))';
+    details.appendChild(summary);
+    const pre = document.createElement('pre');
+    pre.style.cssText = 'font-size:10px;color:var(--dim);white-space:pre-wrap;max-height:140px;overflow-y:auto;background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px;margin-top:6px';
+    pre.textContent = parsed.lines.join('\n');
+    details.appendChild(pre);
+    resultCol.appendChild(details);
+  }
+
+  const saveBtn = document.createElement('button');
+  saveBtn.textContent = '+ Add Lineup';
+  saveBtn.style.cssText = 'background:var(--purple,#a78bfa);color:#111;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:10px;cursor:pointer';
+  saveBtn.onclick = async () => {
+    const week = weekInput.value.trim();
+    if (!week) { window.alert('Week is required.'); return; }
+    const slots = {};
+    SLOTS.forEach(s => { slots[s] = slotSelects[s].value || null; });
+    const entry = {
+      id: 'lu_'+Date.now()+'_'+Math.random().toString(36).slice(2,8),
+      week, opponentTeam: oppInput.value.trim(), stage, slots,
+      source: 'image', enteredAt: new Date().toISOString(),
+    };
+    await gfwlTPSaveLineup(entry, false);
+    const ov = document.getElementById('gfwl-tp-lineup-overlay');
+    if (ov) ov.remove();
+  };
+  resultCol.appendChild(saveBtn);
 }
 
 // Deletes one lineup entry — confirms first per standing policy (no
@@ -13822,7 +14145,7 @@ function openTWGImport() {
       <button onclick="document.getElementById('twg-import-overlay').remove()" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>
     </div>
     <div style="font-size:11px;color:var(--muted);line-height:1.5">
-      Paste the "Schedule &amp; results" table from TimeWizard Games (League → Matches, with League set to Goat Format War League and Season filtered to what you're importing) — select the whole table (from the first date through the last ▷ Watch link), copy, then click the box below and paste. Pasting it here (not into a plain text field) is what lets the ▷ Watch replay links come through along with the rest of the row data — paste somewhere else first and they'll be lost. Only checked seasons below are imported; everything else in the paste is ignored. If a page has more than 50 matches, repeat for each page (Next) and paste each separately. Any player with no matching Duel Tools profile will be flagged for you to decide on before anything is saved — nothing is auto-created silently. Rows with no result yet (scheduled/pending, shown as "—" or similar) are automatically skipped.
+      Any player with no matching Duel Tools profile will be flagged for you to decide on before anything is saved — nothing is auto-created silently. Rows with no result yet (scheduled/pending) are automatically skipped. Event IDs are labeled "S#: WK #" (or the playoff round name) to match the rest of the site.
     </div>
     <div style="display:flex;gap:16px;flex-wrap:wrap">
       <div>
@@ -13831,13 +14154,47 @@ function openTWGImport() {
         <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)" title="Coming soon"><input type="radio" name="twg-format" value="edison" disabled/> Edison (soon)</label>
       </div>
     </div>
-    <div>
-      <div style="color:var(--muted);font-size:10px;margin-bottom:4px">SEASONS TO IMPORT (from the paste)</div>
-      <div>${seasonBoxes}</div>
+
+    <div style="border:1px solid var(--border);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px">
+      <div style="font-size:12px;font-weight:bold;color:var(--text)">⚡ Fetch via your local watcher</div>
+      <div style="font-size:10px;color:var(--muted);line-height:1.5">Needs ygo_watcher running on your PC (run_all.bat), with a TimeWizard Games tab open and signed in. Leave TWG USERNAME blank to fetch every match in range; fill it in (like Import from Format Library) to pull just one player's matches and optionally attach them to a specific Duel Tools profile.</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <div style="flex:1;min-width:140px">
+          <div class="slbl" style="margin-bottom:4px">TWG USERNAME (optional)</div>
+          <input id="twg-username-inp" type="text" placeholder="e.g. ysbao" style="font-size:13px"/>
+        </div>
+        <div style="flex:1;min-width:140px;position:relative">
+          <div class="slbl" style="margin-bottom:4px">DUEL TOOLS PLAYER (optional)</div>
+          <input id="twg-dtplayer-inp" type="text" placeholder="attach to..." autocomplete="off"
+            oninput="twgOnDtPlayerSearch(this.value)" onfocus="twgOnDtPlayerSearch(this.value)" style="font-size:13px"/>
+          <div id="twg-dtplayer-dropdown" style="display:none;position:absolute;left:0;right:0;top:100%;background:var(--card);border:1px solid var(--border2);border-radius:6px;z-index:1000;max-height:160px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,.5)"></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <div><div class="slbl" style="margin-bottom:4px">SEASON</div><input id="twg-season-inp" type="number" value="10" style="font-size:13px;width:80px"/></div>
+        <div><div class="slbl" style="margin-bottom:4px">WEEK FROM</div><input id="twg-weekfrom-inp" type="number" placeholder="any" style="font-size:13px;width:90px"/></div>
+        <div><div class="slbl" style="margin-bottom:4px">WEEK TO</div><input id="twg-weekto-inp" type="number" placeholder="any" style="font-size:13px;width:90px"/></div>
+      </div>
+      <button onclick="twgFetchViaWatcher()" class="btn-go" id="twg-fetch-watcher-btn" style="font-size:13px;padding:10px">⚡ Fetch from TimeWizard Games</button>
+      <div id="twg-watcher-status" style="font-size:11px;color:var(--muted)"></div>
     </div>
-    <div id="twg-paste-inp" contenteditable="true" data-twg-placeholder="Click here, then paste (Ctrl+V / Cmd+V) the copied TWG table..." style="width:100%;min-height:160px;max-height:300px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:8px;border-radius:6px;outline:none;overflow-y:auto;white-space:pre-wrap;box-sizing:border-box"></div>
-    <style>#twg-paste-inp:empty:before{content:attr(data-twg-placeholder);color:var(--muted)}</style>
-    <button onclick="twgRunPreview()" class="btn-go" style="font-size:13px;padding:10px">🔍 Parse &amp; Preview</button>
+
+    <details>
+      <summary style="cursor:pointer;font-size:11px;color:var(--muted)">Or paste the Matches table manually instead</summary>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+        <div style="font-size:10px;color:var(--muted);line-height:1.5">
+          Paste the "Schedule &amp; results" table from TimeWizard Games (League → Matches) — select the whole table (from the first date through the last ▷ Watch link), copy, then click the box below and paste. Pasting it here (not into a plain text field) is what lets the ▷ Watch replay links come through — paste somewhere else first and they'll be lost. Only checked seasons below are imported. If a page has more than 50 matches, repeat for each page (Next) and paste each separately.
+        </div>
+        <div>
+          <div style="color:var(--muted);font-size:10px;margin-bottom:4px">SEASONS TO IMPORT (from the paste)</div>
+          <div>${seasonBoxes}</div>
+        </div>
+        <div id="twg-paste-inp" contenteditable="true" data-twg-placeholder="Click here, then paste (Ctrl+V / Cmd+V) the copied TWG table..." style="width:100%;min-height:160px;max-height:300px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:8px;border-radius:6px;outline:none;overflow-y:auto;white-space:pre-wrap;box-sizing:border-box"></div>
+        <style>#twg-paste-inp:empty:before{content:attr(data-twg-placeholder);color:var(--muted)}</style>
+        <button onclick="twgRunPreview()" class="btn-go" style="font-size:13px;padding:10px">🔍 Parse &amp; Preview</button>
+      </div>
+    </details>
+
     <div id="twg-import-status" style="font-size:12px;color:var(--muted)"></div>
     <div id="twg-import-preview" style="display:none;flex-direction:column;gap:10px"></div>
     <div id="twg-import-progress" style="display:none;flex-direction:column;gap:3px;max-height:220px;overflow-y:auto;background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:10px"></div>
@@ -13876,26 +14233,165 @@ function twgRunPreview() {
     return;
   }
 
-  // Resolve every unique player name against the existing registry.
+  const statusText = `Parsed ${rows.length} match(es) across ${[...checkedSeasons].sort((a,b)=>b-a).map(s=>'S'+s).join(', ')}` +
+    ` — ${rowsWithReplay}/${rows.length} with a replay link captured` +
+    (skippedBySeasonFilter ? ` (${skippedBySeasonFilter} more parsed but outside the checked seasons)` : '') +
+    (problems.length ? `. ${problems.length} row(s) skipped — no result yet or unrecognized format.` : '.');
+  twgBuildStateFromRows(rows, problems, statusText);
+}
+
+// Shared by both input paths (manual paste above, and the local-watcher
+// fetch below) — resolves every player name against the existing registry,
+// sets up decisions for anyone unresolved (defaulting to "create", same as
+// before), and renders the preview/decision UI. Keeping this one place means
+// a row parses and resolves identically no matter which path produced it.
+function twgBuildStateFromRows(rows, problems, statusText) {
+  const statusEl = document.getElementById('twg-import-status');
   const uniqueNames = [...new Set(rows.flatMap(r => [r.player1, r.player2]))];
-  const resolution = {}; // lowerName -> { canonicalName } | null (unresolved)
+  const resolution = {}; // lowerName -> canonicalName | null (unresolved)
   uniqueNames.forEach(n => {
     const res = twgResolvePlayer(n);
     resolution[n.toLowerCase()] = res.resolved ? res.canonicalName : null;
   });
-  const unresolvedNames = uniqueNames.filter(n => resolution[n.toLowerCase()] === null);
+
+  // If a specific Duel Tools profile was picked in the "Fetch via your local
+  // watcher" box above, and the TWG username typed there is itself
+  // unresolved, pre-fill its decision as "map to that profile" instead of
+  // the generic "create" default — mirrors Import from Format Library's
+  // one-username-to-one-profile pattern instead of making the admin click
+  // through a decision that was already answered by picking a profile.
+  const twgUsername = (document.getElementById('twg-username-inp') || {}).value || '';
+  const dtPlayerPick = (document.getElementById('twg-dtplayer-inp') || {}).value || '';
+  const twgUsernameKey = twgUsername.trim().toLowerCase();
 
   const decisions = {};
-  unresolvedNames.forEach(n => { decisions[n.toLowerCase()] = { action: 'create' }; });
+  const unresolvedNames = uniqueNames.filter(n => resolution[n.toLowerCase()] === null);
+  unresolvedNames.forEach(n => {
+    const key = n.toLowerCase();
+    if (key === twgUsernameKey && dtPlayerPick.trim()) {
+      decisions[key] = { action: 'map', mapTo: dtPlayerPick.trim() };
+    } else {
+      decisions[key] = { action: 'create' };
+    }
+  });
 
-  _twgState = { rows, problems, resolution, decisions, uniqueNames, checkedSeasons };
+  _twgState = { rows, problems, resolution, decisions, uniqueNames };
 
-  statusEl.textContent = `Parsed ${rows.length} match(es) across ${[...checkedSeasons].sort((a,b)=>b-a).map(s=>'S'+s).join(', ')}` +
-    ` — ${rowsWithReplay}/${rows.length} with a replay link captured` +
-    (skippedBySeasonFilter ? ` (${skippedBySeasonFilter} more parsed but outside the checked seasons)` : '') +
-    (problems.length ? `. ${problems.length} row(s) skipped — no result yet or unrecognized format.` : '.');
-  statusEl.style.color = 'var(--muted)';
+  if (statusEl) {
+    statusEl.textContent = statusText || `Parsed ${rows.length} match(es).`;
+    statusEl.style.color = 'var(--muted)';
+  }
   twgRenderPreview();
+}
+
+// ── Fetch via your local watcher (ygo_watcher's twg_import.py) ──────────────
+// Writes a request into this tab's own localStorage; the already-running
+// watcher on your PC polls for it (see main.py's call to twg_import.py),
+// scrapes TimeWizard Games over its own already-signed-in Chrome tab, and
+// writes the raw parsed rows back the same way. This tab never talks to
+// timewizard.games directly (it's cross-origin and blocked by the browser
+// either way) — the watcher does the fetching, this page only resolves
+// players and imports, exactly like the manual-paste path above.
+function twgOnDtPlayerSearch(val) {
+  const dropdown = document.getElementById('twg-dtplayer-dropdown');
+  if (!dropdown) return;
+  const q = (val || '').trim().toLowerCase();
+  if (!q) { dropdown.style.display = 'none'; return; }
+  const matches = Object.values(window._playerRegistry || {})
+    .filter(p => p.name && (p.name.toLowerCase().includes(q) || (p.aliases || []).some(a => a.toLowerCase().includes(q))))
+    .slice(0, 10);
+  if (!matches.length) { dropdown.style.display = 'none'; return; }
+  dropdown.innerHTML = '';
+  dropdown.style.display = 'block';
+  matches.forEach(p => {
+    const item = document.createElement('div');
+    item.style.cssText = 'padding:8px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--border)';
+    item.onmouseover = () => item.style.background = 'var(--card2)';
+    item.onmouseout  = () => item.style.background = '';
+    const aliases = p.aliases || [];
+    item.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(p.name)+'</span>'+(aliases.length?'<span style="color:var(--muted);font-size:11px"> aka '+_escapeHtml(aliases.join(', '))+'</span>':'');
+    item.onclick = () => {
+      document.getElementById('twg-dtplayer-inp').value = p.name;
+      dropdown.style.display = 'none';
+    };
+    dropdown.appendChild(item);
+  });
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('#twg-dtplayer-inp') && !e.target.closest('#twg-dtplayer-dropdown')) {
+    const dd = document.getElementById('twg-dtplayer-dropdown');
+    if (dd) dd.style.display = 'none';
+  }
+});
+
+let _twgWatcherPoll = null;
+function twgFetchViaWatcher() {
+  const statusEl = document.getElementById('twg-watcher-status');
+  const season = parseInt(document.getElementById('twg-season-inp').value, 10);
+  if (!season) { statusEl.textContent = 'Enter a season first.'; statusEl.style.color = 'var(--red)'; return; }
+  const weekFromRaw = document.getElementById('twg-weekfrom-inp').value;
+  const weekToRaw = document.getElementById('twg-weekto-inp').value;
+  const weekFrom = weekFromRaw === '' ? null : parseInt(weekFromRaw, 10);
+  const weekTo = weekToRaw === '' ? null : parseInt(weekToRaw, 10);
+
+  if (_twgWatcherPoll) { clearInterval(_twgWatcherPoll); _twgWatcherPoll = null; }
+  localStorage.removeItem('twg_import_result');
+  localStorage.setItem('twg_import_request', JSON.stringify({ season, weekFrom, weekTo, requestedAt: Date.now() }));
+
+  const btn = document.getElementById('twg-fetch-watcher-btn');
+  btn.disabled = true;
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Waiting for your local watcher to fetch this — make sure run_all.bat is running on your PC, with a TimeWizard Games tab open and signed in...';
+
+  let waited = 0;
+  const POLL_MS = 2000, TIMEOUT_MS = 3 * 60 * 1000;
+  _twgWatcherPoll = setInterval(() => {
+    waited += POLL_MS;
+    const raw = localStorage.getItem('twg_import_result');
+    if (raw) {
+      clearInterval(_twgWatcherPoll); _twgWatcherPoll = null;
+      btn.disabled = false;
+      let result;
+      try { result = JSON.parse(raw); }
+      catch (e) { statusEl.textContent = 'Got an unreadable result from the watcher.'; statusEl.style.color = 'var(--red)'; return; }
+      twgHandleWatcherResult(result);
+      return;
+    }
+    if (waited >= TIMEOUT_MS) {
+      clearInterval(_twgWatcherPoll); _twgWatcherPoll = null;
+      btn.disabled = false;
+      statusEl.textContent = 'No response after 3 minutes — is run_all.bat running, with a TimeWizard Games tab open and signed in? The manual paste option below still works either way.';
+      statusEl.style.color = 'var(--red)';
+    }
+  }, POLL_MS);
+}
+
+function twgHandleWatcherResult(result) {
+  const statusEl = document.getElementById('twg-watcher-status');
+  const previewEl = document.getElementById('twg-import-preview');
+  if (!result.ok) {
+    statusEl.textContent = result.error || 'The watcher reported an error.';
+    statusEl.style.color = 'var(--red)';
+    return;
+  }
+  let rows = result.rows || [];
+  const usernameFilter = (document.getElementById('twg-username-inp').value || '').trim().toLowerCase();
+  if (usernameFilter) {
+    rows = rows.filter(r => r.player1.toLowerCase() === usernameFilter || r.player2.toLowerCase() === usernameFilter);
+  }
+  if (!rows.length) {
+    statusEl.textContent = `Fetched ${result.totalParsed} match(es) from TimeWizard Games, ${result.afterFilter} in range` +
+      (usernameFilter ? `, but none involving "${usernameFilter}".` : ', but none matched that range.');
+    statusEl.style.color = 'var(--amber)';
+    previewEl.style.display = 'none';
+    return;
+  }
+  statusEl.textContent = `Fetched ${result.totalParsed} match(es) from TimeWizard Games, ${result.afterFilter} in range` +
+    (usernameFilter ? `, ${rows.length} involving "${usernameFilter}".` : '.');
+  statusEl.style.color = 'var(--green)';
+  const statusText = `${rows.length} match(es) ready to review below.` +
+    ((result.problems||[]).length ? ` ${result.problems.length} row(s) on TWG had no result yet or weren't recognized.` : '');
+  twgBuildStateFromRows(rows, result.problems || [], statusText);
 }
 
 function twgRenderPreview() {
@@ -13907,7 +14403,29 @@ function twgRenderPreview() {
   const flaggedCount = rows.filter(r => r.flagged).length;
   const noReplayCount = rows.filter(r => !r.replayUrl).length;
 
-  let html = `<div style="font-size:11px;color:var(--text)">
+  // Per-match table — Player, then that player's team, so an admin can
+  // actually see what's about to import instead of just aggregate counts.
+  // User request 2026-12-19 ("The Player then the team name shows in the
+  // table see photo").
+  let tableHtml = `<div style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:6px">
+    <table style="width:100%;border-collapse:collapse;font-size:11px">
+      <thead><tr style="background:var(--card2);text-align:left">
+        <th style="padding:5px 8px">Player</th><th style="padding:5px 8px">Team</th>
+        <th style="padding:5px 8px">Opponent</th><th style="padding:5px 8px">Team</th>
+        <th style="padding:5px 8px">Score</th><th style="padding:5px 8px">Event</th><th style="padding:5px 8px"></th>
+      </tr></thead><tbody>`;
+  rows.forEach(r => {
+    const eventId = 'S' + r.season + ': ' + r.labelSuffix;
+    tableHtml += `<tr style="border-top:1px solid var(--border)">
+      <td style="padding:4px 8px">${_escapeHtml(r.player1)}</td><td style="padding:4px 8px;color:var(--muted)">${_escapeHtml(r.team1||'')}</td>
+      <td style="padding:4px 8px">${_escapeHtml(r.player2)}</td><td style="padding:4px 8px;color:var(--muted)">${_escapeHtml(r.team2||'')}</td>
+      <td style="padding:4px 8px">${r.scoreA}-${r.scoreB}</td><td style="padding:4px 8px">${_escapeHtml(eventId)}</td>
+      <td style="padding:4px 8px">${r.replayUrl ? '🎬' : ''}</td>
+    </tr>`;
+  });
+  tableHtml += `</tbody></table></div>`;
+
+  let html = tableHtml + `<div style="font-size:11px;color:var(--text)">
     <b>${rows.length}</b> matches parsed &middot; <b style="color:var(--green)">${resolvedCount}</b> player(s) already have a profile &middot;
     <b style="color:${unresolvedNames.length ? 'var(--amber)' : 'var(--green)'}">${unresolvedNames.length}</b> player(s) need a decision
     ${flaggedCount ? `<br><span style="color:var(--red)">⚠ ${flaggedCount} row(s) had a winner/score mismatch during parsing — double-check these after import.</span>` : ''}
@@ -13920,13 +14438,20 @@ function twgRenderPreview() {
     unresolvedNames.forEach(n => {
       const key = n.toLowerCase();
       const twgSearchUrl = 'https://timewizard.games/league?format=goat&tab=players&season=all&leagueId=all&q=' + encodeURIComponent(n);
+      // A decision may already be pre-filled (e.g. twgBuildStateFromRows maps
+      // the TWG USERNAME field straight to whatever Duel Tools profile was
+      // picked above) — reflect that in which radio is checked and what the
+      // map text box shows, rather than always defaulting the UI to "create"
+      // regardless of what's actually about to be submitted.
+      const d = decisions[key] || { action: 'create' };
+      const isMap = d.action === 'map', isSkip = d.action === 'skip', isCreate = !isMap && !isSkip;
       html += `<div style="display:flex;flex-direction:column;gap:5px;border-bottom:1px solid var(--border);padding-bottom:8px" data-twg-player="${_escapeHtml(key)}">
         <div style="font-size:12px;color:var(--text)"><b>${_escapeHtml(n)}</b> &middot; <a href="${twgSearchUrl}" target="_blank" style="color:var(--blue);font-size:10px">view/search on TimeWizard Games ↗</a></div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px">
-          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="create" checked onchange="twgSetDecision('${_escapeHtml(key)}','create')"/> Create new profile "${_escapeHtml(n)}"</label>
-          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="map" onchange="twgSetDecision('${_escapeHtml(key)}','map')"/> Map to existing profile:</label>
-          <input type="text" placeholder="existing player name..." id="twg-map-inp-${_cssEscapeId(key)}" oninput="twgSetDecision('${_escapeHtml(key)}','map',this.value)" style="font-size:11px;padding:3px 6px;width:160px"/>
-          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="skip" onchange="twgSetDecision('${_escapeHtml(key)}','skip')"/> Skip this player's matches</label>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="create" ${isCreate?'checked':''} onchange="twgSetDecision('${_escapeHtml(key)}','create')"/> Create new profile "${_escapeHtml(n)}"</label>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="map" ${isMap?'checked':''} onchange="twgSetDecision('${_escapeHtml(key)}','map')"/> Map to existing profile:</label>
+          <input type="text" placeholder="existing player name..." value="${_escapeHtml(isMap ? (d.mapTo||'') : '')}" id="twg-map-inp-${_cssEscapeId(key)}" oninput="twgSetDecision('${_escapeHtml(key)}','map',this.value)" style="font-size:11px;padding:3px 6px;width:160px"/>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="skip" ${isSkip?'checked':''} onchange="twgSetDecision('${_escapeHtml(key)}','skip')"/> Skip this player's matches</label>
         </div>
       </div>`;
     });
@@ -16649,25 +17174,16 @@ function _escapeHtml(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-async function generateEventDecklistImage(eventId, matches) {
-  const uniqueCards = await mergeCardsFromMatches(matches);
-  if (!uniqueCards.length) { st('No cards found in selected replays', 'var(--red)'); return; }
-  const playerName = eventDecklistPlayerName(matches);
-  // G1/G2/G3 labeling: pool every selected replay's per-game card lists
-  // together, so a card's badge reflects which game SLOT(s) (1/2/3, i.e. its
-  // position within a Bo3) it tends to show up in across the whole event —
-  // not just within one match. cardGameSeenLabel already dedupes game
-  // numbers, so a card seen in "game 1" of three different matches still
-  // shows as "G1", not "G1/1/1".
-  const allGames = matches.flatMap(m => m.games || []);
-
+// Builds one Monsters/Spells/Traps/Other-sectioned column's HTML for a given
+// subset of cards — shared by both the "main" and "side/extra" columns below
+// so the two stay visually identical apart from which cards land in each.
+function _eventDecklistSectionedHtml(cards, allGames) {
   const SECTION_NAMES = ['MONSTERS', 'SPELLS', 'TRAPS', 'OTHER'];
   const bySection = [[], [], [], []];
-  uniqueCards.forEach(c => {
+  cards.forEach(c => {
     const cardType = c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : '';
     bySection[cardTypeSortOrder(cardType)].push(c);
   });
-
   let html = '';
   SECTION_NAMES.forEach((label, i) => {
     const sec = bySection[i];
@@ -16689,7 +17205,7 @@ async function generateEventDecklistImage(eventId, matches) {
     // some cards were showing and some weren't). This mirrors the same
     // imageId lookup already used for the deck-viewer card grid.
     const fallbackBoxStyle = 'width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';
-    const cards = exp.map(c => {
+    const tiles = exp.map(c => {
       const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
       const gameLabel = cardGameSeenLabel(c.name, allGames, false);
       const gameLabelHtml = gameLabel
@@ -16699,10 +17215,44 @@ async function generateEventDecklistImage(eventId, matches) {
         ? '<div style="position:relative;width:71px;height:103px;overflow:hidden;display:inline-block;vertical-align:top;margin:2px"><img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:100%;height:100%;object-fit:cover"/>'+gameLabelHtml+'</div>'
         : '<div style="position:relative;'+fallbackBoxStyle+'">'+_escapeHtml(c.name)+gameLabelHtml+'</div>';
     }).join('');
-    html += '<div style="margin-bottom:20px"><div style="font-size:14px;font-weight:700;color:#00e596;letter-spacing:2px;margin-bottom:8px">'+label+' ('+count+')</div><div style="line-height:0">'+cards+'</div></div>';
+    html += '<div style="margin-bottom:20px"><div style="font-size:14px;font-weight:700;color:#00e596;letter-spacing:2px;margin-bottom:8px">'+label+' ('+count+')</div><div style="line-height:0">'+tiles+'</div></div>';
+  });
+  return html;
+}
+
+// Per explicit instruction (2026-12-19): this popup was still the old
+// single flowing list — every card in one column, no distinction between
+// what actually opened in Game 1 vs. what only ever showed up after a
+// sideboard — while every OTHER decklist popup in this app (Study's
+// Expected Decklist and Game 2/3 windows) had already moved to a two-column
+// "main | side on the right" layout. Brought in line with those: a card
+// that was only ever seen starting Game 2/3 (cardGameSeenLabel doesn't
+// include "1") is pulled into its own right-hand column instead of sitting
+// in the same list as Game-1 staples/openers — a staple with no game label
+// at all (isStapleCard — see cardGameSeenLabel) is assumed mained, same as
+// everywhere else this label is used.
+async function generateEventDecklistImage(eventId, matches) {
+  const uniqueCards = await mergeCardsFromMatches(matches);
+  if (!uniqueCards.length) { st('No cards found in selected replays', 'var(--red)'); return; }
+  const playerName = eventDecklistPlayerName(matches);
+  // G1/G2/G3 labeling: pool every selected replay's per-game card lists
+  // together, so a card's badge reflects which game SLOT(s) (1/2/3, i.e. its
+  // position within a Bo3) it tends to show up in across the whole event —
+  // not just within one match. cardGameSeenLabel already dedupes game
+  // numbers, so a card seen in "game 1" of three different matches still
+  // shows as "G1", not "G1/1/1".
+  const allGames = matches.flatMap(m => m.games || []);
+
+  const mainCards = [], extraCards = [];
+  uniqueCards.forEach(c => {
+    const gameLabel = cardGameSeenLabel(c.name, allGames, false);
+    (!gameLabel || gameLabel.split('/').includes('1') ? mainCards : extraCards).push(c);
   });
 
-  const win = window.open('', '_blank', 'width=900,height=800');
+  const mainHtml = _eventDecklistSectionedHtml(mainCards, allGames);
+  const extraHtml = extraCards.length ? _eventDecklistSectionedHtml(extraCards, allGames) : '';
+
+  const win = window.open('', '_blank', 'width=1200,height=800');
   if (!win) { st('Allow popups', 'var(--amber)'); return; }
   const titleLine = '🏆 '+eventId+(playerName ? ' <span style="color:#8a8a9a;font-weight:400">· '+_escapeHtml(playerName)+'</span>' : '');
   // line-height:1.3 (explicit, not inherited) keeps a wrapped multi-word
@@ -16710,7 +17260,11 @@ async function generateEventDecklistImage(eventId, matches) {
   // keep image tiles tight together, and without overriding it here a
   // fallback box's wrapped text lines collapse on top of each other.
   const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
-  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+eventId+' Decklist</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:16px}@media print{.btn{display:none}body{padding:0}}</style></head><body><div class="hdr">'+titleLine+'</div><button class="btn" onclick="window.print()">Print / Save as Image</button>'+html+'<script>'+fallbackScript+'<\/script><\/body><\/html>');
+  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+eventId+' Decklist</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:16px}.cols{display:grid;grid-template-columns:1fr'+(extraHtml ? ' 1fr' : '')+';gap:24px;align-items:start}.sidecol{border-left:1px solid #333;padding-left:24px}@media print{.btn{display:none}body{padding:0}}</style></head><body><div class="hdr">'+titleLine+'</div><button class="btn" onclick="window.print()">Print / Save as Image</button>'+
+    '<div class="cols"><div>'+mainHtml+'</div>'+
+    (extraHtml ? '<div class="sidecol"><div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:1px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">ALSO SEEN STARTING GAME 2/3 — likely sideboarded in</div>'+extraHtml+'</div>' : '')+
+    '</div>'+
+    '<script>'+fallbackScript+'<\/script><\/body><\/html>');
   win.document.close();
 }
 
@@ -36631,10 +37185,9 @@ function applyRoleUI() {
     if (nameEl) nameEl.innerHTML = '👤 '+(_authUser.name||_authUser.email)+roleTag;
     const infoEl = document.getElementById('dt-user-info');
     if (infoEl) infoEl.style.display = 'flex';
-    const adminBtn = document.getElementById('admin-panel-btn');
-    if (adminBtn) adminBtn.style.display = isAdminRole(_userRole) ? 'inline-block' : 'none';
-    const errBtn = document.getElementById('error-log-btn');
-    if (errBtn) errBtn.style.display = isAdminRole(_userRole) ? 'inline-block' : 'none';
+    // admin-panel-btn/error-log-btn (top-bar "⚙ Users"/"⚠ Errors") were
+    // removed outright — redundant with the Admin nav tab and relocated into
+    // Admin → Tools respectively (see loadAdminToolsSection).
     const adminTab = document.getElementById('ntab-admin');
     if (adminTab) adminTab.style.display = isAdminRole(_userRole) ? 'inline-block' : 'none';
     const eventsBackfillBtn = document.getElementById('events-backfill-btn');
@@ -37472,6 +38025,22 @@ async function adminEventsDelete(ev) {
 // ══════════════════════════════════════════════════════════════════════
 function loadAdminToolsSection(el) {
   el.innerHTML =
+    // Moved here from the always-visible top nav bar (per explicit
+    // instruction — "Users and Errors can be moved to admin user management
+    // pages, they are not necessary for them to be here alongside admin").
+    // "Users" wasn't moved anywhere because it had nowhere TO move to that
+    // wasn't already here — admin-panel-btn's onclick just opened this same
+    // Admin page (which defaults to its own Users tab), so it was pure
+    // duplication and was removed outright. The error log's trigger
+    // (viewErrorLog(), unchanged) lives here instead now.
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>Server Error Log</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">Server-side errors logged since the last restart.</div>' +
+    '</div>' +
+    '<button id="admin-view-errorlog-btn" class="btn-go" onclick="viewErrorLog()" style="font-size:14px;padding:10px 18px">⚠ View Error Log</button>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
       '<b>Backfill Card Timing Data</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
@@ -37850,6 +38419,7 @@ function renderAdminUnknownResults() {
             '<option value="__custom__">✎ Type custom...</option>' +
           '</select>' +
           '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:5px 10px" data-row="' + _escapeHtml(rowKey) + '" data-idx="' + i + '" onclick="adminUnknownSetDeckType(this)">✓ Set Deck Type</button>' +
+          '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:5px 10px" data-idx="' + i + '" onclick="adminUnknownOpenFixPlayerPopup(' + i + ')" title="Usually why this is Unknown: the opponent (or this batch\'s own account) isn\'t matched to the profile that actually has a saved decklist for this event.">🔧 Fix Player / Retry</button>' +
         '</div>' +
       '</div>';
     }).join(''));
@@ -37899,6 +38469,35 @@ async function adminUnknownSetDeckType(btn) {
   }
 }
 
+// Shared by adminUnknownAttachAlias (Unresolved Players mode) and
+// adminUnknownFixPlayerSubmit (Unknown Deck Types mode's "Fix Player / Retry"
+// popup, below) — merges aliasToAdd onto targetPlayer's registry entry AND
+// onto every one of their own batches' own .aliases array (every reader
+// elsewhere in this file that checks batch.aliases directly instead of
+// consulting the registry). Pass the already-looked-up targetBatches list
+// (callers already need it for their own existence checks) rather than
+// re-deriving it here.
+async function _mergeAliasIntoProfile(aliasToAdd, targetPlayer, targetBatches) {
+  const regKey = targetPlayer.toLowerCase();
+  const reg = window._playerRegistry && window._playerRegistry[regKey];
+  const seen = new Set([targetPlayer, ...((reg && reg.aliases)||[])].map(a => (a||'').toLowerCase()));
+  const mergedAliases = [...((reg && reg.aliases)||[])];
+  if (!seen.has(aliasToAdd.toLowerCase())) mergedAliases.push(aliasToAdd);
+  await fetch(API+'/players/'+encodeURIComponent(targetPlayer)+'/aliases', {
+    method:'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases })
+  });
+  if (!window._playerRegistry) window._playerRegistry = {};
+  window._playerRegistry[regKey] = { ...(reg||{name:targetPlayer}), name: targetPlayer, aliases: mergedAliases };
+
+  for (const b of (targetBatches||[])) {
+    const bSeen = new Set([...(b.aliases||[])].map(a=>(a||'').toLowerCase()));
+    const bMerged = [...(b.aliases||[])];
+    if (!bSeen.has(aliasToAdd.toLowerCase())) bMerged.push(aliasToAdd);
+    try { await fetch(API+'/batches/'+b.id, { method:'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: bMerged }) }); } catch(e) {}
+    b.aliases = bMerged;
+  }
+}
+
 async function adminUnknownAttachAlias(btn) {
   const idx = parseInt(btn.getAttribute('data-idx'), 10);
   const row = _adminUnknownState.shown && _adminUnknownState.shown[idx];
@@ -37918,29 +38517,7 @@ async function adminUnknownAttachAlias(btn) {
 
   btn.disabled = true; btn.textContent = 'Working…';
   try {
-    // 1. Registry — merge with whatever's already there, same union rule
-    // editAliases()/detectAndApplyLikelyAlias() both already follow.
-    const regKey = targetPlayer.toLowerCase();
-    const reg = window._playerRegistry && window._playerRegistry[regKey];
-    const seen = new Set([targetPlayer, ...((reg && reg.aliases)||[])].map(a => (a||'').toLowerCase()));
-    const mergedAliases = [...((reg && reg.aliases)||[])];
-    if (!seen.has(aliasToAdd.toLowerCase())) mergedAliases.push(aliasToAdd);
-    await fetch(API+'/players/'+encodeURIComponent(targetPlayer)+'/aliases', {
-      method:'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases })
-    });
-    if (!window._playerRegistry) window._playerRegistry = {};
-    window._playerRegistry[regKey] = { ...(reg||{name:targetPlayer}), name: targetPlayer, aliases: mergedAliases };
-
-    // 2. Every one of this player's own batches — same two-sided write
-    // editAliases() does, for every batch.aliases reader elsewhere in this
-    // file that never consults the registry directly.
-    for (const b of targetBatches) {
-      const bSeen = new Set([...(b.aliases||[])].map(a=>(a||'').toLowerCase()));
-      const bMerged = [...(b.aliases||[])];
-      if (!bSeen.has(aliasToAdd.toLowerCase())) bMerged.push(aliasToAdd);
-      try { await fetch(API+'/batches/'+b.id, { method:'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: bMerged }) }); } catch(e) {}
-      b.aliases = bMerged;
-    }
+    await _mergeAliasIntoProfile(aliasToAdd, targetPlayer, targetBatches);
 
     // 3. Re-parse every unresolved replay in each of those batches — not
     // just this one row — same "fix the whole backlog at once" behavior
@@ -37967,6 +38544,133 @@ async function adminUnknownAttachAlias(btn) {
   } catch(e) {
     alert('Failed to attach alias: ' + e.message);
     btn.disabled = false; btn.textContent = '+ Add Alias & Re-parse';
+  }
+}
+
+// "Unknown Deck Types" mode's other fix action, alongside manually picking a
+// deck type — per user report 2026-12-19: the usual REASON a deck comes back
+// Unknown isn't that the cards genuinely don't say enough, it's that this
+// match's own account (b.player — often a raw DuelingBook username DB Ladder
+// auto-created a profile for, like "GigantesGlatze") or its opponent is
+// really the same person as an existing, already-tracked profile that DOES
+// have a saved decklist for this event — just filed under a different
+// spelling/account that was never added as an alias, so getEventDeckType /
+// getOpponentEventDeckType (see buildMatchRecord) can't find it. This popup
+// lets an admin attach either name as an alias on the right existing profile
+// and then re-parse just this one replay to see if that was actually the
+// fix, without leaving the row behind to re-scan for.
+function adminUnknownOpenFixPlayerPopup(idx) {
+  const row = _adminUnknownState.shown && _adminUnknownState.shown[idx];
+  if (!row) return;
+  const existing = document.getElementById('admin-unknown-fix-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'admin-unknown-fix-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:480px;width:100%;display:flex;flex-direction:column;gap:12px;font-family:monospace';
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px">
+      <span style="font-weight:bold;font-size:13px;color:var(--amber)">🔧 Fix Player / Retry</span>
+      <button onclick="document.getElementById('admin-unknown-fix-overlay').remove()" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5">
+      <b style="color:var(--amber)">${_escapeHtml(row.batchOwner)}</b> vs <b style="color:var(--text)">${_escapeHtml(row.oppName||'?')}</b>
+      ${row.eventLabel ? ' — "' + _escapeHtml(row.eventLabel) + '"' : ''} —
+      <a href="${replayUrl(row.replayId)}" target="_blank" style="color:var(--blue)">▶ Watch</a><br/><br/>
+      Usually the real cause: one of these two names isn't matched to the profile that actually has a saved decklist for this event — a different DuelingBook account, or a handle never added as an alias. Pick which name needs fixing, type (or pick from the list) the existing profile it's really the same person as, then retry just this match.
+    </div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">WHICH NAME IS AN ALIAS?</div>
+      <select id="admin-unkfix-which" style="font-size:12px;width:100%">
+        <option value="${_escapeHtml(row.oppName||'')}">${_escapeHtml(row.oppName||'(opponent)')} (the opponent)</option>
+        <option value="${_escapeHtml(row.batchOwner)}">${_escapeHtml(row.batchOwner)} (this batch's own account)</option>
+      </select>
+    </div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">IS REALLY THE SAME PERSON AS (existing profile)</div>
+      <input id="admin-unkfix-target" list="admin-unknown-playerlist" placeholder="start typing an existing profile name..." style="font-size:12px;width:100%"/>
+    </div>
+    <button onclick="adminUnknownFixPlayerSubmit(${idx})" class="btn-go" id="admin-unkfix-submit-btn" style="font-size:13px;padding:10px">+ Add Alias &amp; Retry This Match</button>
+    <button onclick="adminUnknownFixPlayerRetryOnly(${idx})" class="dd-btn-sec" id="admin-unkfix-retryonly-btn" style="font-size:12px;padding:8px">🔄 Just Retry (no alias change — e.g. a decklist was added elsewhere)</button>
+    <div id="admin-unkfix-status" style="font-size:11px;color:var(--muted)"></div>
+  `;
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+}
+
+// Re-parses just this one replay (updates stored identity resolution for the
+// batch-owner side, same mechanism adminReparseReplay always uses) and then
+// recomputes buildMatchRecord to see whether myDeck actually stopped being
+// Unknown — only then is the row considered fixed and dropped from the list,
+// rather than assuming success just because nothing threw.
+async function _adminUnknownRetryDeckType(idx, statusEl) {
+  const row = _adminUnknownState.shown && _adminUnknownState.shown[idx];
+  if (!row) return false;
+  const ok = await adminReparseReplay(row.batchOwner, row.replayId, null, true);
+  if (!ok) { if (statusEl) { statusEl.textContent = 'Re-parse failed — see the status message above, or check the replay still exists.'; statusEl.style.color = 'var(--red)'; } return false; }
+
+  const b = _adminUnknownState.allBatches.find(x => x.id === row.batchId);
+  const rep = b && (b.replays||[]).find(x => x.replayId === row.replayId);
+  let rec = null;
+  try { rec = rep && buildMatchRecord(rep, b.player, b.aliases||[], b); } catch(e) {}
+  invalidateReplayDataCaches();
+
+  if (rec && rec.myDeck !== 'Unknown') {
+    if (statusEl) { statusEl.textContent = '✓ Fixed — now classified as "' + rec.myDeck + '". Closing...'; statusEl.style.color = 'var(--green)'; }
+    _adminUnknownState.rows = _adminUnknownState.rows.filter(r => !(r.batchId === row.batchId && r.replayId === row.replayId));
+    renderAdminUnknownResults();
+    setTimeout(() => { const ov = document.getElementById('admin-unknown-fix-overlay'); if (ov) ov.remove(); }, 1200);
+    return true;
+  }
+  if (statusEl) { statusEl.textContent = 'Still Unknown after retrying — the alias fix (if any) didn\'t resolve it this time. The card data genuinely may not be enough; pick a deck type manually instead, or double-check the profile name you attached it to.'; statusEl.style.color = 'var(--amber)'; }
+  return false;
+}
+
+async function adminUnknownFixPlayerSubmit(idx) {
+  const row = _adminUnknownState.shown && _adminUnknownState.shown[idx];
+  if (!row) return;
+  const whichSel = document.getElementById('admin-unkfix-which');
+  const targetInput = document.getElementById('admin-unkfix-target');
+  const statusEl = document.getElementById('admin-unkfix-status');
+  const submitBtn = document.getElementById('admin-unkfix-submit-btn');
+  const aliasToAdd = (whichSel && whichSel.value || '').trim();
+  const targetPlayer = (targetInput && targetInput.value || '').trim();
+  if (!aliasToAdd || !targetPlayer) { statusEl.textContent = 'Pick which name is the alias and type the profile it belongs to.'; statusEl.style.color = 'var(--red)'; return; }
+  if (aliasToAdd.toLowerCase() === targetPlayer.toLowerCase()) { statusEl.textContent = 'That\'s the same name — pick an existing, different profile it\'s really an alias of.'; statusEl.style.color = 'var(--red)'; return; }
+
+  const targetBatches = _adminUnknownState.allBatches.filter(b => (b.player||'').toLowerCase() === targetPlayer.toLowerCase());
+  if (!targetBatches.length) {
+    if (!confirm('"' + targetPlayer + '" doesn\'t match any existing profile exactly. Attaching an alias to a brand-new name here won\'t help — double-check the spelling (pick one from the list) and try again.\n\nContinue anyway?')) return;
+  }
+
+  submitBtn.disabled = true; submitBtn.textContent = 'Working…';
+  statusEl.textContent = 'Adding alias...'; statusEl.style.color = 'var(--muted)';
+  try {
+    await _mergeAliasIntoProfile(aliasToAdd, targetPlayer, targetBatches);
+    statusEl.textContent = 'Alias added — retrying this match...';
+    await _adminUnknownRetryDeckType(idx, statusEl);
+  } catch(e) {
+    statusEl.textContent = 'Failed: ' + e.message; statusEl.style.color = 'var(--red)';
+  } finally {
+    submitBtn.disabled = false; submitBtn.textContent = '+ Add Alias & Retry This Match';
+  }
+}
+
+async function adminUnknownFixPlayerRetryOnly(idx) {
+  const statusEl = document.getElementById('admin-unkfix-status');
+  const retryBtn = document.getElementById('admin-unkfix-retryonly-btn');
+  retryBtn.disabled = true; retryBtn.textContent = 'Retrying…';
+  statusEl.textContent = 'Retrying this match...'; statusEl.style.color = 'var(--muted)';
+  try {
+    await _adminUnknownRetryDeckType(idx, statusEl);
+  } catch(e) {
+    statusEl.textContent = 'Failed: ' + e.message; statusEl.style.color = 'var(--red)';
+  } finally {
+    retryBtn.disabled = false; retryBtn.textContent = '🔄 Just Retry (no alias change — e.g. a decklist was added elsewhere)';
   }
 }
 
