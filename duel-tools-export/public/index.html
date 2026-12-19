@@ -14450,7 +14450,12 @@ function twgRenderPreview() {
         <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px">
           <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="create" ${isCreate?'checked':''} onchange="twgSetDecision('${_escapeHtml(key)}','create')"/> Create new profile "${_escapeHtml(n)}"</label>
           <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="map" ${isMap?'checked':''} onchange="twgSetDecision('${_escapeHtml(key)}','map')"/> Map to existing profile:</label>
-          <input type="text" placeholder="existing player name..." value="${_escapeHtml(isMap ? (d.mapTo||'') : '')}" id="twg-map-inp-${_cssEscapeId(key)}" oninput="twgSetDecision('${_escapeHtml(key)}','map',this.value)" style="font-size:11px;padding:3px 6px;width:160px"/>
+          <span style="position:relative;display:inline-block">
+            <input type="text" placeholder="start typing a profile name..." value="${_escapeHtml(isMap ? (d.mapTo||'') : '')}" id="twg-map-inp-${_cssEscapeId(key)}" autocomplete="off"
+              oninput="twgSetDecision('${_escapeHtml(key)}','map',this.value); twgMapSearch('${_escapeHtml(key)}', this.value)"
+              onfocus="twgMapSearch('${_escapeHtml(key)}', this.value)" style="font-size:11px;padding:3px 6px;width:160px"/>
+            <div id="twg-map-dropdown-${_cssEscapeId(key)}" style="display:none;position:absolute;left:0;right:0;top:100%;background:var(--card);border:1px solid var(--border2);border-radius:6px;z-index:1000;max-height:150px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,.5)"></div>
+          </span>
           <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="skip" ${isSkip?'checked':''} onchange="twgSetDecision('${_escapeHtml(key)}','skip')"/> Skip this player's matches</label>
         </div>
       </div>`;
@@ -14471,6 +14476,48 @@ function twgSetDecision(key, action, mapToValue) {
     _twgState.decisions[key] = { action };
   }
 }
+
+// Live search-as-you-type for the "Map to existing profile" box on each
+// unresolved-name row — was a plain text field with no feedback at all
+// (user screenshot, 2026-12-19: typing a few letters showed nothing to pick
+// from). Same search-dropdown pattern as Import from Format Library's own
+// DUEL TOOLS PLAYER field (flOnDtPlayerSearch) and the TWG fetch panel's
+// (twgOnDtPlayerSearch) — kept as its own function rather than merged with
+// those because its dropdown id is per-row (one of these can exist per
+// unresolved name on screen at once), not a single fixed element id.
+function twgMapSearch(key, val) {
+  const dropdown = document.getElementById('twg-map-dropdown-' + _cssEscapeId(key));
+  if (!dropdown) return;
+  const q = (val || '').trim().toLowerCase();
+  if (!q) { dropdown.style.display = 'none'; return; }
+  const matches = Object.values(window._playerRegistry || {})
+    .filter(p => p.name && (p.name.toLowerCase().includes(q) || (p.aliases || []).some(a => a.toLowerCase().includes(q))))
+    .slice(0, 10);
+  if (!matches.length) { dropdown.style.display = 'none'; return; }
+  dropdown.innerHTML = '';
+  dropdown.style.display = 'block';
+  matches.forEach(p => {
+    const item = document.createElement('div');
+    item.style.cssText = 'padding:7px 10px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--border)';
+    item.onmouseover = () => item.style.background = 'var(--card2)';
+    item.onmouseout  = () => item.style.background = '';
+    const aliases = p.aliases || [];
+    item.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(p.name)+'</span>'+(aliases.length?'<span style="color:var(--muted);font-size:10px"> aka '+_escapeHtml(aliases.join(', '))+'</span>':'');
+    item.onclick = () => {
+      const inp = document.getElementById('twg-map-inp-' + _cssEscapeId(key));
+      if (inp) inp.value = p.name;
+      dropdown.style.display = 'none';
+      twgSetDecision(key, 'map', p.name);
+      const radio = document.querySelector('input[name="twg-decision-' + _cssEscapeId(key) + '"][value="map"]');
+      if (radio) radio.checked = true;
+    };
+    dropdown.appendChild(item);
+  });
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[id^="twg-map-inp-"]') || e.target.closest('[id^="twg-map-dropdown-"]')) return;
+  document.querySelectorAll('[id^="twg-map-dropdown-"]').forEach(dd => { dd.style.display = 'none'; });
+});
 
 async function twgRunImport() {
   if (!_twgState) return;
@@ -14510,9 +14557,38 @@ async function twgRunImport() {
 
   const toImport = rows.filter(r => finalName[r.player1.toLowerCase()] && finalName[r.player2.toLowerCase()]);
   const skippedForPlayer = rows.length - toImport.length;
+
+  // ── Duplicate / mislabel check — user request 2026-12-19 ("if replays
+  // are imported this way and they exist with the proper label of season
+  // and week then they are to be marked as duplicates, if they are labeled
+  // wrong etc fix them"). A TWG row with a real "▷ Watch" link IS the same
+  // physical DuelingBook replay that may already be sitting in the system
+  // under a generic/wrong tag (e.g. the DB Ladder watcher's own
+  // "DBLADDER-<year>" auto-label, or no label at all) — re-importing it as
+  // a brand-new manual entry would double-count that match rather than just
+  // correcting its tag. Mirrors dbLadderImportRun's own already-proven
+  // dup/retag logic (_replayCoreId, _eventTagPriorityRank, the same PATCH
+  // .../replay/:id/label route) rather than inventing a second version of
+  // it, just scoped to only the players actually in THIS import
+  // (getBatchesByPlayer, not the whole-system getAllBatchesFull — nothing
+  // here needs every batch in the database).
+  log('Checking for already-saved matches...', 'var(--text)');
+  const involvedNames = [...new Set(toImport.flatMap(r => [finalName[r.player1.toLowerCase()], finalName[r.player2.toLowerCase()]]))];
+  let existingBatches = [];
+  try { existingBatches = await getBatchesByPlayer(involvedNames); } catch (e) {}
+  const replayByCoreIdByBatch = {}; // batchId -> coreId -> replay
+  const batchByNameLower = {}; // lowercased name/alias -> batch
+  existingBatches.forEach(b => {
+    const names = [(b.player||'').trim().toLowerCase(), ...((b.aliases||[]).map(a=>(a||'').trim().toLowerCase()))];
+    names.forEach(n => { if (n) batchByNameLower[n] = b; });
+    const byCoreId = {};
+    (b.replays||[]).forEach(r => { const c = _replayCoreId(r.replayId); if (c && !byCoreId[c]) byCoreId[c] = r; });
+    replayByCoreIdByBatch[b.id] = byCoreId;
+  });
+
   log('Starting import of ' + toImport.length + ' match(es)' + (skippedForPlayer ? ' (' + skippedForPlayer + ' skipped — involved a skipped player)' : '') + '...', 'var(--text)');
 
-  let done = 0, failed = 0;
+  let done = 0, failed = 0, skippedDup = 0, retagged = 0;
   const CHUNK = 5;
   for (let i = 0; i < toImport.length; i += CHUNK) {
     const chunk = toImport.slice(i, i + CHUNK);
@@ -14520,6 +14596,58 @@ async function twgRunImport() {
       const playerA = finalName[r.player1.toLowerCase()];
       const playerB = finalName[r.player2.toLowerCase()];
       const eventId = 'S' + r.season + ': ' + r.labelSuffix;
+
+      // Find whether this exact physical match already exists. Prefer
+      // matching by the real DuelingBook replay id (reliable, format-
+      // agnostic via _replayCoreId) when this row carried a replay link;
+      // only when there's no link at all does this fall back to a looser
+      // same-event+same-opponent check, so re-running this import for an
+      // already-imported week doesn't keep piling up duplicate manual
+      // entries just because TWG itself has no replay link for that row.
+      let existingReplay = null, ownerBatchId = null;
+      const replayIdMatch = (r.replayUrl || '').match(/[?&]id=([^&]+)/);
+      if (replayIdMatch) {
+        const coreId = _replayCoreId(decodeURIComponent(replayIdMatch[1]));
+        for (const nm of [playerA, playerB]) {
+          const b = batchByNameLower[nm.toLowerCase()];
+          const hit = b && replayByCoreIdByBatch[b.id] && replayByCoreIdByBatch[b.id][coreId];
+          if (hit) { existingReplay = hit; ownerBatchId = resolveReplayOwnerBatchId(hit) || b.id; break; }
+        }
+      }
+      if (!existingReplay) {
+        const bA = batchByNameLower[playerA.toLowerCase()];
+        const dup = bA && (bA.replays||[]).find(x => (x.eventLabel||'') === eventId && (x.oppName||'').toLowerCase() === playerB.toLowerCase());
+        if (dup) { existingReplay = dup; ownerBatchId = resolveReplayOwnerBatchId(dup) || bA.id; }
+      }
+
+      if (existingReplay) {
+        const existingLabel = existingReplay.eventLabel || '';
+        if (existingLabel === eventId) {
+          skippedDup++;
+          log('↷ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': already saved as "' + _escapeHtml(eventId) + '" — skipped.', 'var(--muted)');
+          return;
+        }
+        const newRank = _eventTagPriorityRank(eventId), existingRank = _eventTagPriorityRank(existingLabel);
+        if (newRank > existingRank) {
+          try {
+            const labelRes = await fetch(API + '/batches/' + ownerBatchId + '/replay/' + encodeURIComponent(existingReplay.replayId) + '/label', {
+              method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: eventId }),
+            });
+            if (!labelRes.ok) throw new Error('HTTP ' + labelRes.status);
+            existingReplay.eventLabel = eventId;
+            retagged++;
+            log('🏷 ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': already saved as ' + (existingLabel ? '"' + _escapeHtml(existingLabel) + '"' : '(no label)') + ' — re-tagged to <b>' + _escapeHtml(eventId) + '</b>.', 'var(--blue)');
+          } catch (e) {
+            failed++;
+            log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': already saved, but re-tagging to ' + _escapeHtml(eventId) + ' failed: ' + _escapeHtml(e.message), 'var(--red)');
+          }
+          return;
+        }
+        skippedDup++;
+        log('🛡 ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': already saved as "' + _escapeHtml(existingLabel) + '" (equal-or-higher priority than ' + _escapeHtml(eventId) + ') — kept as-is, not overwritten.', 'var(--muted)');
+        return;
+      }
+
       try {
         const res = await fetch(API + '/matches/manual', {
           method: 'POST', headers: authHeaders(),
@@ -14538,9 +14666,9 @@ async function twgRunImport() {
       } catch (e) { failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': ' + _escapeHtml(e.message || 'network error'), 'var(--red)'); }
     }));
   }
-  log('Done — ' + done + ' imported, ' + failed + ' failed' + (skippedForPlayer ? ', ' + skippedForPlayer + ' skipped' : '') + '.', 'var(--text)');
-  st('TimeWizard Games import finished — ' + done + ' match(es) added.', failed ? 'var(--amber)' : 'var(--green)');
-  invalidateReplayDataCaches();
+  log('Done — ' + done + ' imported, ' + retagged + ' re-tagged, ' + skippedDup + ' already-saved skipped, ' + failed + ' failed' + (skippedForPlayer ? ', ' + skippedForPlayer + ' skipped (unmatched player)' : '') + '.', 'var(--text)');
+  st('TimeWizard Games import finished — ' + done + ' added, ' + retagged + ' re-tagged, ' + skippedDup + ' duplicate(s) skipped.', failed ? 'var(--amber)' : 'var(--green)');
+  if (done || retagged) invalidateReplayDataCaches();
 }
 
 // ── Auto-import from DuelingBook save prompt (deep link) ─────────────────────
@@ -28996,15 +29124,192 @@ async function showEventIssuesModal(ev) {
     info.appendChild(issuesEl);
     row.appendChild(info);
 
+    const btnGroup = document.createElement('div');
+    btnGroup.style.cssText = 'display:flex;flex-direction:column;gap:5px;flex-shrink:0;align-items:flex-end';
+
     const checkBtn = document.createElement('button');
     checkBtn.textContent = 'Check →';
-    checkBtn.title = d.trackedPlayer ? 'Open this player\'s deck/replays for this event' : 'Open this bracket entry — no profile exists yet, so this is also where you\'d import one from Format Library';
-    checkBtn.style.cssText = 'background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;font-weight:bold;padding:6px 10px;border-radius:5px;cursor:pointer;flex-shrink:0;white-space:nowrap';
+    checkBtn.title = d.trackedPlayer ? 'Open this player\'s deck/replays for this event' : 'Open this bracket entry';
+    checkBtn.style.cssText = 'background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;font-weight:bold;padding:6px 10px;border-radius:5px;cursor:pointer;white-space:nowrap';
     checkBtn.onclick = () => { overlay.remove(); eventsShowDeck(ev.code, d.deckId); };
-    row.appendChild(checkBtn);
+    btnGroup.appendChild(checkBtn);
 
+    // "No Duel Tools profile" rows get two direct fix actions right here —
+    // user request 2026-12-19 — instead of having to leave this modal and
+    // go hunt for Import from Format Library just to create or map one name.
+    if (!d.trackedPlayer) {
+      const createBtn = document.createElement('button');
+      createBtn.textContent = '+ Create Profile';
+      createBtn.title = 'Create a brand-new Duel Tools profile for "'+d.builderName+'"';
+      createBtn.style.cssText = 'background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:10px;padding:5px 8px;border-radius:5px;cursor:pointer;white-space:nowrap';
+      createBtn.onclick = () => eventIssuesOpenCreateProfilePopup(ev, d);
+      btnGroup.appendChild(createBtn);
+
+      const mapBtn = document.createElement('button');
+      mapBtn.textContent = '+ Add to Existing';
+      mapBtn.title = 'Attach "'+d.builderName+'" as an alias on an existing profile';
+      mapBtn.style.cssText = 'background:none;border:1px solid var(--blue,#60a5fa);color:var(--blue,#60a5fa);font-family:monospace;font-size:10px;padding:5px 8px;border-radius:5px;cursor:pointer;white-space:nowrap';
+      mapBtn.onclick = () => eventIssuesOpenMapProfilePopup(ev, d);
+      btnGroup.appendChild(mapBtn);
+    }
+
+    row.appendChild(btnGroup);
     bodyEl.appendChild(row);
   });
+}
+
+// "+ Create Profile" — makes a brand-new registry entry (POST /api/players)
+// named after whatever the admin types (defaulting to the bracket's raw
+// builderName), optionally with a starting alias (e.g. if the canonical
+// name should read differently than Format Library's literal username).
+// findPlayerByUsername checks db.players BEFORE batches server-side, so a
+// registry-only entry with no batch yet is already enough to make this
+// bracket slot resolve as tracked on the next check — no batch needs to
+// exist up front; one gets created naturally whenever this player's actual
+// matches/replays are imported later.
+function eventIssuesOpenCreateProfilePopup(ev, d) {
+  const existing = document.getElementById('event-issues-fix-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'event-issues-fix-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100001;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:420px;width:100%;display:flex;flex-direction:column;gap:10px;font-family:monospace';
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px">
+      <span style="font-weight:bold;font-size:13px;color:var(--purple,#a78bfa)">+ Create Profile</span>
+      <button onclick="document.getElementById('event-issues-fix-overlay').remove()" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5">Bracket entry's builder name: <b style="color:var(--text)">${_escapeHtml(d.builderName||'')}</b></div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">PROFILE NAME</div>
+      <input id="eventissues-create-name" type="text" value="${_escapeHtml(d.builderName||'')}" style="font-size:12px;width:100%"/>
+    </div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">ALIAS (optional — e.g. if the profile name above differs from "${_escapeHtml(d.builderName||'')}")</div>
+      <input id="eventissues-create-alias" type="text" placeholder="leave blank if the name above is exact" style="font-size:12px;width:100%"/>
+    </div>
+    <button id="eventissues-create-btn" class="btn-go" style="font-size:13px;padding:10px">+ Create Profile</button>
+    <div id="eventissues-create-status" style="font-size:11px;color:var(--muted)"></div>
+  `;
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  box.querySelector('#eventissues-create-btn').onclick = async () => {
+    const statusEl = box.querySelector('#eventissues-create-status');
+    const btn = box.querySelector('#eventissues-create-btn');
+    const name = box.querySelector('#eventissues-create-name').value.trim();
+    const alias = box.querySelector('#eventissues-create-alias').value.trim();
+    if (!name) { statusEl.textContent = 'Enter a profile name first.'; statusEl.style.color = 'var(--red)'; return; }
+    btn.disabled = true; btn.textContent = 'Creating…';
+    statusEl.style.color = 'var(--muted)'; statusEl.textContent = 'Creating...';
+    try {
+      const aliases = [];
+      if (alias && alias.toLowerCase() !== name.toLowerCase()) aliases.push(alias);
+      if (d.builderName && d.builderName.toLowerCase() !== name.toLowerCase() && !aliases.some(a=>a.toLowerCase()===d.builderName.toLowerCase())) aliases.push(d.builderName);
+      const res = await fetch(API+'/players', {
+        method: 'POST', headers: authHeaders(), body: JSON.stringify({ name, aliases }),
+      });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP '+res.status));
+      if (!window._playerRegistry) window._playerRegistry = {};
+      window._playerRegistry[name.toLowerCase()] = data;
+      overlay.remove();
+      st('Created profile "'+name+'".', 'var(--green)');
+      await showEventIssuesModal(ev);
+    } catch(e) {
+      statusEl.textContent = 'Failed: '+e.message; statusEl.style.color = 'var(--red)';
+      btn.disabled = false; btn.textContent = '+ Create Profile';
+    }
+  };
+}
+
+// "+ Add to Existing" — attaches the bracket's raw builderName as an alias
+// on an existing profile (search-as-you-type below), reusing
+// _mergeAliasIntoProfile (same helper the Admin Unknown Deck Types "Fix
+// Player / Retry" popup uses) so both this and that stay one single
+// implementation of "merge an alias onto a profile" rather than two.
+function eventIssuesOpenMapProfilePopup(ev, d) {
+  const existing = document.getElementById('event-issues-fix-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'event-issues-fix-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100001;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:420px;width:100%;display:flex;flex-direction:column;gap:10px;font-family:monospace';
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px">
+      <span style="font-weight:bold;font-size:13px;color:var(--blue,#60a5fa)">+ Add to Existing Profile</span>
+      <button onclick="document.getElementById('event-issues-fix-overlay').remove()" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5">Attaches <b style="color:var(--text)">${_escapeHtml(d.builderName||'')}</b> as an alias on whichever existing profile you pick below.</div>
+    <div style="position:relative">
+      <div class="slbl" style="margin-bottom:4px">EXISTING PROFILE</div>
+      <input id="eventissues-map-inp" type="text" placeholder="start typing a profile name..." autocomplete="off" style="font-size:12px;width:100%"/>
+      <div id="eventissues-map-dropdown" style="display:none;position:absolute;left:0;right:0;top:100%;background:var(--card);border:1px solid var(--border2);border-radius:6px;z-index:1000;max-height:160px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,.5)"></div>
+    </div>
+    <button id="eventissues-map-btn" class="btn-go" style="font-size:13px;padding:10px">+ Add Alias &amp; Link</button>
+    <div id="eventissues-map-status" style="font-size:11px;color:var(--muted)"></div>
+  `;
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  const mapInp = box.querySelector('#eventissues-map-inp');
+  const dropdown = box.querySelector('#eventissues-map-dropdown');
+  mapInp.addEventListener('input', () => {
+    const q = mapInp.value.trim().toLowerCase();
+    if (!q) { dropdown.style.display = 'none'; return; }
+    const matches = Object.values(window._playerRegistry||{})
+      .filter(p => p.name && (p.name.toLowerCase().includes(q) || (p.aliases||[]).some(a=>a.toLowerCase().includes(q))))
+      .slice(0, 10);
+    if (!matches.length) { dropdown.style.display = 'none'; return; }
+    dropdown.innerHTML = '';
+    dropdown.style.display = 'block';
+    matches.forEach(p => {
+      const item = document.createElement('div');
+      item.style.cssText = 'padding:7px 10px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--border)';
+      item.onmouseover = () => item.style.background = 'var(--card2)';
+      item.onmouseout  = () => item.style.background = '';
+      const aliases = p.aliases||[];
+      item.innerHTML = '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(p.name)+'</span>'+(aliases.length?'<span style="color:var(--muted);font-size:10px"> aka '+_escapeHtml(aliases.join(', '))+'</span>':'');
+      item.onclick = () => { mapInp.value = p.name; dropdown.style.display = 'none'; };
+      dropdown.appendChild(item);
+    });
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#eventissues-map-inp') && !e.target.closest('#eventissues-map-dropdown')) dropdown.style.display = 'none';
+  });
+
+  box.querySelector('#eventissues-map-btn').onclick = async () => {
+    const statusEl = box.querySelector('#eventissues-map-status');
+    const btn = box.querySelector('#eventissues-map-btn');
+    const targetPlayer = mapInp.value.trim();
+    const aliasToAdd = (d.builderName||'').trim();
+    if (!targetPlayer) { statusEl.textContent = 'Pick (or type) an existing profile first.'; statusEl.style.color = 'var(--red)'; return; }
+    if (!aliasToAdd) { statusEl.textContent = 'This bracket entry has no builder name to attach.'; statusEl.style.color = 'var(--red)'; return; }
+    btn.disabled = true; btn.textContent = 'Working…';
+    statusEl.style.color = 'var(--muted)'; statusEl.textContent = 'Adding alias...';
+    try {
+      const targetBatches = await getBatchesByPlayer([targetPlayer]);
+      const exactBatches = targetBatches.filter(b => (b.player||'').toLowerCase() === targetPlayer.toLowerCase());
+      if (!exactBatches.length && !(window._playerRegistry && window._playerRegistry[targetPlayer.toLowerCase()])) {
+        if (!confirm('"'+targetPlayer+'" doesn\'t match any existing profile exactly. Continue anyway?')) { btn.disabled = false; btn.textContent = '+ Add Alias & Link'; statusEl.textContent=''; return; }
+      }
+      await _mergeAliasIntoProfile(aliasToAdd, targetPlayer, exactBatches);
+      overlay.remove();
+      st('Attached "'+aliasToAdd+'" to '+targetPlayer+'\'s profile.', 'var(--green)');
+      await showEventIssuesModal(ev);
+    } catch(e) {
+      statusEl.textContent = 'Failed: '+e.message; statusEl.style.color = 'var(--red)';
+      btn.disabled = false; btn.textContent = '+ Add Alias & Link';
+    }
+  };
 }
 
 // Shown when clicking a ✗ Missing Data status badge (ev.status === 'error'
