@@ -1056,6 +1056,7 @@ select{cursor:pointer}
            Events tab's data tools, not in the always-visible batch sidebar. -->
       <button onclick="openFLImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="fl-import-btn">📥 Import from Format Library</button>
       <button onclick="openUMImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="um-import-btn">📥 Import from Uncle Mike's</button>
+      <button onclick="openTWGImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="tw-import-btn">📥 Import from TimeWizard Games</button>
       <button id="clean-batch-btn" onclick="cleanBatch()" style="display:none;width:100%;background:var(--card);color:var(--red);border:1px solid var(--red);border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px;cursor:pointer;text-align:left">🧹 Clean Invalid Replays</button>
       <div id="sidebar-export-import-row" style="display:flex;gap:5px">
         <button class="btn-sec" onclick="exportBatch()" style="flex:1;font-size:11px;padding:5px">⬇ Export</button>
@@ -1640,6 +1641,7 @@ select{cursor:pointer}
                     </select>
                     <span style="font-size:9px;color:var(--muted)">MIN MATCHES</span>
                     <input id="profile-tc-minmatches-input" type="text" inputmode="decimal" value="3" oninput="renderProfileTopCards()" style="width:40px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:2px 6px;border-radius:4px;outline:none"/>
+                    <input id="profile-tc-card-search" type="text" placeholder="🔍 Search card name…" oninput="renderProfileTopCards()" style="width:150px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:2px 8px;border-radius:4px;outline:none" title="Filter the table below by card name — works in both Parsed and Decklist+Parsed"/>
                     <div style="margin-left:auto;display:flex;gap:2px">
                       <button class="dd-tab on" id="profile-tc-mode-observed-btn" onclick="setProfileTopCardsMode('observed')" style="font-size:10px;padding:3px 9px">Parsed</button>
                       <button class="dd-tab" id="profile-tc-mode-decklist-btn" onclick="setProfileTopCardsMode('decklist')" style="font-size:10px;padding:3px 9px">Decklist+Parsed</button>
@@ -3837,7 +3839,65 @@ window.addEventListener('popstate', (e) => {
   switchTab(tab, _navBtnForTab(tab), true);
 });
 
+// ══════════════════════════════════════════════════════════════════════
+// UNIVERSAL "← Back to ___" BUTTON — added per explicit request (2026-12-19):
+// "there needs to be a go back to previous button added somewhere on pages
+// with out back buttons it can say back to "_______" whatever the page is."
+// Several specific drill-down views already have their own dedicated back
+// control (Deck Viewer/Study's own "← Back to Profile", the GFWL team
+// page's "← Back to <season>", Profile's own "← Back") — those are left
+// alone. This instead covers the general case at the one place EVERY
+// top-level tab switch already funnels through (switchTab itself), so it
+// works for every current and future tab automatically: a small floating
+// button, labeled with whichever tab you'll land back on, appears whenever
+// there's a different tab to go back to.
+// ══════════════════════════════════════════════════════════════════════
+const _TAB_DISPLAY_NAMES = {
+  home: 'Home', scraper: 'Replay Scraper', profiles: 'Profiles', deck: 'Deck Viewer',
+  rps: 'RPS Analysis', study: 'Study', formatdata: 'Format Data', topcards: 'Top Cards',
+  leaderboard: 'Leaderboard', powerrankings: 'Power Rankings', ingame: 'In-Game Tools',
+  gfwl: 'GFWL Archive', events: 'Events', admin: 'Admin',
+};
+let _navHistoryStack = [];
+let _navCurrentTab = null;
+function _ensureGlobalBackBtn() {
+  let btn = document.getElementById('global-back-btn');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'global-back-btn';
+    btn.onclick = goBackToPreviousPage;
+    btn.style.cssText = 'position:fixed;bottom:16px;left:16px;z-index:9000;background:var(--card2,#15151f);border:1px solid var(--border,#333);color:var(--muted,#8a8a9a);font-family:monospace;font-size:11px;padding:6px 14px;border-radius:20px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.45);display:none';
+    document.body.appendChild(btn);
+  }
+  return btn;
+}
+function _updateGlobalBackBtn() {
+  const btn = _ensureGlobalBackBtn();
+  const prev = _navHistoryStack[_navHistoryStack.length - 1];
+  if (prev && prev !== _navCurrentTab) {
+    btn.textContent = '← Back to ' + (_TAB_DISPLAY_NAMES[prev] || prev);
+    btn.style.display = 'block';
+  } else {
+    btn.style.display = 'none';
+  }
+}
+function goBackToPreviousPage() {
+  const prev = _navHistoryStack.pop();
+  _updateGlobalBackBtn();
+  if (!prev) return;
+  switchTab(prev, _navBtnForTab(prev));
+}
+
 function switchTab(name, btn, skipPushState) {
+  // Record where we're coming FROM (not the destination) so the button
+  // above always offers "back to the tab you were just on" — capped so an
+  // all-day session doesn't grow this forever.
+  if (_navCurrentTab && _navCurrentTab !== name) {
+    _navHistoryStack.push(_navCurrentTab);
+    if (_navHistoryStack.length > 20) _navHistoryStack.shift();
+  }
+  _navCurrentTab = name;
+  _updateGlobalBackBtn();
   // Keep mobile dropdown in sync
   const mobileSel = document.getElementById('nav-mobile-sel');
   if (mobileSel && mobileSel.value !== name) mobileSel.value = name;
@@ -8700,7 +8760,7 @@ async function gfwlOpenPlayerProfile(season, teamName, playerName, seasonReplays
       typeEl.style.cssText = 'font-size:10px;border:1px solid var(--green);color:var(--green);border-radius:3px;padding:0 5px';
       typeEl.textContent = deck.deckTypeOverride || '?';
       row.appendChild(codeEl); row.appendChild(typeEl);
-      if (deck.ydkData || deck.deckUrl) {
+      if (deck.ydkData || deck.hasYdk || deck.deckUrl) {
         const vBtn = document.createElement('button');
         vBtn.textContent = 'View Deck';
         vBtn.style.cssText = 'background:var(--blue);color:#fff;border:none;font-family:monospace;font-size:10px;padding:2px 7px;border-radius:3px;cursor:pointer;margin-left:auto';
@@ -10907,6 +10967,7 @@ async function selectPlayerBatches(ids) {
     if (addBtn) addBtn.style.display = 'block';
     const cleanBtn = document.getElementById('clean-batch-btn');
     if (cleanBtn) cleanBtn.style.display = 'block';
+    _gateAdminOnlyImportButtons();
     const profileBtn = document.getElementById('deck-goto-profile-btn');
     if (profileBtn) profileBtn.style.display = primary.isTemp ? 'none' : 'inline-block';
     st('Loaded: '+primary.player+' ('+mergedReplays.length+' replays)', 'var(--green)');
@@ -10937,6 +10998,7 @@ async function selectBatch(id) {
     const addBtn = document.getElementById('add-to-batch-btn');
     if (addBtn) addBtn.style.display = 'block';
     const _cb = document.getElementById('clean-batch-btn'); if (_cb) _cb.style.display = 'block';
+    _gateAdminOnlyImportButtons();
     const _dcb = document.getElementById('deck-clean-btn'); if (_dcb) _dcb.style.display = '';
   } catch(e) { st('Failed to load batch', 'var(--red)'); }
 }
@@ -11255,7 +11317,16 @@ async function go() {
     // worked.
     const _existingEntry = (_activeBatch.replays||[]).find(r => _replayCoreId(r.replayId) === _replayCoreId(_idNow));
     if (_existingEntry && !replayNeedsRetry(_existingEntry)) {
-      const _newLabel = _idEventMap[_idNow];
+      // Falls back to the single batch-level Event Label field (same as the
+      // NEW-replay save path below, e.g. _replayEventLabel at its own
+      // "_idEventMap[result.id] || _batchEventLabel" line) when this
+      // specific pasted row has no inline per-row label of its own — without
+      // this, typing a label into that one field (instead of inline in the
+      // pasted URL text) silently never reached the priority-outrank check
+      // for a replay that was already saved, so a higher-priority label
+      // (e.g. a GFWL "S10: WK 2") typed there could never promote an
+      // already-saved lower-priority one (e.g. "DBLADDER-2026").
+      const _newLabel = _idEventMap[_idNow] || _batchEventLabel;
       const _newDate  = _idDateMap[_idNow];
       let _didUpdate = false;
       const _newLabelOutranks = !!_newLabel && _eventTagPriorityRank(_newLabel) > _eventTagPriorityRank(_existingEntry.eventLabel);
@@ -13576,6 +13647,375 @@ async function flEventImportRun() {
   // log stays reviewable (reopen the modal, or just use the toolbar that's
   // already on screen) until the next import run replaces it.
   _flEventImportLastLog.finishedAt = Date.now();
+}
+
+// ── Import from TimeWizard Games (GFWL/EFWL league matches) ─────────────────
+// TimeWizard Games (timewizard.games) runs the Goat Format War League (GFWL)
+// — "Season <N>" containers, each split into "Week <N>" rounds (plus
+// Wildcard/Quarterfinals/Semifinals/Finals playoff rounds). This app labels
+// those events "S<N>: WK <N>" (or "S<N>: <PlayoffRound>"), per explicit
+// instruction — NOT "Season N: Week N" spelled out, and NOT TWG's own
+// internal "Week N" round field used bare.
+//
+// Unlike Format Library/Uncle Mike's (one DT player + their own username,
+// fetched live via a site this sandbox can reach), TimeWizard Games's actual
+// match data is undocumented-API/JS-app-only and was only ever reachable
+// during development through an authenticated, already-signed-in browser
+// session — there is no confirmed way for server.js (or a plain fetch from
+// this app's own origin) to pull it live without a stored TWG session,
+// which is a real architecture decision (new credential storage, same
+// category as DuelingBook's for DB Ladder) that needs its own explicit
+// sign-off before any server.js work happens. So, for now, this tool works
+// off a PASTE of the rendered Matches table's text — copy the visible
+// "Schedule & results" table (League tab → Matches, with League + Season
+// filtered to what you want) straight out of your own browser and paste it
+// below. Nothing here calls timewizard.games directly.
+//
+// Also unlike FL/UM (one player, their own matches), one TWG paste covers
+// MANY players' matches in one shot (a whole week of GFWL), so the
+// single-dtplayer-field pattern those two tools use doesn't fit. Instead:
+// every unique player name found in the pasted rows is checked against the
+// existing player registry (exact name or alias match, case-insensitive —
+// see window._playerRegistry); anyone with a hit is resolved silently, and
+// anyone WITHOUT one is surfaced for an explicit decision before any import
+// runs — exactly what was asked for ("if a player does not have a profile
+// give a warning and ask me what i want to do before hand"). No name is
+// ever silently auto-vivified into a brand-new profile the way a direct
+// POST /api/matches/manual call would otherwise do via
+// findOrCreateBatchForPlayerName.
+//
+// Imports land as manual match entries (POST /api/matches/manual — see that
+// route's own comments) rather than through the real-replay pipeline,
+// because TWG's rendered table text doesn't carry the DuelingBook replay
+// link (confirmed absent from the backing JSON API's fields too — only the
+// rendered page's "Watch" links have it, and those are hrefs, which a plain
+// text copy/paste doesn't preserve). Score, decks (TWG tracks these
+// natively — a nice bonus over a typical manual entry), teams, and the
+// actual per-match date are all still captured faithfully; only the replay
+// video link itself is left blank. A future version could enrich this with
+// real replay links if an admin pastes them in separately, but that's not
+// required for the match record itself to be correct and complete.
+
+const TWG_ROUND_RE = /^(Week\s*\d+|Wildcard|Quarterfinals|Semifinals|Finals)$/i;
+const TWG_DATE_RE = /^\d{1,2}\/\d{1,2}\/\d{4},\s*\d{1,2}:\d{2}(:\d{2})?\s*[AP]M$/i;
+const TWG_SCORE_RE = /^(\d+)\s*[–-]\s*(\d+)$/;
+const TWG_WON_RE = /^(.+?)\s+won$/i;
+const TWG_SEASON_RE = /S\s*(\d+)/i;
+
+// TWG "Round" → this app's label suffix. "Week 3" -> "WK 3"; a playoff round
+// name (Semifinals etc.) is kept as-is, since there's no "week" to abbreviate.
+function twgRoundToLabelSuffix(round) {
+  const wk = round.match(/^Week\s*(\d+)$/i);
+  return wk ? ('WK ' + wk[1]) : round.trim();
+}
+
+// Extracts real DuelingBook replay links, in document order, from the raw
+// HTML of a pasted selection. The ▷ Watch link IS present in TWG's own page
+// — it's just absent from both the backing JSON API and from a plain-TEXT
+// copy/paste (confirmed during investigation: a text-only paste loses the
+// href entirely, same as get_page_text-style extraction does). Pasting into
+// a contenteditable element instead of a plain <textarea> preserves the
+// clipboard's HTML representation, which still has the real <a href> tags —
+// this just has to go pull them back out.
+function twgExtractReplayLinks(html) {
+  const re = /href=["'](https?:\/\/(?:www\.)?duelingbook\.com\/replay\?id=[^"']+)["']/gi;
+  const links = []; let m;
+  while ((m = re.exec(String(html || '')))) links.push(m[1]);
+  return links;
+}
+
+// Pure parser — no DOM, no fetch — so it can be unit-tested directly.
+// Anchors on the date/timestamp line (always present, always this exact
+// shape) rather than assuming a fixed line count per row, since "Best of
+// X"/round naming/whether a replay is linked at all can all vary row to
+// row. Returns { rows, problems } — problems are rows that didn't have a
+// complete, playable result yet (scheduled/pending matches, or anything
+// that didn't match the expected shape) and are reported back rather than
+// silently dropped. `replayLinks` (optional) is the array from
+// twgExtractReplayLinks(), assigned in order to each row that actually has
+// a "Watch" link — a row with no replay (a manual/forfeited result on TWG's
+// own side) simply gets no link, rather than an off-by-one wrong one.
+function twgParseMatchesText(raw, replayLinks) {
+  const links = Array.isArray(replayLinks) ? replayLinks : [];
+  let linkIdx = 0;
+  const lines = String(raw || '').split(/\r?\n/).map(l => l.trim()).filter(l => l.length);
+  const starts = [];
+  lines.forEach((l, i) => { if (TWG_DATE_RE.test(l)) starts.push(i); });
+  const rows = [], problems = [];
+  for (let k = 0; k < starts.length; k++) {
+    const begin = starts[k], end = (k + 1 < starts.length) ? starts[k + 1] : lines.length;
+    const block = lines.slice(begin, end);
+    if (block.length < 11) { problems.push({ dateStr: block[0], reason: 'Row too short to parse (' + block.length + ' lines) — copy likely got cut off mid-row.' }); continue; }
+    const dateStr = block[0];
+    const player1 = block[2], team1 = block[3], deck1 = block[4];
+    const player2 = block[7], team2 = block[8], deck2 = block[9];
+    let season = null, round = null, winner = null, scoreA = null, scoreB = null, hasWatch = false;
+    for (let i = 11; i < block.length; i++) {
+      const l = block[i]; let m;
+      if (/^(League|Website leagues?|Historical seasons?)\s*•/i.test(l)) { m = l.match(TWG_SEASON_RE); if (m) season = parseInt(m[1], 10); continue; }
+      if (TWG_ROUND_RE.test(l)) { round = l.replace(/\s+/g, ' ').trim(); continue; }
+      if ((m = l.match(TWG_WON_RE))) { winner = m[1].trim(); continue; }
+      if ((m = l.match(TWG_SCORE_RE))) { scoreA = parseInt(m[1], 10); scoreB = parseInt(m[2], 10); continue; }
+      if (/^Watch$/i.test(l)) { hasWatch = true; continue; }
+    }
+    if (season == null || round == null || winner == null || scoreA == null || scoreB == null) {
+      problems.push({ dateStr, player1, player2, reason: 'No completed result yet (scheduled/pending match, shown as "—" or similar), or row format not recognized.' });
+      continue;
+    }
+    // Score is always [player1's score, player2's score] regardless of who
+    // won (confirmed against real TWG data) — winner name is kept only as a
+    // cross-check, not used to assign scores.
+    const winnerIsP1 = winner.toLowerCase() === player1.toLowerCase();
+    const winnerIsP2 = winner.toLowerCase() === player2.toLowerCase();
+    const winnerMismatch = !winnerIsP1 && !winnerIsP2;
+    const scoresAgreeWithWinner = (scoreA > scoreB && winnerIsP1) || (scoreB > scoreA && winnerIsP2);
+    const replayUrl = hasWatch ? (links[linkIdx++] || '') : '';
+    rows.push({
+      dateStr, season, round, labelSuffix: twgRoundToLabelSuffix(round),
+      player1, team1, deck1, player2, team2, deck2,
+      scoreA, scoreB, winner, hasWatch, replayUrl,
+      flagged: winnerMismatch || !scoresAgreeWithWinner,
+    });
+  }
+  return { rows, problems };
+}
+
+// Exact-name-or-alias lookup against the already-loaded player registry —
+// same matching convention used everywhere else in this app (keyed
+// lower-cased canonical name; aliases compared case-insensitively). No
+// fuzzy/similar-name guessing here on purpose — anything that isn't an
+// exact hit is surfaced to the admin instead (see the block comment above).
+function twgResolvePlayer(name) {
+  const key = (name || '').trim().toLowerCase();
+  if (!key) return null;
+  const reg = window._playerRegistry || {};
+  if (reg[key]) return { resolved: true, canonicalName: reg[key].name || name };
+  const hit = Object.values(reg).find(p => (p.aliases || []).some(a => (a || '').trim().toLowerCase() === key));
+  if (hit) return { resolved: true, canonicalName: hit.name };
+  return { resolved: false, canonicalName: null };
+}
+
+let _twgState = null; // { rows, problems, decisions: { [lowerName]: {action:'create'|'map'|'skip', mapTo?} } }
+
+function openTWGImport() {
+  if (!isAdminRole(_userRole)) { st('Admins only', 'var(--red)'); return; }
+  const existing = document.getElementById('twg-import-overlay');
+  if (existing) existing.remove();
+  _twgState = null;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'twg-import-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:680px;width:100%;display:flex;flex-direction:column;gap:12px;max-height:88vh;overflow-y:auto;font-family:monospace';
+  let seasonBoxes = '';
+  for (let s = 10; s >= 1; s--) {
+    seasonBoxes += `<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text);margin-right:8px;cursor:pointer">
+      <input type="checkbox" class="twg-season-cb" value="${s}" ${s === 10 ? 'checked' : ''}/> S${s}
+    </label>`;
+  }
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px">
+      <span style="font-weight:bold;font-size:13px;color:var(--purple,#a78bfa)">📥 Import from TimeWizard Games</span>
+      <button onclick="document.getElementById('twg-import-overlay').remove()" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5">
+      Paste the "Schedule &amp; results" table from TimeWizard Games (League → Matches, with League set to Goat Format War League and Season filtered to what you're importing) — select the whole table (from the first date through the last ▷ Watch link), copy, then click the box below and paste. Pasting it here (not into a plain text field) is what lets the ▷ Watch replay links come through along with the rest of the row data — paste somewhere else first and they'll be lost. Only checked seasons below are imported; everything else in the paste is ignored. If a page has more than 50 matches, repeat for each page (Next) and paste each separately. Any player with no matching Duel Tools profile will be flagged for you to decide on before anything is saved — nothing is auto-created silently. Rows with no result yet (scheduled/pending, shown as "—" or similar) are automatically skipped.
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <div>
+        <div style="color:var(--muted);font-size:10px;margin-bottom:4px">FORMAT</div>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;margin-right:10px"><input type="radio" name="twg-format" value="goat" checked/> Goat</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)" title="Coming soon"><input type="radio" name="twg-format" value="edison" disabled/> Edison (soon)</label>
+      </div>
+    </div>
+    <div>
+      <div style="color:var(--muted);font-size:10px;margin-bottom:4px">SEASONS TO IMPORT (from the paste)</div>
+      <div>${seasonBoxes}</div>
+    </div>
+    <div id="twg-paste-inp" contenteditable="true" data-twg-placeholder="Click here, then paste (Ctrl+V / Cmd+V) the copied TWG table..." style="width:100%;min-height:160px;max-height:300px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:8px;border-radius:6px;outline:none;overflow-y:auto;white-space:pre-wrap;box-sizing:border-box"></div>
+    <style>#twg-paste-inp:empty:before{content:attr(data-twg-placeholder);color:var(--muted)}</style>
+    <button onclick="twgRunPreview()" class="btn-go" style="font-size:13px;padding:10px">🔍 Parse &amp; Preview</button>
+    <div id="twg-import-status" style="font-size:12px;color:var(--muted)"></div>
+    <div id="twg-import-preview" style="display:none;flex-direction:column;gap:10px"></div>
+    <div id="twg-import-progress" style="display:none;flex-direction:column;gap:3px;max-height:220px;overflow-y:auto;background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:10px"></div>
+  `;
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+}
+
+function twgRunPreview() {
+  const pasteEl = document.getElementById('twg-paste-inp');
+  // innerText (not textContent) linearizes the pasted DOM the way a real
+  // on-screen read would — blank/whitespace-only nodes collapse, block-level
+  // elements get their own line — closely matching the line-per-field shape
+  // the parser expects. The raw innerHTML is kept separately purely to pull
+  // real <a href> replay links back out (see twgExtractReplayLinks) — lost
+  // entirely once content becomes plain text.
+  const raw = pasteEl ? pasteEl.innerText : '';
+  const replayLinks = twgExtractReplayLinks(pasteEl ? pasteEl.innerHTML : '');
+  const statusEl = document.getElementById('twg-import-status');
+  const previewEl = document.getElementById('twg-import-preview');
+  const checkedSeasons = new Set([...document.querySelectorAll('.twg-season-cb:checked')].map(el => parseInt(el.value, 10)));
+  if (!raw.trim()) { statusEl.textContent = 'Paste the Matches table first.'; statusEl.style.color = 'var(--red)'; return; }
+  if (!checkedSeasons.size) { statusEl.textContent = 'Check at least one season to import.'; statusEl.style.color = 'var(--red)'; return; }
+
+  const { rows: allRows, problems } = twgParseMatchesText(raw, replayLinks);
+  const rows = allRows.filter(r => checkedSeasons.has(r.season));
+  const skippedBySeasonFilter = allRows.length - rows.length;
+  const rowsWithReplay = rows.filter(r => r.replayUrl).length;
+
+  if (!rows.length) {
+    statusEl.innerHTML = `Parsed 0 usable matches for the checked season(s) (${[...checkedSeasons].sort((a,b)=>b-a).map(s=>'S'+s).join(', ')}).` +
+      (skippedBySeasonFilter ? ` ${skippedBySeasonFilter} row(s) were parsed but belong to an unchecked season.` : '') +
+      (problems.length ? ` ${problems.length} row(s) had no completed result yet or didn't match the expected format.` : '');
+    statusEl.style.color = 'var(--amber)';
+    previewEl.style.display = 'none';
+    return;
+  }
+
+  // Resolve every unique player name against the existing registry.
+  const uniqueNames = [...new Set(rows.flatMap(r => [r.player1, r.player2]))];
+  const resolution = {}; // lowerName -> { canonicalName } | null (unresolved)
+  uniqueNames.forEach(n => {
+    const res = twgResolvePlayer(n);
+    resolution[n.toLowerCase()] = res.resolved ? res.canonicalName : null;
+  });
+  const unresolvedNames = uniqueNames.filter(n => resolution[n.toLowerCase()] === null);
+
+  const decisions = {};
+  unresolvedNames.forEach(n => { decisions[n.toLowerCase()] = { action: 'create' }; });
+
+  _twgState = { rows, problems, resolution, decisions, uniqueNames, checkedSeasons };
+
+  statusEl.textContent = `Parsed ${rows.length} match(es) across ${[...checkedSeasons].sort((a,b)=>b-a).map(s=>'S'+s).join(', ')}` +
+    ` — ${rowsWithReplay}/${rows.length} with a replay link captured` +
+    (skippedBySeasonFilter ? ` (${skippedBySeasonFilter} more parsed but outside the checked seasons)` : '') +
+    (problems.length ? `. ${problems.length} row(s) skipped — no result yet or unrecognized format.` : '.');
+  statusEl.style.color = 'var(--muted)';
+  twgRenderPreview();
+}
+
+function twgRenderPreview() {
+  const previewEl = document.getElementById('twg-import-preview');
+  if (!_twgState || !previewEl) return;
+  const { rows, resolution, decisions, uniqueNames } = _twgState;
+  const resolvedCount = uniqueNames.filter(n => resolution[n.toLowerCase()] !== null).length;
+  const unresolvedNames = uniqueNames.filter(n => resolution[n.toLowerCase()] === null);
+  const flaggedCount = rows.filter(r => r.flagged).length;
+  const noReplayCount = rows.filter(r => !r.replayUrl).length;
+
+  let html = `<div style="font-size:11px;color:var(--text)">
+    <b>${rows.length}</b> matches parsed &middot; <b style="color:var(--green)">${resolvedCount}</b> player(s) already have a profile &middot;
+    <b style="color:${unresolvedNames.length ? 'var(--amber)' : 'var(--green)'}">${unresolvedNames.length}</b> player(s) need a decision
+    ${flaggedCount ? `<br><span style="color:var(--red)">⚠ ${flaggedCount} row(s) had a winner/score mismatch during parsing — double-check these after import.</span>` : ''}
+    ${noReplayCount ? `<br><span style="color:var(--muted)">ℹ ${noReplayCount} row(s) will import with no replay link — either TWG shows none for that match, or the paste didn't carry it (pasting into a plain text box instead of this box loses links entirely).</span>` : ''}
+  </div>`;
+
+  if (unresolvedNames.length) {
+    html += `<div style="display:flex;flex-direction:column;gap:8px;border:1px solid var(--amber);border-radius:8px;padding:10px">
+      <div style="font-size:12px;font-weight:bold;color:var(--amber)">⚠ No existing Duel Tools profile found for:</div>`;
+    unresolvedNames.forEach(n => {
+      const key = n.toLowerCase();
+      const twgSearchUrl = 'https://timewizard.games/league?format=goat&tab=players&season=all&leagueId=all&q=' + encodeURIComponent(n);
+      html += `<div style="display:flex;flex-direction:column;gap:5px;border-bottom:1px solid var(--border);padding-bottom:8px" data-twg-player="${_escapeHtml(key)}">
+        <div style="font-size:12px;color:var(--text)"><b>${_escapeHtml(n)}</b> &middot; <a href="${twgSearchUrl}" target="_blank" style="color:var(--blue);font-size:10px">view/search on TimeWizard Games ↗</a></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px">
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="create" checked onchange="twgSetDecision('${_escapeHtml(key)}','create')"/> Create new profile "${_escapeHtml(n)}"</label>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="map" onchange="twgSetDecision('${_escapeHtml(key)}','map')"/> Map to existing profile:</label>
+          <input type="text" placeholder="existing player name..." id="twg-map-inp-${_cssEscapeId(key)}" oninput="twgSetDecision('${_escapeHtml(key)}','map',this.value)" style="font-size:11px;padding:3px 6px;width:160px"/>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="twg-decision-${_cssEscapeId(key)}" value="skip" onchange="twgSetDecision('${_escapeHtml(key)}','skip')"/> Skip this player's matches</label>
+        </div>
+      </div>`;
+    });
+    html += `</div>`;
+  }
+
+  html += `<button onclick="twgRunImport()" class="btn-go" style="font-size:13px;padding:10px">✔ Import ${rows.length} Match(es)</button>`;
+  previewEl.innerHTML = html;
+  previewEl.style.display = 'flex';
+}
+
+function twgSetDecision(key, action, mapToValue) {
+  if (!_twgState) return;
+  if (action === 'map') {
+    _twgState.decisions[key] = { action: 'map', mapTo: (mapToValue || '').trim() };
+  } else {
+    _twgState.decisions[key] = { action };
+  }
+}
+
+async function twgRunImport() {
+  if (!_twgState) return;
+  const { rows, resolution, decisions, uniqueNames } = _twgState;
+  const unresolvedNames = uniqueNames.filter(n => resolution[n.toLowerCase()] === null);
+
+  // Validate every unresolved player has an actual decision (a "map" choice
+  // needs a non-empty target name typed in) before anything is sent.
+  for (const n of unresolvedNames) {
+    const d = decisions[n.toLowerCase()];
+    if (!d || !d.action) { st('Decide what to do with "' + n + '" first.', 'var(--red)'); return; }
+    if (d.action === 'map' && !d.mapTo) { st('Type the existing profile name to map "' + n + '" to.', 'var(--red)'); return; }
+  }
+
+  // Resolve final canonical name for every player name seen.
+  const finalName = {}; // lowerName -> name to actually use, or null if skipped
+  uniqueNames.forEach(n => {
+    const key = n.toLowerCase();
+    const reg = resolution[key];
+    if (reg !== null) { finalName[key] = reg; return; }
+    const d = decisions[key];
+    if (d.action === 'skip') finalName[key] = null;
+    else if (d.action === 'map') finalName[key] = d.mapTo;
+    else finalName[key] = n; // create — use the TWG spelling as-is
+  });
+
+  const progressEl = document.getElementById('twg-import-progress');
+  progressEl.style.display = 'flex';
+  progressEl.innerHTML = '';
+  const log = (html, color) => {
+    const line = document.createElement('div');
+    line.style.cssText = 'font-size:11px;color:' + (color || 'var(--muted)');
+    line.innerHTML = html;
+    progressEl.appendChild(line);
+    progressEl.scrollTop = progressEl.scrollHeight;
+  };
+
+  const toImport = rows.filter(r => finalName[r.player1.toLowerCase()] && finalName[r.player2.toLowerCase()]);
+  const skippedForPlayer = rows.length - toImport.length;
+  log('Starting import of ' + toImport.length + ' match(es)' + (skippedForPlayer ? ' (' + skippedForPlayer + ' skipped — involved a skipped player)' : '') + '...', 'var(--text)');
+
+  let done = 0, failed = 0;
+  const CHUNK = 5;
+  for (let i = 0; i < toImport.length; i += CHUNK) {
+    const chunk = toImport.slice(i, i + CHUNK);
+    await Promise.all(chunk.map(async r => {
+      const playerA = finalName[r.player1.toLowerCase()];
+      const playerB = finalName[r.player2.toLowerCase()];
+      const eventId = 'S' + r.season + ': ' + r.labelSuffix;
+      try {
+        const res = await fetch(API + '/matches/manual', {
+          method: 'POST', headers: authHeaders(),
+          body: JSON.stringify({
+            playerA, playerB, eventId,
+            deckA: r.deck1 || '', deckB: r.deck2 || '',
+            scoreA: r.scoreA, scoreB: r.scoreB,
+            manualForfeit: false, didNotOccur: false,
+            note: 'Imported from TimeWizard Games — ' + (r.team1 || '?') + ' vs ' + (r.team2 || '?') + ' — ' + r.dateStr,
+            replayUrl: r.replayUrl || '',
+          })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || !d.ok) { failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + '): ' + _escapeHtml(d.error || 'failed'), 'var(--red)'); return; }
+        done++; log('✓ ' + _escapeHtml(playerA) + ' ' + r.scoreA + '-' + r.scoreB + ' ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + ')', 'var(--green)');
+      } catch (e) { failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': ' + _escapeHtml(e.message || 'network error'), 'var(--red)'); }
+    }));
+  }
+  log('Done — ' + done + ' imported, ' + failed + ' failed' + (skippedForPlayer ? ', ' + skippedForPlayer + ' skipped' : '') + '.', 'var(--text)');
+  st('TimeWizard Games import finished — ' + done + ' match(es) added.', failed ? 'var(--amber)' : 'var(--green)');
+  invalidateReplayDataCaches();
 }
 
 // ── Auto-import from DuelingBook save prompt (deep link) ─────────────────────
@@ -22803,8 +23243,10 @@ function _decodeYdkText(ydkData) {
 // counts under a since-updated entry.
 const _decklistCountsCache = new WeakMap();
 async function getDecklistCardCounts(entry) {
-  if (!entry || !entry.ydkData) return null;
+  if (!entry || (!entry.ydkData && !entry.hasYdk)) return null;
   if (_decklistCountsCache.has(entry)) return _decklistCountsCache.get(entry);
+  await ensureYdkData(entry);
+  if (!entry.ydkData) { _decklistCountsCache.set(entry, null); return null; }
   const passcodes = parseYDK(_decodeYdkText(entry.ydkData));
   if (!passcodes.length) { _decklistCountsCache.set(entry, null); return null; }
   await lookupPasscodeNames([...new Set(passcodes)]);
@@ -24525,45 +24967,30 @@ function studyAllEventKeysForPlayer(records) {
   return sortEventKeysWithGroups(Object.keys(groups), groups);
 }
 
-// Default selection when a player's Study page first opens — matches the
-// OLD hardcoded S10/S9/S8/2026/2027 default as closely as possible now that
-// filtering is per-event rather than per-bucket, PLUS always including any
-// event that's been given a manual date. Per explicit request (2026-12-11):
-// "id prefer the non manual catalogged dates and the settings we had before
-// to be the default... so s10/9/8 + 2026 + 2027 + manual dated data on by
-// default." Two independent signals per non-season event key:
-//   1. CATALOG year match — getEventDate(code) (official DuelingBook Format
-//      Library catalog ONLY, no yearOverride fallback) resolves to 2026 or
-//      2027 for at least one replay under this event. These are the exact
-//      two literal years the old fixed default used — NOT "this year/last
-//      year" computed from today's date (that was a bug in an earlier
-//      version of this function: today being Dec 2026 made "last year"
-//      resolve to 2025, silently dropping 2027 from the default).
-//   2. MANUAL override present — at least one replay under this event has a
-//      yearOverride set at all, regardless of which year it names. This is
-//      the "manual dated data on by default" part: an event the user has
-//      taken the time to hand-date (the exact case the catalog-only check
-//      above can't see) should surface by default rather than requiring an
-//      extra click every time.
-// An event matching EITHER signal defaults on. Anything with no catalog
-// date in 2026/2027 and no manual override at all still shows as its own
-// toggle — it just starts OFF.
-const STUDY_DEFAULT_CATALOG_YEARS = ['2026', '2027'];
+// Default selection when a player's Study page first opens. Per explicit
+// request (2026-12-19): "by default all these events should be checked off,
+// only recent events with data occurring in the last 3 months should be
+// clicked on by default" — this SUPERSEDES the earlier (2026-12-11)
+// "S10/9/8 + 2026 + 2027 + manual dated data" hardcoded-years default below,
+// which kept whole stale seasons/years checked on long after they'd actually
+// gone quiet (e.g. all of calendar 2026 stayed on even in December, and the
+// top-3-by-season-NUMBER rule had no way to notice a season had ended).
+// A key defaults ON now only when at least one of this player's records in
+// it falls within an actual rolling 3-month window — reusing
+// _recordMatchesYear(r, 'last3m') (Format Data's own "Last 3 Months" filter,
+// see its own comment) rather than inventing a second date-recency rule:
+// same GFWL-season-midpoint proxy (_approxGfwlSeasonDate) for season keys,
+// same Format Library catalog date for regular event keys, same "no
+// resolvable date = excluded, never guessed into recent" bias. A manual
+// yearOverride is already folded into getRecordSortDate/_recordMatchesYear
+// via that proxy where applicable; it no longer unconditionally forces a key
+// on by itself.
 function studyDefaultFilterKeysForPlayer(allKeys, records) {
-  const seasons = allKeys.filter(isGFWLSeason).sort((a,b) => gfwlSeasonNum(b) - gfwlSeasonNum(a));
-  const defaultSeasons = seasons.slice(0, 3);
-  const defaultEvents = allKeys.filter(k => {
-    if (isGFWLSeason(k)) return false;
-    for (const r of records || []) {
-      if ((eventGroupKey(r.eventLabel||'') || 'Untagged') !== k) continue;
-      if (r.yearOverride) return true; // manual date present — always default on
-      const code = eventGroupKey(r.eventLabel||'');
-      const catalogDate = code ? getEventDate(code) : null;
-      if (catalogDate && STUDY_DEFAULT_CATALOG_YEARS.includes(catalogDate.slice(0,4))) return true;
-    }
-    return false;
+  const recentKeys = new Set();
+  (records || []).forEach(r => {
+    if (_recordMatchesYear(r, 'last3m')) recentKeys.add(eventGroupKey(r.eventLabel||'') || 'Untagged');
   });
-  const picked = [...defaultSeasons, ...defaultEvents];
+  const picked = allKeys.filter(k => recentKeys.has(k));
   return picked.length ? picked : allKeys.slice(0, 1); // never start with nothing selected
 }
 
@@ -24646,7 +25073,7 @@ function studyDeckCounts(records) {
 // page now — previously a hardcoded "2026-2027" rule), backfilling from
 // outside that set if fewer than 6 match it. ─────────────────────────────
 function studyPickRecentEventDecklists(evDecks, filterKeys) {
-  const withDecks = (evDecks||[]).filter(d => d && d.code && (d.ydkData || d.deckUrl || d.deckId));
+  const withDecks = (evDecks||[]).filter(d => d && d.code && (d.ydkData || d.hasYdk || d.deckUrl || d.deckId));
   const sorted = [...withDecks].sort((a,b) => compareRecordsRecentFirst({eventLabel:a.code}, {eventLabel:b.code}));
   const isRecent = d => { const k = studyRecordFilterKey({eventLabel:d.code||''}); return k && filterKeys && filterKeys.has(k); };
   const recent = sorted.filter(isRecent);
@@ -24750,11 +25177,15 @@ async function studyBuildExpectedDecklist(playerName, deckType, records, oppDeck
   // decklist(s) here and build Main/Side entirely from replay inference;
   // that's expected, not a bug.
   const evDecks = getEventDecks(playerName).filter(d => {
-    if ((d.deckTypeOverride||'') !== deckType || !d.ydkData) return false;
+    if ((d.deckTypeOverride||'') !== deckType || (!d.ydkData && !d.hasYdk)) return false;
     if (!filterKeys) return true;
     const k = studyRecordFilterKey({ eventLabel: d.code||'' });
     return k && filterKeys.has(k);
   });
+  // Resolve real ydkData for any of these that only carry the lightweight
+  // hasYdk marker (see ensureYdkData / the trimmed GET /api/players
+  // response in server.js) before the decode pass below.
+  if (evDecks.length) await Promise.all(evDecks.map(d => ensureYdkData(d, playerName)));
 
   const cand = {}; // lowercase name -> { name, id, qty, deckMainCount, deckSideCount, inferredMainScore, inferredSideScore }
   function touch(key, name, id) {
@@ -25480,9 +25911,24 @@ async function renderStudyPage() {
         builderOut.appendChild(Object.assign(document.createElement('div'), { style:'color:var(--dim);font-size:11px', textContent:'No tracked replays have reached Game 2 or 3 for this deck'+(_studyState.oppDeckFilter?' vs '+_escapeHtml(_studyState.oppDeckFilter):'')+' yet.' }));
         return;
       }
-      studyTileRow(builderOut, 'GAME 2/3 DECKLIST ('+built.deckTotal+'/'+STUDY_MAIN_TARGET+')', built.deck.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
+      // Same two-column layout as the normal Expected Decklist above (see
+      // its own comment): the up-to-40-card deck (4 rows of 10 at this
+      // tile size) in a 630px-wide left column, "Also Seen" moved into a
+      // right column alongside it instead of stacked below — per explicit
+      // request (2026-12-19), this mode was the one place still stacking
+      // everything full-width in one column.
+      const g2g3Cols = document.createElement('div');
+      g2g3Cols.className = 'study-deck-cols';
+      g2g3Cols.style.cssText = 'display:grid;grid-template-columns:630px 1fr;gap:24px;align-items:start;margin-top:4px';
+      const g2g3MainCol = document.createElement('div');
+      const g2g3SideCol = document.createElement('div');
+      g2g3SideCol.style.cssText = 'border-left:1px solid var(--border);padding-left:24px';
+      g2g3Cols.appendChild(g2g3MainCol);
+      g2g3Cols.appendChild(g2g3SideCol);
+      builderOut.appendChild(g2g3Cols);
+      studyTileRow(g2g3MainCol, 'GAME 2/3 DECKLIST ('+built.deckTotal+'/'+STUDY_MAIN_TARGET+')', built.deck.map(c => ({ id:c.id, name:c.name, displayCount:c.qty })));
       if (built.possibleExtra.length) {
-        studyTileRow(builderOut, 'ALSO SEEN IN GAME 2/3 — lower representation', built.possibleExtra.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
+        studyTileRow(g2g3SideCol, 'ALSO SEEN IN GAME 2/3 — lower representation', built.possibleExtra.map(c => ({ id:c.id, name:c.name, displayCount:1 })));
       }
       const genBtn = document.createElement('button');
       genBtn.textContent = '🖼 Generate Decklist Image';
@@ -25571,94 +26017,80 @@ async function renderStudyPage() {
 // since this one's whole point is showing what's expected to be sided vs
 // mained, and carrying an explicit disclosure note when the reconstruction
 // couldn't fill every slot from real data.
-function studyRenderExpectedDecklistWindow(playerName, deckType, built) {
-  const SECTION_NAMES = ['MONSTERS', 'SPELLS', 'TRAPS', 'OTHER'];
-  function sectionHtml(cards) {
-    const bySection = [[], [], [], []];
-    cards.forEach(c => {
-      const cardType = c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : '';
-      bySection[cardTypeSortOrder(cardType)].push(c);
-    });
-    let html = '';
-    SECTION_NAMES.forEach((label, i) => {
-      const sec = bySection[i];
-      if (!sec.length) return;
-      const count = sec.reduce((a,c)=>a+c.qty,0);
-      const exp = []; sec.forEach(c => { for (let k=0;k<c.qty;k++) exp.push(c); });
-      const tiles = exp.map(c => {
-        const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
-        return imgId
-          ? '<img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover;margin:2px;vertical-align:top"/>'
-          : '<div style="width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box">'+_escapeHtml(c.name)+'</div>';
-      }).join('');
-      html += '<div style="margin-bottom:16px"><div style="font-size:13px;font-weight:700;color:#00e596;letter-spacing:2px;margin-bottom:6px">'+label+' ('+count+')</div><div style="line-height:0">'+tiles+'</div></div>';
-    });
-    return html || '<div style="color:#666;font-size:11px">None reconstructed.</div>';
-  }
+// Flat, deck-order tile grid — NOT grouped by card type (Monsters/Spells/
+// Traps/Other) the way this popup used to render. Per explicit request
+// (2026-12-19: "the generate expected decklist image should follow the same
+// rules" as the on-page layout), this now matches exactly what the Study
+// page itself already shows via studyTileRow/buildGrid: a plain grid of
+// tiles in the order `cards` was given, fixed at exactly 10 per row (71px
+// tile + 4px gap = 750px) so a full 40-card deck always reads as 4 rows of
+// 10 — the old per-type sectioning was the "ugly" part being reported, not
+// anything about the tile images themselves.
+function _studyFlatTileGridHtml(cards, perRow) {
+  const exp = []; cards.forEach(c => { for (let k=0;k<c.qty;k++) exp.push(c); });
+  if (!exp.length) return '<div style="color:#666;font-size:11px">None reconstructed.</div>';
+  const tiles = exp.map(c => {
+    const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
+    return imgId
+      ? '<img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover"/>'
+      : '<div style="width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:flex;align-items:center;justify-content:center;text-align:center;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box">'+_escapeHtml(c.name)+'</div>';
+  }).join('');
+  const gridStyle = perRow
+    ? 'display:grid;grid-template-columns:repeat('+perRow+',71px);gap:4px'
+    : 'display:flex;flex-wrap:wrap;gap:4px';
+  return '<div style="'+gridStyle+'">'+tiles+'</div>';
+}
 
+function studyRenderExpectedDecklistWindow(playerName, deckType, built) {
   const win = window.open('', '_blank', 'width=900,height=800');
   if (!win) { st('Allow popups', 'var(--amber)'); return; }
-  const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
+  const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:flex;align-items:center;justify-content:center;text-align:center;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
   const disclosure = (built.mainTotal<STUDY_MAIN_TARGET||built.sideTotal<STUDY_SIDE_TARGET)
     ? '<div style="color:#f5a623;font-size:11px;margin-bottom:12px">⚠ Incomplete reconstruction — Main '+built.mainTotal+'/'+STUDY_MAIN_TARGET+', Side '+built.sideTotal+'/'+STUDY_SIDE_TARGET+'. Based on '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s); not a confirmed decklist.</div>'
     : '<div style="color:#8a8a9a;font-size:11px;margin-bottom:12px">Reconstructed from '+built.sourceMatchCount+' tracked match(es) and '+built.sourceDecklistCount+' saved decklist(s) — a best-effort estimate, not a confirmed decklist.</div>';
-  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+_escapeHtml(playerName)+' — Expected '+_escapeHtml(deckType)+'</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:8px}@media print{.btn{display:none}body{padding:0}}</style></head><body>'+
+  const sideStack = _studyFlatTileGridHtml(built.side, null) +
+    (built.possibleSide && built.possibleSide.length
+      ? '<div style="font-size:12px;font-weight:700;color:#8a8a9a;letter-spacing:1px;margin:14px 0 6px">POSSIBLE SIDE CARDS — lower representation</div>' + _studyFlatTileGridHtml(built.possibleSide, null)
+      : '');
+  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+_escapeHtml(playerName)+' — Expected '+_escapeHtml(deckType)+'</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:8px}.cols{display:grid;grid-template-columns:750px 1fr;gap:24px;align-items:start}.sidecol{border-left:1px solid #333;padding-left:24px}@media print{.btn{display:none}body{padding:0}}</style></head><body>'+
     '<div class="hdr">📖 '+_escapeHtml(playerName)+' — Expected '+_escapeHtml(deckType)+'</div>'+
     disclosure+
     '<button class="btn" onclick="window.print()">Print / Save as Image</button>'+
-    '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')</div>'+
-    sectionHtml(built.main)+
-    '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin:18px 0 8px;border-bottom:1px solid #333;padding-bottom:4px">SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')</div>'+
-    sectionHtml(built.side)+
+    '<div class="cols">'+
+      '<div><div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">MAIN DECK ('+built.mainTotal+'/'+STUDY_MAIN_TARGET+')</div>'+_studyFlatTileGridHtml(built.main, 10)+'</div>'+
+      '<div class="sidecol"><div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">SIDE DECK ('+built.sideTotal+'/'+STUDY_SIDE_TARGET+')</div>'+sideStack+'</div>'+
+    '</div>'+
     '<script>'+fallbackScript+'<\/script></body></html>');
   win.document.close();
 }
 
 // Same printable-popup pattern as studyRenderExpectedDecklistWindow above,
-// for the G2/G3 (post-board) mode — one section instead of Main/Side, since
-// this `built` is already the single post-sideboard 40 for one matchup, not
-// a pre-board Main/Side split. sectionHtml is duplicated rather than shared
-// with studyRenderExpectedDecklistWindow's own copy (it's a nested function
-// there, not hoisted to outer scope) — same "don't touch working code to
-// extract a shared helper" call made elsewhere in this file.
+// for the G2/G3 (post-board) mode — one deck section instead of Main/Side,
+// since this `built` is already the single post-sideboard 40 for one
+// matchup, not a pre-board Main/Side split.
+// Same shared flat-grid helper (_studyFlatTileGridHtml, see
+// studyRenderExpectedDecklistWindow above) as the normal mode's popup — per
+// explicit request (2026-12-19), both "Generate ... Decklist Image" buttons
+// now render the same way the Study page itself already shows this data
+// (a plain tile grid, 10 per row for the main 40, no per-card-type
+// sectioning), not the old separately-sectioned layout.
 function studyRenderG2G3DecklistWindow(playerName, deckType, oppDeckFilter, built) {
-  const SECTION_NAMES = ['MONSTERS', 'SPELLS', 'TRAPS', 'OTHER'];
-  function sectionHtml(cards) {
-    const bySection = [[], [], [], []];
-    cards.forEach(c => {
-      const cardType = c.id && window._cardDataCache[c.id] ? window._cardDataCache[c.id].card_type : '';
-      bySection[cardTypeSortOrder(cardType)].push(c);
-    });
-    let html = '';
-    SECTION_NAMES.forEach((label, i) => {
-      const sec = bySection[i];
-      if (!sec.length) return;
-      const count = sec.reduce((a,c)=>a+c.qty,0);
-      const exp = []; sec.forEach(c => { for (let k=0;k<c.qty;k++) exp.push(c); });
-      const tiles = exp.map(c => {
-        const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
-        return imgId
-          ? '<img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover;margin:2px;vertical-align:top"/>'
-          : '<div style="width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box">'+_escapeHtml(c.name)+'</div>';
-      }).join('');
-      html += '<div style="margin-bottom:16px"><div style="font-size:13px;font-weight:700;color:#00e596;letter-spacing:2px;margin-bottom:6px">'+label+' ('+count+')</div><div style="line-height:0">'+tiles+'</div></div>';
-    });
-    return html || '<div style="color:#666;font-size:11px">None reconstructed.</div>';
-  }
-
   const win = window.open('', '_blank', 'width=900,height=800');
   if (!win) { st('Allow popups', 'var(--amber)'); return; }
-  const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:inline-flex;align-items:center;justify-content:center;text-align:center;vertical-align:top;margin:2px;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
+  const fallbackScript = "document.querySelectorAll('img[data-name]').forEach(function(img){img.onerror=function(){var n=document.createElement('div');n.style.cssText='width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:flex;align-items:center;justify-content:center;text-align:center;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box';n.textContent=img.getAttribute('data-name');img.replaceWith(n);};});";
   const matchupLabel = oppDeckFilter ? (' vs ' + _escapeHtml(oppDeckFilter)) : ' (all opponents combined)';
   const disclosure = built.deckTotal < STUDY_MAIN_TARGET
     ? '<div style="color:#f5a623;font-size:11px;margin-bottom:12px">⚠ Incomplete reconstruction — '+built.deckTotal+'/'+STUDY_MAIN_TARGET+'. Based on '+built.sourceGameCount+' tracked Game 2/3 (across '+built.sourceMatchCount+' match(es)); not a confirmed decklist. Built from Game 2/3 replay evidence only — no saved pre-board decklist is used here.</div>'
     : '<div style="color:#8a8a9a;font-size:11px;margin-bottom:12px">Reconstructed from '+built.sourceGameCount+' tracked Game 2/3 (across '+built.sourceMatchCount+' match(es)) — a best-effort estimate, not a confirmed decklist.</div>';
-  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+_escapeHtml(playerName)+' — '+_escapeHtml(deckType)+' Game 2/3</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:8px}@media print{.btn{display:none}body{padding:0}}</style></head><body>'+
+  const hasExtra = built.possibleExtra && built.possibleExtra.length;
+  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+_escapeHtml(playerName)+' — '+_escapeHtml(deckType)+' Game 2/3</title><style>body{background:#06060c;margin:0;padding:20px;font-family:monospace}.btn{background:#00e596;color:#050508;border:none;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:16px;display:block}.hdr{color:#f5a623;font-size:16px;font-weight:700;letter-spacing:2px;margin-bottom:8px}.cols{display:grid;grid-template-columns:750px 1fr;gap:24px;align-items:start}.sidecol{border-left:1px solid #333;padding-left:24px}@media print{.btn{display:none}body{padding:0}}</style></head><body>'+
     '<div class="hdr">📖 '+_escapeHtml(playerName)+' — '+_escapeHtml(deckType)+' Game 2/3'+matchupLabel+'</div>'+
     disclosure+
     '<button class="btn" onclick="window.print()">Print / Save as Image</button>'+
-    '<div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">GAME 2/3 DECKLIST ('+built.deckTotal+'/'+STUDY_MAIN_TARGET+')</div>'+
-    sectionHtml(built.deck)+
+    '<div class="cols">'+
+      '<div><div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">GAME 2/3 DECKLIST ('+built.deckTotal+'/'+STUDY_MAIN_TARGET+')</div>'+_studyFlatTileGridHtml(built.deck, 10)+'</div>'+
+      (hasExtra ? '<div class="sidecol"><div style="font-size:13px;font-weight:700;color:#e8e8f0;letter-spacing:2px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">ALSO SEEN IN GAME 2/3 — lower representation</div>'+_studyFlatTileGridHtml(built.possibleExtra, null)+'</div>' : '')+
+    '</div>'+
     '<script>'+fallbackScript+'<\/script></body></html>');
   win.document.close();
 }
@@ -25810,12 +26242,19 @@ async function renderProfileTopCards() {
   _tcLastBaseline = baseline;
   const baselineHtml = buildBaselineWinRatesHtml(baseline);
 
+  // Card-name search — both computeDecklistModeStats and
+  // _computeObservedCardStats already accept a cardQuery filter (the main
+  // Top Cards page's own search box already drives the latter), so this
+  // reuses those existing hooks rather than re-filtering the finished rows.
+  const cardSearchInput = document.getElementById('profile-tc-card-search');
+  const cardSearchQ = (cardSearchInput && cardSearchInput.value || '').trim().toLowerCase();
+
   if (_profileTcMode === 'decklist') {
     out.innerHTML = '<div class="dd-empty">Resolving saved decklists…</div>';
     _tcDecklistWrapId = 'profile-tc-decklist-table-wrap';
     const [result, presideResult] = await Promise.all([
-      computeDecklistModeStats(records, { phase: 'full' }),
-      computeDecklistModeStats(records, { phase: 'preside' }),
+      computeDecklistModeStats(records, { phase: 'full', cardQuery: cardSearchQ }),
+      computeDecklistModeStats(records, { phase: 'preside', cardQuery: cardSearchQ }),
     ]);
     if (myGen !== _profileTcRenderGen) return;
     const presideByName = {};
@@ -25829,19 +26268,23 @@ async function renderProfileTopCards() {
     const rows = _tcApplyPinning(_tcSortDecklistRows(result.rows.filter(r => r.included.n >= minSample), _tcDecklistSort.key, _tcDecklistSort.dir));
     _tcLastRows = rows;
     if (!rows.length) {
-      out.innerHTML = baselineHtml + (result.decklistGroupsUsed
-        ? `<div class="dd-empty">No cards with ${minSample}+ decided matches to compare. Try lowering Min Matches.</div>`
-        : `<div class="dd-empty">No saved decklist (with a YDK) found for this player's events yet.</div>`);
+      out.innerHTML = baselineHtml + (cardSearchQ
+        ? `<div class="dd-empty">No cards matching "${_escapeHtml(cardSearchQ)}".</div>`
+        : (result.decklistGroupsUsed
+          ? `<div class="dd-empty">No cards with ${minSample}+ decided matches to compare. Try lowering Min Matches.</div>`
+          : `<div class="dd-empty">No saved decklist (with a YDK) found for this player's events yet.</div>`));
       return;
     }
     const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered, ${rows.length} card(s) compared.</div>`;
     out.innerHTML = summary + '<div id="profile-tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows, baseline) + '</div>';
   } else {
     _tcObservedWrapId = 'profile-tc-observed-table-wrap';
-    const rows = _tcApplyPinning(_tcSortObservedRows(_computeObservedCardStats(records, minSample, ''), _tcObservedSort.key, _tcObservedSort.dir));
+    const rows = _tcApplyPinning(_tcSortObservedRows(_computeObservedCardStats(records, minSample, cardSearchQ), _tcObservedSort.key, _tcObservedSort.dir));
     _tcLastRows = rows;
     if (!rows.length) {
-      out.innerHTML = baselineHtml + `<div class="dd-empty">No cards with ${minSample}+ decided matches. Try lowering Min Matches.</div>`;
+      out.innerHTML = baselineHtml + (cardSearchQ
+        ? `<div class="dd-empty">No cards matching "${_escapeHtml(cardSearchQ)}".</div>`
+        : `<div class="dd-empty">No cards with ${minSample}+ decided matches. Try lowering Min Matches.</div>`);
       return;
     }
     const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} match(es), ${rows.length} card(s) with ${minSample}+ decided matches.</div>`;
@@ -26511,11 +26954,23 @@ async function addToBatch() {
   // that feeds yearOverride.
   const _idDateMapA = {};
   idEvents.forEach(x => { if (x.date) _idDateMapA[x.id] = x.date; });
-  // Learn the calendar date for any event code here we don't already know
-  // — see learnUnknownEventDates above. (batch-event-label-inp may not be
-  // filled yet this early, but addToBatch() re-reads and uses it below —
-  // fine either way, this call is purely best-effort enrichment.)
-  learnUnknownEventDates(Object.values(_idEventMapA), _activeBatch.player);
+  // Read here (moved up from later in this function) so the dupUpdates
+  // priority check just below — and the single "ADD TO EXISTING BATCH"
+  // Event Label field itself — aren't skipped for a paste that has no
+  // INLINE per-row label, only this one standalone field filled in (e.g.
+  // typing "S10: WK 2" into Event Label while pasting a bare replay URL).
+  // Mirrors the NEW-replay path's own "_idEventMapA[result.id] ||
+  // _batchEventLabel" fallback further down — before this, that fallback
+  // only ever applied to a brand-new replay, never to an already-saved
+  // duplicate being re-tagged upward, so a higher-priority label typed into
+  // this field alone could never promote an already-saved lower-priority
+  // one (e.g. a DB Ladder Scraper-imported "DBLADDER-2026").
+  const _batchEventLabel = (document.getElementById('batch-event-label-inp')?.value||'').trim().toUpperCase();
+  // Learn the calendar date for any event code here we don't already know —
+  // see learnUnknownEventDates above. Includes the standalone field too, same
+  // as go()'s own call, so typing a GFWL/etc. label only in that field still
+  // teaches the dates catalog about it.
+  learnUnknownEventDates([...Object.values(_idEventMapA), _batchEventLabel], _activeBatch.player);
 
   // Filter out already-loaded replays — checked against EVERY batch this
   // player is known under (by player name, this batch's own aliases, and
@@ -26600,7 +27055,7 @@ async function addToBatch() {
   const dupUpdates = dupIds.filter(id => {
     const rep = existingInThisBatchByCoreId[_replayCoreId(id)];
     if (!rep) return false;
-    const newLabel = _idEventMapA[id];
+    const newLabel = _idEventMapA[id] || _batchEventLabel;
     const newDate  = _idDateMapA[id];
     const labelOutranks = !!newLabel && _eventTagPriorityRank(newLabel) > _eventTagPriorityRank(rep.eventLabel);
     const labelChanged = !!newLabel && newLabel !== rep.eventLabel && labelOutranks;
@@ -26651,7 +27106,9 @@ async function addToBatch() {
   // 2025+-mapped GFWL season). Anything older is left for Admin Tools →
   // Backfill Card Timing Data, same as before.
 
-  const _batchEventLabel = (document.getElementById('batch-event-label-inp')?.value||'').trim().toUpperCase();
+  // _batchEventLabel itself is now read earlier in this function (see its
+  // own comment above, near _idDateMapA) so the dupUpdates priority check
+  // can see it too.
   // Same yearOverride field as go()'s New Batch flow — see its own
   // comment — applied to every replay added in this run, but only to
   // whichever of them don't already have a known event date.
@@ -26767,7 +27224,7 @@ async function addToBatch() {
     // 404 or silently apply to nothing.
     const rep = existingInThisBatchByCoreId[_replayCoreId(id)];
     if (!rep) continue;
-    const newLabel = _idEventMapA[id];
+    const newLabel = _idEventMapA[id] || _batchEventLabel;
     const newDate = _idDateMapA[id];
     // Re-check priority here too, independently of why this id landed in
     // dupUpdates (it may be here purely for a date change, with a
@@ -26985,7 +27442,7 @@ async function reclassifyAllDecklists() {
   const player = _activeProfile && _activeProfile.player;
   if (!player) { st('Open a player profile first', 'var(--red)'); return; }
   const decks = getEventDecks(player);
-  const ydkDecks = decks.filter(d => d.ydkData);
+  const ydkDecks = decks.filter(d => d.ydkData || d.hasYdk);
   if (!ydkDecks.length) { st('No YDK-imported decklists to re-classify', 'var(--amber)'); return; }
 
   st(`Re-classifying ${ydkDecks.length} decklists...`, 'var(--amber)');
@@ -27002,7 +27459,9 @@ async function reclassifyAllDecklists() {
     if (deck.deckTypeOverrideManual) { skippedManual++; continue; }
     st(`Re-classifying ${i+1}/${ydkDecks.length}: ${deck.code}...`, 'var(--muted)');
     try {
-      // Decode YDK
+      // Decode YDK — resolves the real data on demand if this entry only
+      // carries the lightweight hasYdk marker (see ensureYdkData).
+      await ensureYdkData(deck, player);
       let text;
       try { text = decodeURIComponent(escape(atob(deck.ydkData))); } catch(e) { text = atob(deck.ydkData); }
       const passcodes = parseYDK(text);
@@ -27368,6 +27827,11 @@ function parseYDK(text) {
 }
 
 async function showDeckViewPopup(deck) {
+  // Resolve the real ydkData first if this entry only carries the
+  // lightweight hasYdk marker (see ensureYdkData / the trimmed
+  // GET /api/players response in server.js) — no-op if it's already
+  // present (batch-level decklists, or a previously-resolved entry).
+  await ensureYdkData(deck);
   // Get passcodes from YDK data or fetch from Duelingbook
   let passcodes = [];
   if (deck.ydkData) {
@@ -31751,6 +32215,7 @@ async function openProfile(player, batches, records, skipPushState) {
     const addBtn = document.getElementById('add-to-batch-btn');
     if (addBtn) addBtn.style.display = 'block';
     const _cb = document.getElementById('clean-batch-btn'); if (_cb) _cb.style.display = 'block';
+    _gateAdminOnlyImportButtons();
     // Show the "← Back to Profile" link in Deck Viewer's own sidebar — this
     // is a static display:none/inline-block toggle (unlike RPS Analysis's
     // own back button, which is rebuilt fresh on every renderRPS() call off
@@ -31764,9 +32229,11 @@ async function openProfile(player, batches, records, skipPushState) {
       const _ied = document.getElementById('import-event-data-btn'); if (_ied) _ied.style.display = 'block';
       const _idk = document.getElementById('import-event-decks-btn'); if (_idk) _idk.style.display = 'block';
     }
-    if (isMinerRole(_userRole)) {
+    // Admin-only (not just Miner) — see _gateAdminOnlyImportButtons.
+    if (isAdminRole(_userRole)) {
       const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
       const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
+      const _twb = document.getElementById('tw-import-btn'); if (_twb) _twb.style.display = 'block';
     }
     loadBatches();
   }
@@ -32935,7 +33402,16 @@ function getEventDecks(player) {
   }
   try { return JSON.parse(localStorage.getItem('edl_' + player) || '[]'); } catch(e) { return []; }
 }
-function saveEventDecks(player, list) {
+async function saveEventDecks(player, list) {
+  // CRITICAL: this does a full-array replace server-side (PATCH .../aliases
+  // and PATCH /batches/:id both just set eventDecklists = list wholesale —
+  // see server.js). Any entry here that still only carries the lightweight
+  // hasYdk marker (ydkData stripped by the trimmed GET /api/players — see
+  // ensureYdkData) MUST be resolved to its real ydkData first, or saving
+  // would silently overwrite that player's stored decklist with one
+  // missing its actual deck data — permanent data loss. Cheap for entries
+  // that already have ydkData (ensureYdkData returns immediately for those).
+  if (list && list.length) { try { await Promise.all(list.map(d => ensureYdkData(d, player))); } catch(e) { console.warn('[saveEventDecks] ydk resolve failed:', e.message); } }
   // Update _playerRegistry immediately so getEventDecks returns fresh data
   if (!window._playerRegistry) window._playerRegistry = {};
   const _key = player.toLowerCase();
@@ -33343,6 +33819,7 @@ function importBatch() {
       const addBtn = document.getElementById('add-to-batch-btn');
       if (addBtn) addBtn.style.display = 'block';
     const _cb = document.getElementById('clean-batch-btn'); if (_cb) _cb.style.display = 'block';
+    _gateAdminOnlyImportButtons();
 
       invalidateReplayDataCaches();
       loadBatches();
@@ -35892,16 +36369,74 @@ function igtPrClear(){_igtPrPlayers=[];_igtPrOrder=[];igtPrRenderList();const o=
 // ══════════════════════════════════════════════════════════════════════
 window._playerRegistry = {}; // cache: lowercase name → {name, aliases}
 
-async function initApp() {
-  // Load player registry into memory cache
+// The default GET /api/players response (server.js) strips each decklist's
+// heavy base64 .ydkData field — it was ~79% of that endpoint's payload and
+// unused by anything that runs at startup — and replaces it with a
+// lightweight `hasYdk: true` marker so existence checks (`d.ydkData` used
+// just to test "does a decklist exist") keep working without the weight.
+// ensureYdkData() is the one place that resolves the REAL content on demand
+// for code that actually needs to read/decode it (Format Data, Homepage,
+// Profiles, Deck Viewer, etc.): if `entry.ydkData` is already present
+// (either never stripped, or already lazy-loaded once before) it's returned
+// immediately; otherwise, if `hasYdk` says one exists, it's fetched from the
+// new single-decklist endpoint and cached back onto the same entry object
+// so every other reader of that object benefits too, and repeat calls are
+// free. Returns '' if the decklist genuinely has no ydk on file.
+async function ensureYdkData(entry, ownerName) {
+  if (!entry) return '';
+  if (entry.ydkData) return entry.ydkData;
+  if (!entry.hasYdk) return '';
+  const name = ownerName || entry._ownerPlayer;
+  const code = entry.code;
+  if (!name || !code) return '';
   try {
-    const res = await fetch(API+'/players');
-    const players = await res.json();
-    window._playerRegistry = {};
-    for (const p of players) {
-      window._playerRegistry[p.name.toLowerCase()] = p;
-    }
-  } catch(e) { console.warn('Could not load player registry:', e.message); }
+    const res = await fetch(API+'/players/'+encodeURIComponent(name)+'/decklist/'+encodeURIComponent(code), { headers: authHeaders() });
+    if (!res.ok) return '';
+    const full = await res.json();
+    if (full && full.ydkData) entry.ydkData = full.ydkData;
+    return entry.ydkData || '';
+  } catch(e) { console.warn('ensureYdkData:', e.message); return ''; }
+}
+
+// Stamps each decklist entry with the player it belongs to (its registry
+// key, not just display name — the lazy-fetch URL needs a name the server
+// can resolve) so ensureYdkData() above can locate it later even when the
+// calling code only has the bare decklist entry in hand, not the player.
+function _stampDecklistOwners(playerEntry) {
+  const owner = playerEntry && playerEntry.name;
+  if (!owner) return playerEntry;
+  for (const d of (playerEntry.eventDecklists||[])) {
+    if (d && typeof d === 'object') d._ownerPlayer = owner;
+  }
+  return playerEntry;
+}
+
+async function initApp() {
+  // Load player registry into memory cache. NOT awaited before the rest of
+  // startup below — this fetch used to block every single page load behind
+  // downloading the full player-registry payload (several MB, mostly
+  // decklist ydkData — see the trim this now relies on, above) before
+  // anything else even began rendering. It now loads in the background and
+  // just refreshes the sidebar directory once it resolves, so first paint
+  // is no longer gated on it. window._playerRegistryReady is exposed as a
+  // promise for any code that genuinely needs the registry guaranteed
+  // loaded before it runs.
+  window._playerRegistryReady = (async () => {
+    try {
+      const res = await fetch(API+'/players');
+      const players = await res.json();
+      window._playerRegistry = {};
+      for (const p of players) {
+        window._playerRegistry[p.name.toLowerCase()] = _stampDecklistOwners(p);
+      }
+      // Alias-based search in the sidebar directory reads
+      // window._playerRegistry — re-render it now that the registry is
+      // actually populated, in case the user already searched before this
+      // background fetch resolved.
+      const q = (document.getElementById('player-search')||{value:''}).value || '';
+      if (typeof _lastBatchListCache !== 'undefined' && _lastBatchListCache) renderBatchList(_lastBatchListCache, q);
+    } catch(e) { console.warn('Could not load player registry:', e.message); }
+  })();
   // Wire up URL textarea live extraction
   wireUrlsInput();
   renderTopPlayers();
@@ -36064,6 +36599,21 @@ function authHeaders() {
 
 function isAdminRole(r) { return r === 'admin'; }
 function isMinerRole(r) { return r === 'admin' || r === 'miner'; }
+// Import from Format Library / Import from Uncle Mike's / Clean Invalid
+// Replays (and Import from TimeWizard Games, once built) are Admin-only —
+// per explicit request (2026-12-19). Several batch-load/select code paths
+// below show one or more of these the moment a batch loads (previously via
+// isMinerRole, or unconditionally), which could re-reveal them to a Miner
+// even though applyRoleUI() already hid them correctly at login — this is
+// called right after each of those paths to re-assert the real rule rather
+// than rewriting each call site's own conditional.
+function _gateAdminOnlyImportButtons() {
+  const admin = isAdminRole(_userRole);
+  ['fl-import-btn','um-import-btn','tw-import-btn','clean-batch-btn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && !admin) el.style.display = 'none';
+  });
+}
 // LIMITED accounts can only build Temporary Batches — no Profiles, RPS
 // Analysis, Deck Data, or GFWL Archive, and no saved/persistent batches.
 function isLimitedRole(r) { return r === 'limited'; }
@@ -36109,14 +36659,26 @@ function applyRoleUI() {
       if ((el.getAttribute('onclick')||'').includes('new') || (el.getAttribute('onclick')||'').includes('temp')) el.style.display = 'none';
     });
   } else {
-    // Miners: show all batch buttons + import buttons
+    // Miners: show all batch buttons + import buttons. fl-import-btn/
+    // um-import-btn/clean-batch-btn are Admin-only (see
+    // _gateAdminOnlyImportButtons, called below) — NOT shown here even
+    // though a Miner can otherwise do everything else in this branch.
     document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => { el.style.display = 'block'; });
     const _ied = document.getElementById('import-event-data-btn'); if (_ied) _ied.style.display = 'block';
     const _idk = document.getElementById('import-event-decks-btn'); if (_idk) _idk.style.display = 'block';
-    const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
-    const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
     const _flei = document.getElementById('fl-event-import-btn'); if (_flei) _flei.style.display = 'block';
     const _erc = document.getElementById('events-resync-csv-btn'); if (_erc) _erc.style.display = 'block';
+  }
+  // Admin-only import/maintenance buttons (Import from Format Library,
+  // Import from Uncle Mike's, Clean Invalid Replays) — shown here for
+  // admins since the miner branch above no longer does; _gateAdminOnlyImportButtons
+  // (called at the end of this function) is what actually enforces the
+  // restriction for every role, including re-hiding them if a batch-load
+  // path elsewhere tries to show them again.
+  if (isAdminRole(_userRole)) {
+    const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
+    const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
+    const _twb = document.getElementById('tw-import-btn'); if (_twb) _twb.style.display = 'block';
   }
   // Admins only: show admin panel buttons
   if (!isAdminRole(_userRole)) {
@@ -36140,7 +36702,7 @@ function applyRoleUI() {
     document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => {
       if (el.id !== 'temp-batch-btn') el.style.display = 'none';
     });
-    ['import-event-data-btn','import-event-decks-btn','fl-import-btn','um-import-btn','fl-event-import-btn','clean-batch-btn',
+    ['import-event-data-btn','import-event-decks-btn','fl-import-btn','um-import-btn','tw-import-btn','fl-event-import-btn','clean-batch-btn',
      'events-resync-csv-btn','sidebar-export-import-row','sidebar-player-search'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
@@ -36202,11 +36764,26 @@ async function viewErrorLog() {
       + '<span style="color:var(--muted)">Uptime: '+Math.round((data.uptime||0)/60)+'min</span>'
       + '<span style="color:var(--muted)">Heap: '+mb(mem.heapUsed)+'/'+mb(mem.heapTotal)+'</span>'
       + '<span style="color:var(--muted)">RSS: '+mb(mem.rss)+'</span>'
-      + '<button onclick="this.parentElement.remove()" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--dim);padding:3px 10px;border-radius:4px;cursor:pointer">✕ Close</button>';
+      + '<button id="error-log-close-btn" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--dim);padding:3px 10px;border-radius:4px;cursor:pointer">✕ Close</button>';
     overlay.appendChild(hdr);
+    // Bound directly to the overlay itself (not inline "this.parentElement.
+    // remove()", which only removed the header row, leaving the full-screen
+    // rgba(0,0,0,.9) backdrop stuck on screen with nothing left to click —
+    // "not escapeable except by refresh", per explicit bug report
+    // 2026-12-19) — so Close always removes the WHOLE thing.
+    hdr.querySelector('#error-log-close-btn').onclick = () => overlay.remove();
     const errors = data.errors || [];
     if (!errors.length) {
-      overlay.innerHTML += '<div style="color:var(--green);padding:20px">✓ No errors recorded since last restart.</div>';
+      // appendChild, not "overlay.innerHTML += ...": the += form re-
+      // serializes and re-parses the WHOLE overlay (hdr included), which
+      // would silently drop the .onclick handler just bound above (a JS
+      // property, not an HTML attribute — it isn't part of the re-parsed
+      // markup) and reintroduce the exact "Close does nothing" bug this is
+      // fixing.
+      const noErrDiv = document.createElement('div');
+      noErrDiv.style.cssText = 'color:var(--green);padding:20px';
+      noErrDiv.textContent = '✓ No errors recorded since last restart.';
+      overlay.appendChild(noErrDiv);
     } else {
       errors.slice().reverse().forEach(e => {
         const div = document.createElement('div');
@@ -37035,18 +37612,56 @@ function loadAdminToolsSection(el) {
     '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
 
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>Clean Up Legacy Rank-Tier Labels</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'DuelingBook\'s own rank-tier labels (<b>ACADEMY</b>/<b>ACAD</b>, <b>OBELISK</b>, <b>RA</b>, ' +
+        '<b>SLIFER</b> — e.g. "OBELISK 18") carry no real calendar date, so they sort as very old ' +
+        'and can\'t be placed correctly among dated events. This renames every one of them to ' +
+        '<b>TIER-YEAR</b> (e.g. <b>OBELISK-2022</b>), dropping the rank number, using the best ' +
+        'year already on file for that replay (a known event date, or an existing manually-set ' +
+        'Year) — never a guess. A replay with NO resolvable year is listed separately below so you ' +
+        'can assign one first (grouped by player + old label, since that\'s the only grouping this ' +
+        'app can infer with no other date on record — split a group further afterward from that ' +
+        'player\'s own Deck Viewer "Set Year" control if it actually spans more than one year). ' +
+        'Nothing is written until you click Apply and confirm.' +
+      '</div>' +
+    '</div>' +
+    '<button id="admin-tierclean-scan-btn" class="btn-go" onclick="adminScanLegacyTierLabels()" style="font-size:14px;padding:10px 18px">🔍 Scan for Legacy Tier Labels</button>' +
+    '<div id="admin-tierclean-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
+    '<div id="admin-tierclean-ready-wrap" style="display:none;margin-top:8px">' +
+      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">' +
+        '<span style="font-size:12px;color:var(--text);font-weight:bold">Ready to rename (year already known)</span>' +
+        '<button id="admin-tierclean-applyall-btn" class="btn-go" style="font-size:12px;padding:6px 14px" onclick="adminTierCleanApplyAllReady()">✔ Apply All Ready Groups</button>' +
+      '</div>' +
+      '<div id="admin-tierclean-ready-results" style="display:flex;flex-direction:column;max-height:260px;overflow-y:auto"></div>' +
+    '</div>' +
+    '<div id="admin-tierclean-needyear-wrap" style="display:none;margin-top:16px">' +
+      '<div style="font-size:12px;color:var(--amber);font-weight:bold;margin-bottom:6px">Needs a year before it can be renamed</div>' +
+      '<div id="admin-tierclean-needyear-results" style="display:flex;flex-direction:column;max-height:300px;overflow-y:auto"></div>' +
+    '</div>' +
+    '<div id="admin-tierclean-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:300px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
       '<b>Unknown / Unresolved Replays</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
-        'A replay gets saved but left <b>unresolved</b> when neither DuelingBook username in it ' +
-        '(player1/player2) matched the profile it was imported into — usually because that player ' +
-        'used a handle Duel Tools doesn\'t know as one of their aliases yet. These sit flagged with ' +
-        'no result until an alias fix re-parses them. Watch the replay to see who\'s who, then attach ' +
-        'the real handle as an alias on the right profile (defaults to the profile this replay is ' +
-        'filed under — search to pick a different one if the handle actually belongs to someone else ' +
-        'already tracked) — this both saves the alias and immediately re-parses every one of that ' +
-        'profile\'s unresolved replays, not just this one. Manually-entered matches (no real ' +
-        'DuelingBook replay behind them) are never unresolved in this sense and are excluded.' +
+        'Two different things can go wrong with an already-saved replay, toggled below. ' +
+        '<b>Unresolved Players</b>: neither DuelingBook username in it (player1/player2) matched the ' +
+        'profile it was imported into — usually a handle Duel Tools doesn\'t know as one of their ' +
+        'aliases yet. Watch the replay to see who\'s who, then attach the real handle as an alias on ' +
+        'the right profile — this both saves the alias and immediately re-parses every one of that ' +
+        'profile\'s unresolved replays, not just this one. ' +
+        '<b>Unknown Deck Types</b>: the player WAS matched fine, but neither a saved decklist nor the ' +
+        'cards actually seen in the match were enough to classify a deck type for it (same "Unknown" ' +
+        'label Deck Matchups/Top Cards show) — watch the replay, then set the deck type directly, same ' +
+        'override Deck Viewer\'s own inline edit uses. Manually-entered matches (no real DuelingBook ' +
+        'replay behind them) are excluded from both.' +
       '</div>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' +
+      '<button id="admin-unknown-mode-player" class="dd-btn-sec" style="font-size:11px;padding:6px 12px" onclick="adminUnknownSetMode(\'player\')">Unresolved Players</button>' +
+      '<button id="admin-unknown-mode-decktype" class="dd-btn-sec" style="font-size:11px;padding:6px 12px" onclick="adminUnknownSetMode(\'decktype\')">Unknown Deck Types</button>' +
     '</div>' +
     '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">' +
       '<button id="admin-unknown-scan-btn" class="btn-go" onclick="adminScanUnknownReplays()" style="font-size:14px;padding:10px 18px">🔍 Scan for Unresolved Replays</button>' +
@@ -37055,6 +37670,7 @@ function loadAdminToolsSection(el) {
     '<div id="admin-unknown-status" style="font-size:13px;color:var(--muted);min-height:20px"></div>' +
     '<div id="admin-unknown-results" style="display:flex;flex-direction:column;margin-top:4px;max-height:420px;overflow-y:auto"></div>' +
     '<datalist id="admin-unknown-playerlist"></datalist>';
+  adminUnknownSetMode('player');
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -37069,10 +37685,37 @@ function loadAdminToolsSection(el) {
 // uses by hand from a Profile page, just driven from a system-wide list
 // instead of needing to already be on the right profile to notice it.
 // ══════════════════════════════════════════════════════════════════════
-let _adminUnknownState = { rows: [], allBatches: [] };
+let _adminUnknownState = { rows: [], allBatches: [], mode: 'player' };
+
+// Switches which of the two unrelated "something's wrong with this replay"
+// conditions the scan looks for (see the section's own intro text above).
+// Clears any previous scan's results rather than leaving stale rows from the
+// other mode on screen — the two modes have entirely different row shapes
+// (different columns, different fix action), so nothing from one is ever
+// valid to show, filter, or act on under the other.
+function adminUnknownSetMode(mode) {
+  _adminUnknownState.mode = mode;
+  _adminUnknownState.rows = [];
+  _adminUnknownState.shown = [];
+  const playerBtn = document.getElementById('admin-unknown-mode-player');
+  const decktypeBtn = document.getElementById('admin-unknown-mode-decktype');
+  const scanBtn = document.getElementById('admin-unknown-scan-btn');
+  const statusEl = document.getElementById('admin-unknown-status');
+  const resultsEl = document.getElementById('admin-unknown-results');
+  const filterInput = document.getElementById('admin-unknown-filter-input');
+  const isPlayer = mode === 'player';
+  if (playerBtn) { playerBtn.style.background = isPlayer ? 'var(--amber)' : ''; playerBtn.style.color = isPlayer ? '#050508' : ''; playerBtn.style.borderColor = isPlayer ? 'var(--amber)' : ''; }
+  if (decktypeBtn) { decktypeBtn.style.background = !isPlayer ? 'var(--amber)' : ''; decktypeBtn.style.color = !isPlayer ? '#050508' : ''; decktypeBtn.style.borderColor = !isPlayer ? 'var(--amber)' : ''; }
+  if (scanBtn) scanBtn.textContent = isPlayer ? '🔍 Scan for Unresolved Replays' : '🔍 Scan for Unknown Deck Types';
+  if (statusEl) statusEl.textContent = '';
+  if (resultsEl) resultsEl.innerHTML = '';
+  if (filterInput) filterInput.style.display = 'none';
+}
 
 async function adminScanUnknownReplays() {
+  const mode = _adminUnknownState.mode || 'player';
   const btn = document.getElementById('admin-unknown-scan-btn');
+  const scanLabel = mode === 'player' ? '🔍 Scan for Unresolved Replays' : '🔍 Scan for Unknown Deck Types';
   const filterInput = document.getElementById('admin-unknown-filter-input');
   const statusEl = document.getElementById('admin-unknown-status');
   const resultsEl = document.getElementById('admin-unknown-results');
@@ -37087,20 +37730,43 @@ async function adminScanUnknownReplays() {
       statusEl.textContent = `Loading batches… ${done}/${total}`;
     });
   } catch(e) {
-    btn.disabled = false; btn.textContent = '🔍 Scan for Unresolved Replays';
+    btn.disabled = false; btn.textContent = scanLabel;
     statusEl.style.color = 'var(--red)';
     statusEl.textContent = 'Failed to load batches: ' + e.message;
     return;
   }
 
   const rows = [];
-  for (const b of batches) {
-    for (const r of (b.replays||[])) {
-      if (r.isManual) continue; // manually-entered matches have no real replay behind them — never "unresolved"
-      if (r.timedOut) continue; // a timed-out fetch, not an identity mismatch — the existing retry tools own this
-      if (r.parsed) continue;
-      if (!r.player1 || !r.player2) continue;
-      rows.push({ batchId: b.id, replayId: r.replayId, eventLabel: r.eventLabel||'', player1: r.player1, player2: r.player2, batchOwner: b.player||'(unknown)' });
+  if (mode === 'player') {
+    for (const b of batches) {
+      for (const r of (b.replays||[])) {
+        if (r.isManual) continue; // manually-entered matches have no real replay behind them — never "unresolved"
+        if (r.timedOut) continue; // a timed-out fetch, not an identity mismatch — the existing retry tools own this
+        if (r.parsed) continue;
+        if (!r.player1 || !r.player2) continue;
+        rows.push({ batchId: b.id, replayId: r.replayId, eventLabel: r.eventLabel||'', player1: r.player1, player2: r.player2, batchOwner: b.player||'(unknown)' });
+      }
+    }
+  } else {
+    // "Unknown Deck Types" — the player side WAS matched fine (r.parsed is
+    // set), but buildMatchRecord() — the exact same function Deck Viewer and
+    // every profile page already use to turn a raw replay into a displayed
+    // record — can't pin down a deck type for it from either a saved
+    // decklist or the cards actually seen (classifyFromCards), and falls
+    // back to the literal 'Unknown' label (see its own comment: "myClass ?
+    // myClass.dc : 'Unknown'"). Reuses that function directly rather than
+    // re-deriving classification logic here, so this always agrees with
+    // what Deck Matchups/Top Cards/Deck Viewer are already showing for the
+    // same replay.
+    statusEl.textContent = 'Classifying replays…';
+    for (const b of batches) {
+      for (const r of (b.replays||[])) {
+        if (r.isManual || r.timedOut || !r.parsed) continue;
+        let rec;
+        try { rec = buildMatchRecord(r, b.player, b.aliases||[], b); } catch(e) { continue; }
+        if (!rec || rec.myDeck !== 'Unknown') continue;
+        rows.push({ batchId: b.id, replayId: r.replayId, eventLabel: r.eventLabel||'', oppName: rec.oppName||r.oppName||'', batchOwner: b.player||'(unknown)' });
+      }
     }
   }
   _adminUnknownState.rows = rows;
@@ -37108,42 +37774,46 @@ async function adminScanUnknownReplays() {
 
   // Populate the "attach to" datalist from every known profile name, once
   // per scan — the registry is the canonical name list (same source
-  // editAliases/detectAndApplyLikelyAlias treat as canonical).
+  // editAliases/detectAndApplyLikelyAlias treat as canonical). Only actually
+  // used by "Unresolved Players" mode, but harmless to keep fresh either way.
   const dl = document.getElementById('admin-unknown-playerlist');
   if (dl) {
     const names = [...new Set(batches.map(b => b.player).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
     dl.innerHTML = names.map(n => '<option value="'+_escapeHtml(n)+'"></option>').join('');
   }
 
-  btn.disabled = false; btn.textContent = '🔍 Scan for Unresolved Replays';
+  btn.disabled = false; btn.textContent = scanLabel;
   filterInput.style.display = rows.length ? '' : 'none';
   renderAdminUnknownResults();
 }
 
 function renderAdminUnknownResults() {
+  const mode = _adminUnknownState.mode || 'player';
   const statusEl = document.getElementById('admin-unknown-status');
   const resultsEl = document.getElementById('admin-unknown-results');
   const filterInput = document.getElementById('admin-unknown-filter-input');
   const allRows = _adminUnknownState.rows;
+  const noneLabel = mode === 'player' ? 'unresolved replays' : 'replays with an unknown deck type';
   if (!allRows.length) {
     statusEl.style.color = 'var(--green)';
-    statusEl.textContent = '✓ No unresolved replays found.';
+    statusEl.textContent = '✓ No ' + noneLabel + ' found.';
     resultsEl.innerHTML = '';
     return;
   }
   const q = ((filterInput && filterInput.value) || '').trim().toLowerCase();
-  const rows = q ? allRows.filter(r =>
-    r.batchOwner.toLowerCase().includes(q) || r.player1.toLowerCase().includes(q) ||
-    r.player2.toLowerCase().includes(q) || r.eventLabel.toLowerCase().includes(q)
+  const rows = q ? allRows.filter(r => mode === 'player'
+    ? (r.batchOwner.toLowerCase().includes(q) || r.player1.toLowerCase().includes(q) || r.player2.toLowerCase().includes(q) || r.eventLabel.toLowerCase().includes(q))
+    : (r.batchOwner.toLowerCase().includes(q) || (r.oppName||'').toLowerCase().includes(q) || r.eventLabel.toLowerCase().includes(q))
   ) : allRows;
 
   statusEl.style.color = 'var(--amber)';
-  statusEl.textContent = `${allRows.length} unresolved replay(s) found` + (q ? ` — ${rows.length} matching "${q}"` : '') + '.';
+  statusEl.textContent = `${allRows.length} ${noneLabel} found` + (q ? ` — ${rows.length} matching "${q}"` : '') + '.';
 
   const DISPLAY_CAP = 200;
   const shown = rows.slice(0, DISPLAY_CAP);
-  resultsEl.innerHTML = (rows.length > DISPLAY_CAP ? '<div style="color:var(--muted);font-size:11px;padding:0 2px 6px">Showing the first '+DISPLAY_CAP+' of '+rows.length+' — refine the filter to narrow this down.</div>' : '') +
-    shown.map((r, i) => {
+  const capNote = rows.length > DISPLAY_CAP ? '<div style="color:var(--muted);font-size:11px;padding:0 2px 6px">Showing the first '+DISPLAY_CAP+' of '+rows.length+' — refine the filter to narrow this down.</div>' : '';
+
+  resultsEl.innerHTML = capNote + (mode === 'player' ? shown.map((r, i) => {
       const rowKey = r.batchId + '|' + r.replayId;
       return '<div style="padding:8px 10px;border-bottom:1px solid var(--border2)" data-unk-row="' + _escapeHtml(rowKey) + '">' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
@@ -37163,10 +37833,70 @@ function renderAdminUnknownResults() {
           '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:5px 10px" data-row="' + _escapeHtml(rowKey) + '" data-idx="' + i + '" onclick="adminUnknownAttachAlias(this)">+ Add Alias &amp; Re-parse</button>' +
         '</div>' +
       '</div>';
-    }).join('');
+    }).join('') : shown.map((r, i) => {
+      const rowKey = r.batchId + '|' + r.replayId;
+      return '<div style="padding:8px 10px;border-bottom:1px solid var(--border2)" data-unk-row="' + _escapeHtml(rowKey) + '">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<div style="flex:1;min-width:0;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + _escapeHtml(r.eventLabel) + '">' +
+            '<b style="color:var(--amber)">' + _escapeHtml(r.batchOwner) + '</b> vs <b style="color:var(--text)">' + _escapeHtml(r.oppName||'?') + '</b>' +
+            (r.eventLabel ? ' — "' + _escapeHtml(r.eventLabel) + '"' : '') +
+          '</div>' +
+          '<a href="' + replayUrl(r.replayId) + '" target="_blank" style="color:var(--blue);flex:none;font-size:11px">▶ Watch</a>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+          '<select id="admin-unknown-decktype-' + i + '" style="font-size:11px;padding:4px 6px">' +
+            '<option value="">-- pick deck type --</option>' +
+            DECK_TYPE_LIST.map(dt => '<option value="'+_escapeHtml(dt)+'">'+_escapeHtml(dt)+'</option>').join('') +
+            '<option value="__custom__">✎ Type custom...</option>' +
+          '</select>' +
+          '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:5px 10px" data-row="' + _escapeHtml(rowKey) + '" data-idx="' + i + '" onclick="adminUnknownSetDeckType(this)">✓ Set Deck Type</button>' +
+        '</div>' +
+      '</div>';
+    }).join(''));
   // Stash the exact row objects the shown indices refer to, so the click
   // handler (which only gets the button's own index) can look its row back up.
   _adminUnknownState.shown = shown;
+}
+
+// "Unknown Deck Types" mode's fix action — sets myDeckOverride directly on
+// the one flagged replay via the same PATCH .../replay/:id/override route
+// Deck Viewer's own inline deck-type edit (editDeckType) uses, just without
+// that control's extra cross-batch-twin sync: an admin-scan row already
+// names the exact single batch this replay lives in (r.batchId), so there's
+// no ambiguity to resolve the way editDeckType has to handle when called
+// from inside an open Deck Viewer session.
+async function adminUnknownSetDeckType(btn) {
+  const idx = parseInt(btn.getAttribute('data-idx'), 10);
+  const row = _adminUnknownState.shown && _adminUnknownState.shown[idx];
+  if (!row) return;
+  const sel = document.getElementById('admin-unknown-decktype-' + idx);
+  let val = sel ? sel.value : '';
+  if (val === '__custom__') {
+    val = (prompt('Enter deck type name:') || '').trim();
+  }
+  if (!val) { alert('Pick (or type) a deck type first.'); return; }
+
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const res = await fetch(API+'/batches/'+row.batchId+'/replay/'+encodeURIComponent(row.replayId)+'/override', {
+      method:'PATCH', headers: authHeaders(), body: JSON.stringify({ myDeckOverride: val })
+    });
+    const d = await res.json().catch(()=>null);
+    if (!res.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP '+res.status));
+
+    // Keep the in-memory batch (shared with getAllBatchesFull's cache) in
+    // sync so a re-scan without a hard reload doesn't still show this row.
+    const b = _adminUnknownState.allBatches.find(x => x.id === row.batchId);
+    const rep = b && (b.replays||[]).find(x => x.replayId === row.replayId);
+    if (rep) rep.myDeckOverride = val;
+
+    invalidateReplayDataCaches();
+    _adminUnknownState.rows = _adminUnknownState.rows.filter(r => !(r.batchId === row.batchId && r.replayId === row.replayId));
+    renderAdminUnknownResults();
+  } catch(e) {
+    alert('Failed to set deck type: ' + e.message);
+    btn.disabled = false; btn.textContent = '✓ Set Deck Type';
+  }
 }
 
 async function adminUnknownAttachAlias(btn) {
@@ -37402,6 +38132,236 @@ async function adminRelabelApply() {
   // (unless the new label happens to equal the search query), which is the
   // real confirmation the writes actually landed.
   await adminRelabelSearch();
+}
+
+// ── Clean Up Legacy Rank-Tier Labels (ACAD/OBELISK/RA/SLIFER -> TIER-YEAR) ──
+// Per explicit request (2026-12-19): these DuelingBook-assigned rank-tier
+// labels ("OBELISK 18", "RA", "ACAD 2/13/2026", ...) have no real calendar
+// date of their own, so they were sorting as very old alongside real dated
+// events. eventGroupKey() already reduces any of these to one bare word
+// (splits on the first space/colon — "OBELISK 18" -> "OBELISK"), so matching
+// is an exact (not substring) comparison against that reduced key — avoids
+// false positives like Uncle Mike's own "UM-ACAD..." convention, which is a
+// completely different, legitimately-dated label this must NOT touch.
+const LEGACY_TIER_GROUPKEYS = { ACAD:'ACADEMY', ACADEMY:'ACADEMY', OBELISK:'OBELISK', RA:'RA', SLIFER:'SLIFER' };
+let _adminTierCleanState = { ready: {}, needYear: {} };
+
+async function adminScanLegacyTierLabels() {
+  const btn = document.getElementById('admin-tierclean-scan-btn');
+  const statusEl = document.getElementById('admin-tierclean-status');
+  btn.disabled = true; btn.textContent = 'Scanning…';
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading every batch in the database…';
+  document.getElementById('admin-tierclean-ready-wrap').style.display = 'none';
+  document.getElementById('admin-tierclean-needyear-wrap').style.display = 'none';
+
+  let batches = [];
+  try {
+    batches = await getAllBatchesFull(true, (done, total) => {
+      statusEl.textContent = `Loading batches… ${done}/${total}`;
+    });
+  } catch(e) {
+    btn.disabled = false; btn.textContent = '🔍 Scan for Legacy Tier Labels';
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Failed to load batches: ' + e.message;
+    return;
+  }
+
+  const ready = {};   // "TIER-YEAR" -> { tier, year, newLabel, items:[{batchId,replayId,player,oldLabel}] }
+  const needYear = {}; // "player|TIER|oldLabel" -> { player, tier, oldLabel, items:[{batchId,replayId}] }
+  const ALREADY_DONE_RE = /^(ACADEMY|OBELISK|RA|SLIFER)-\d{4}$/i;
+
+  for (const batch of batches) {
+    for (const r of (batch.replays||[])) {
+      const label = (r.eventLabel || '').trim();
+      if (!label || ALREADY_DONE_RE.test(label)) continue;
+      const gk = eventGroupKey(label);
+      const tier = gk ? LEGACY_TIER_GROUPKEYS[gk.toUpperCase()] : null;
+      if (!tier) continue;
+      // getRecordYear only checks the dates catalog (by code before any
+      // colon — these tiers have no colon so that never matches) and
+      // yearOverride; it does NOT read a literal year sitting in the label
+      // text itself (e.g. "ACAD 2/13/2026"). Falling back to that same
+      // regex _recordMatchesYear/_recordYear elsewhere already use lets an
+      // Academy-style label with an actual embedded date resolve on its own
+      // instead of landing in "needs a year" for no real reason.
+      const year = getRecordYear({ eventLabel: label, yearOverride: r.yearOverride }) || ((label.match(/(19|20)\d{2}/) || [])[0] || null);
+      const item = { batchId: batch.id, replayId: r.replayId, player: batch.player || '(unknown)', oldLabel: label };
+      if (year) {
+        const key = tier + '-' + year;
+        if (!ready[key]) ready[key] = { tier, year, newLabel: key, items: [] };
+        ready[key].items.push(item);
+      } else {
+        const key = item.player + '|' + tier + '|' + label;
+        if (!needYear[key]) needYear[key] = { player: item.player, tier, oldLabel: label, items: [] };
+        needYear[key].items.push(item);
+      }
+    }
+  }
+
+  _adminTierCleanState = { ready, needYear };
+  btn.disabled = false; btn.textContent = '🔍 Scan for Legacy Tier Labels';
+  const totalReady = Object.values(ready).reduce((a,g)=>a+g.items.length, 0);
+  const totalNeedYear = Object.values(needYear).reduce((a,g)=>a+g.items.length, 0);
+  if (!totalReady && !totalNeedYear) {
+    statusEl.style.color = 'var(--green)';
+    statusEl.textContent = '✓ No legacy ACADEMY/OBELISK/RA/SLIFER-style labels found.';
+    return;
+  }
+  statusEl.style.color = 'var(--amber)';
+  statusEl.textContent = `Found ${totalReady + totalNeedYear} replay(s) — ${totalReady} ready to rename, ${totalNeedYear} need a year first.`;
+  renderAdminTierCleanResults();
+}
+
+function renderAdminTierCleanResults() {
+  const { ready, needYear } = _adminTierCleanState;
+  const readyWrap = document.getElementById('admin-tierclean-ready-wrap');
+  const needWrap = document.getElementById('admin-tierclean-needyear-wrap');
+  const readyGroups = Object.entries(ready).sort((a,b) => a[0].localeCompare(b[0]));
+  const needGroups = Object.entries(needYear).sort((a,b) => a[1].player.localeCompare(b[1].player));
+
+  readyWrap.style.display = readyGroups.length ? 'block' : 'none';
+  if (readyGroups.length) {
+    document.getElementById('admin-tierclean-ready-results').innerHTML = readyGroups.map(([key, g]) => (
+      '<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:6px 0;border-top:1px solid var(--border2)">' +
+        '<span style="flex:1;color:var(--text)">' + _escapeHtml(g.newLabel) + '</span>' +
+        '<span style="color:var(--muted)">' + g.items.length + ' replay(s)</span>' +
+        '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:4px 10px" onclick="adminTierCleanApplyGroup(' + "'" + key + "'" + ')">✔ Apply</button>' +
+      '</div>'
+    )).join('');
+  }
+
+  needWrap.style.display = needGroups.length ? 'block' : 'none';
+  if (needGroups.length) {
+    document.getElementById('admin-tierclean-needyear-results').innerHTML = needGroups.map(([key, g]) => (
+      '<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:6px 0;border-top:1px solid var(--border2)">' +
+        '<span style="flex:1;color:var(--text)" title="' + _escapeHtml(g.items.map(i=>i.replayId).join(', ')) + '">' +
+          '<b>' + _escapeHtml(g.player) + '</b> — "' + _escapeHtml(g.oldLabel) + '" → ' + _escapeHtml(g.tier) + '-????' +
+        '</span>' +
+        '<span style="color:var(--muted)">' + g.items.length + ' replay(s)</span>' +
+        '<input id="tierclean-year-' + _cssEscapeId(key) + '" type="text" inputmode="numeric" placeholder="YYYY" style="width:60px;text-align:center;font-size:11px;padding:4px 6px"/>' +
+        '<button class="dd-btn-sec" style="flex:none;font-size:10px;padding:4px 10px" onclick="adminTierCleanSetYearAndApply(' + "'" + key + "'" + ')">✔ Set Year &amp; Rename</button>' +
+      '</div>'
+    )).join('');
+  }
+}
+
+// DOM ids can't contain the raw "|" a needYear key uses — swap in something
+// id-safe for the <input>'s own id without touching the key used to look the
+// group back up in _adminTierCleanState.needYear.
+function _cssEscapeId(s) { return String(s).replace(/[^a-zA-Z0-9_-]/g, '_'); }
+
+function _tierCleanLog(logEl, html, color) {
+  const d = document.createElement('div');
+  if (color) d.style.color = color;
+  d.innerHTML = html;
+  logEl.appendChild(d);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// Shared apply loop — same small-chunk concurrency as adminRelabelApply
+// above, PATCHing the existing /label endpoint (no server.js change needed;
+// it already does nothing but set eventLabel).
+async function _tierCleanApplyItems(items, newLabel, logEl) {
+  const CHUNK = 10;
+  let done = 0, failed = 0;
+  const failures = [];
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const chunk = items.slice(i, i + CHUNK);
+    const results = await Promise.all(chunk.map(async it => {
+      try {
+        const res = await fetch(API+'/batches/'+it.batchId+'/replay/'+encodeURIComponent(it.replayId)+'/label', {
+          method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ eventLabel: newLabel })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return { ok: true };
+      } catch(e) {
+        return { ok: false, it, error: e.message };
+      }
+    }));
+    results.forEach(r => { if (r.ok) done++; else { failed++; failures.push(r.it.replayId + ': ' + r.error); } });
+  }
+  if (failures.length) _tierCleanLog(logEl, 'Failures for ' + _escapeHtml(newLabel) + ':<br>' + failures.map(_escapeHtml).join('<br>'), 'var(--red)');
+  return { done, failed };
+}
+
+async function adminTierCleanApplyGroup(key) {
+  const g = _adminTierCleanState.ready[key];
+  if (!g) return;
+  if (!confirm(`Rename ${g.items.length} replay(s) to "${g.newLabel}"?\n\nThis writes to the live database immediately — there is no single undo button.`)) return;
+  const logEl = document.getElementById('admin-tierclean-log');
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  const { done, failed } = await _tierCleanApplyItems(g.items, g.newLabel, logEl);
+  _tierCleanLog(logEl, (failed ? `${done} renamed, ${failed} failed` : `✓ ${done} renamed`) + ' to "' + _escapeHtml(g.newLabel) + '"', failed ? 'var(--red)' : 'var(--green)');
+  invalidateReplayDataCaches();
+  if (!failed) delete _adminTierCleanState.ready[key];
+  renderAdminTierCleanResults();
+}
+
+async function adminTierCleanApplyAllReady() {
+  const groups = Object.entries(_adminTierCleanState.ready);
+  if (!groups.length) { alert('Nothing ready to apply — scan first.'); return; }
+  const totalItems = groups.reduce((a,[,g])=>a+g.items.length, 0);
+  if (!confirm(`Rename ${totalItems} replay(s) across ${groups.length} tier/year group(s)?\n\nThis writes to the live database immediately, group by group — there is no single undo button.`)) return;
+  const btn = document.getElementById('admin-tierclean-applyall-btn');
+  btn.disabled = true; btn.textContent = 'Applying…';
+  const logEl = document.getElementById('admin-tierclean-log');
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  for (const [key, g] of groups) {
+    const { done, failed } = await _tierCleanApplyItems(g.items, g.newLabel, logEl);
+    _tierCleanLog(logEl, (failed ? `${done} renamed, ${failed} failed` : `✓ ${done} renamed`) + ' to "' + _escapeHtml(g.newLabel) + '"', failed ? 'var(--red)' : 'var(--green)');
+    if (!failed) delete _adminTierCleanState.ready[key];
+  }
+  invalidateReplayDataCaches();
+  btn.disabled = false; btn.textContent = '✔ Apply All Ready Groups';
+  renderAdminTierCleanResults();
+}
+
+// For a "needs a year" group: writes the typed year as this replay's
+// yearOverride FIRST (same /override endpoint Deck Viewer's own "Set Year"
+// control uses — see applyYearOverride; called directly here with the exact
+// {batchId,replayId} pairs from the scan instead of going through
+// applyYearOverride itself, since that function only knows how to find
+// batches for the CURRENTLY-open profile, not an arbitrary cross-player
+// admin scan result), then renames to TIER-YEAR right after — so a replay
+// never ends up stuck in a half-renamed state if the page is closed between
+// the two steps (it would just still show its old label, and show up again
+// as "needs a year" with that year now pre-filled... actually it would now
+// resolve automatically via getRecordYear on the next scan, since the
+// yearOverride already landed).
+async function adminTierCleanSetYearAndApply(key) {
+  const g = _adminTierCleanState.needYear[key];
+  if (!g) return;
+  const input = document.getElementById('tierclean-year-' + _cssEscapeId(key));
+  const year = (input.value || '').trim();
+  if (!/^(19|20)\d{2}$/.test(year)) { alert('Enter a 4-digit year (e.g. 2022).'); return; }
+  const newLabel = g.tier + '-' + year;
+  if (!confirm(`Set Year ${year} and rename ${g.items.length} replay(s) (${g.player} — "${g.oldLabel}") to "${newLabel}"?\n\nThis writes to the live database immediately — there is no single undo button.`)) return;
+
+  const logEl = document.getElementById('admin-tierclean-log');
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  const CHUNK = 10;
+  let yearFailed = 0;
+  for (let i = 0; i < g.items.length; i += CHUNK) {
+    const chunk = g.items.slice(i, i + CHUNK);
+    const results = await Promise.all(chunk.map(async it => {
+      try {
+        const res = await fetch(API+'/batches/'+it.batchId+'/replay/'+encodeURIComponent(it.replayId)+'/override', {
+          method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ yearOverride: year })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return true;
+      } catch(e) { return false; }
+    }));
+    yearFailed += results.filter(ok => !ok).length;
+  }
+  if (yearFailed) _tierCleanLog(logEl, yearFailed + ' of ' + g.items.length + ' failed to save the Year — not renaming those.', 'var(--red)');
+
+  const { done, failed } = await _tierCleanApplyItems(g.items, newLabel, logEl);
+  _tierCleanLog(logEl, (failed ? `${done} renamed, ${failed} failed` : `✓ ${done} renamed`) + ' to "' + _escapeHtml(newLabel) + '"', failed ? 'var(--red)' : 'var(--green)');
+  invalidateReplayDataCaches();
+  if (!failed && !yearFailed) delete _adminTierCleanState.needYear[key];
+  renderAdminTierCleanResults();
 }
 
 async function adminBackfillCardTiming() {
@@ -39544,7 +40504,12 @@ async function runDeckTypeRecheck() {
     await Promise.all(Array.from({ length: Math.max(1, Math.min(EV_CONCURRENCY, evWork.length)) }, evWorker));
 
     // ══ Phase 2: player-attached decklists (db.players[x].eventDecklists) ══
-    const plRes = await fetch(API+'/players', { headers: authHeaders() });
+    // ?full=1 — this backfill genuinely needs every decklist's real ydkData
+    // (not just the hasYdk marker) to classify deck types in bulk below, so
+    // it deliberately opts out of the trimmed default GET /api/players
+    // response (see server.js) rather than lazy-fetching thousands of
+    // individual decklists one at a time.
+    const plRes = await fetch(API+'/players?full=1', { headers: authHeaders() });
     const players = (await plRes.json()) || [];
     const plWorkByPlayer = {};
     for (const p of players) {
