@@ -1356,6 +1356,10 @@ select{cursor:pointer}
           <input id="lb-minmatches-input" type="text" inputmode="numeric" value="10" oninput="debouncedRenderLeaderboard()"
             title="Minimum decided matches a player must have to be ranked — keeps a 1-0 record from topping the board"
             style="width:46px;text-align:right;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 8px;border-radius:6px;outline:none"/>
+          <div class="slbl" style="margin:0" title="ELO is inherently per-season, so it's shown for a single year, independent of the Year/Season filter above (which controls the Win%/record columns' date window)">🏆 ELO YEAR</div>
+          <select id="lb-elo-year" onchange="onLeaderboardEloYearChange()"
+            style="width:auto;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 10px;border-radius:6px;outline:none;cursor:pointer;min-width:84px">
+          </select>
           <button id="lb-recompute-btn" onclick="recomputeLeaderboard()" title="Re-fetches from the server instead of reusing the cached replay data (same cache Matchups/Top Cards use)."
             style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ↻ Recompute
@@ -1499,7 +1503,19 @@ select{cursor:pointer}
               <button class="ptab-mode" id="ptab-mode-season" onclick="setProfileMode('season')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">Season</button>
               <button class="ptab-mode" id="ptab-mode-conf" onclick="setProfileMode('conf')" style="display:none;font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">Conference</button>
               <button class="ptab-mode" id="ptab-mode-tags" onclick="setProfileMode('tags')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer"># Tags</button>
+              <button class="ptab-mode" id="ptab-mode-elo" onclick="setProfileMode('elo')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">🏆 ELO Rank</button>
 
+            </div>
+            <!-- ELO-mode-only year selector — ELO rank is inherently scoped to
+                 one season (the current year by default); picking a different
+                 single year, or several years at once, changes which season(s)
+                 the rank sub-tabs below filter against ("OR" across selected
+                 years — a player shows up if they held that rank in ANY of
+                 them). Hidden outside ELO mode. -->
+            <div id="profile-elo-year-wrap" style="display:none;align-items:center;gap:6px;margin-right:6px;position:relative">
+              <span style="font-size:10px;color:var(--muted)">Year:</span>
+              <button id="profile-elo-year-btn" onclick="toggleProfileEloYearPicker()" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--text);background:none;cursor:pointer">—</button>
+              <div id="profile-elo-year-picker" style="display:none;position:absolute;top:100%;left:0;margin-top:4px;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:8px;z-index:50;min-width:110px;flex-direction:column;gap:4px"></div>
             </div>
             <div style="width:1px;height:18px;background:var(--border);margin:0 2px"></div>
             <!-- Dynamic sub-tabs rendered by JS -->
@@ -1539,6 +1555,14 @@ select{cursor:pointer}
               <button onclick="document.getElementById('tag-add-row').style.display='none';document.getElementById('tag-inp').value=''" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:3px 8px;border-radius:4px;cursor:pointer">✕</button>
             </div>
           </div>
+
+          <!-- ELO "service medal" badges — one per season this player has a
+               computed rating for (rank name + rating + year), per the
+               explicit "these will become badges like SERVICE MEDALS on
+               someones profile with ELO # and year" spec. Populated by
+               renderProfileEloBadges(); clicking one opens the Profiles
+               page's ELO Rank roster for that rank/year. -->
+          <div id="profile-elo-badges" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;margin-left:8px;padding-left:12px;border-left:1px solid var(--border)"></div>
 
           <button onclick="exportPlayerXLSX(_activeProfile?.player)" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:6px 12px;border-radius:6px;cursor:pointer" title="Export to Excel">⬇ Export</button>
           <button onclick="deleteProfileFromServer()" id="profile-delete-btn" style="display:none;background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:6px 12px;border-radius:6px;cursor:pointer" title="Admin only: permanently deletes this player's registry entry and every batch/replay of theirs from the server">🗑 Delete Profile</button>
@@ -14539,6 +14563,47 @@ document.addEventListener('click', e => {
   document.querySelectorAll('[id^="twg-map-dropdown-"]').forEach(dd => { dd.style.display = 'none'; });
 });
 
+// Finds (or, only if genuinely new, creates) a real batch + player-registry
+// entry for one TWG-resolved name. Mirrors dbLadderResolveTarget's own
+// create branch exactly — POST /api/batches then POST /api/players, so a
+// brand-new player is matchable by name/alias everywhere else immediately
+// (search, the watcher bot, crossLinkReplay) and not just a lone batch —
+// rather than leaving profile creation to /matches/manual's own
+// findOrCreateBatchForPlayerName, now that a real-replay-backed TWG row no
+// longer goes through that endpoint at all (2026-12-19 rework, see
+// twgRunImport). Caches into batchByNameLower so a name seen in several
+// rows of the same run (a prolific player) is only ever created once.
+async function twgResolveOrCreateBatch(name, batchByNameLower, log) {
+  const key = name.trim().toLowerCase();
+  const existing = batchByNameLower[key];
+  if (existing) return existing;
+  const cbRes = await fetch(API + '/batches', {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ name, player: name, aliases: [] }),
+  });
+  if (!cbRes.ok) {
+    const errData = await cbRes.json().catch(() => ({}));
+    throw new Error('Could not create a profile for ' + name + ': ' + (errData.error || ('HTTP ' + cbRes.status)));
+  }
+  const newBatch = await cbRes.json();
+  try {
+    const prRes = await fetch(API + '/players', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ name, aliases: [] }) });
+    if (prRes.ok) {
+      const pEntry = await prRes.json();
+      if (!window._playerRegistry) window._playerRegistry = {};
+      window._playerRegistry[key] = pEntry;
+    } else if (log) {
+      log('⚠ ' + _escapeHtml(name) + ': profile created, but saving them to the player registry failed (HTTP ' + prRes.status + ').', 'var(--amber)');
+    }
+  } catch (e) {
+    if (log) log('⚠ ' + _escapeHtml(name) + ': profile created, but saving them to the player registry failed (' + _escapeHtml(e.message) + ').', 'var(--amber)');
+  }
+  const entry = { id: newBatch.id, player: name, aliases: [], replays: [] };
+  batchByNameLower[key] = entry;
+  if (log) log('＋ ' + _escapeHtml(name) + ': no existing profile — created a new public profile.', 'var(--blue)');
+  return entry;
+}
+
 async function twgRunImport() {
   if (!_twgState) return;
   const { rows, resolution, decisions, uniqueNames } = _twgState;
@@ -14581,17 +14646,19 @@ async function twgRunImport() {
   // ── Duplicate / mislabel check — user request 2026-12-19 ("if replays
   // are imported this way and they exist with the proper label of season
   // and week then they are to be marked as duplicates, if they are labeled
-  // wrong etc fix them"). A TWG row with a real "▷ Watch" link IS the same
-  // physical DuelingBook replay that may already be sitting in the system
-  // under a generic/wrong tag (e.g. the DB Ladder watcher's own
-  // "DBLADDER-<year>" auto-label, or no label at all) — re-importing it as
-  // a brand-new manual entry would double-count that match rather than just
-  // correcting its tag. Mirrors dbLadderImportRun's own already-proven
-  // dup/retag logic (_replayCoreId, _eventTagPriorityRank, the same PATCH
-  // .../replay/:id/label route) rather than inventing a second version of
-  // it, just scoped to only the players actually in THIS import
-  // (getBatchesByPlayer, not the whole-system getAllBatchesFull — nothing
-  // here needs every batch in the database).
+  // wrong etc fix them"; reworked further 2026-12-20 after a real S10 WK1
+  // match got re-added as a duplicate "Manual Entry" despite already
+  // existing — see below). A TWG row with a real "▷ Watch" link IS the
+  // same physical DuelingBook replay that may already be sitting in the
+  // system under a generic/wrong tag (e.g. the DB Ladder watcher's own
+  // "DBLADDER-<year>" auto-label, or no label at all) — re-importing it
+  // would double-count that match rather than just correcting its tag.
+  // Mirrors dbLadderImportRun's own already-proven dup/retag logic
+  // (_replayCoreId, _eventTagPriorityRank, the same PATCH .../replay/:id/
+  // label route) rather than inventing a second version of it, just scoped
+  // to only the players actually in THIS import (getBatchesByPlayer, not
+  // the whole-system getAllBatchesFull — nothing here needs every batch in
+  // the database).
   log('Checking for already-saved matches...', 'var(--text)');
   const involvedNames = [...new Set(toImport.flatMap(r => [finalName[r.player1.toLowerCase()], finalName[r.player2.toLowerCase()]]))];
   let existingBatches = [];
@@ -14608,7 +14675,7 @@ async function twgRunImport() {
 
   log('Starting import of ' + toImport.length + ' match(es)' + (skippedForPlayer ? ' (' + skippedForPlayer + ' skipped — involved a skipped player)' : '') + '...', 'var(--text)');
 
-  let done = 0, failed = 0, skippedDup = 0, retagged = 0;
+  let done = 0, failed = 0, skippedDup = 0, retagged = 0, manualFallback = 0;
   const CHUNK = 5;
   for (let i = 0; i < toImport.length; i += CHUNK) {
     const chunk = toImport.slice(i, i + CHUNK);
@@ -14617,17 +14684,25 @@ async function twgRunImport() {
       const playerB = finalName[r.player2.toLowerCase()];
       const eventId = 'S' + r.season + ': ' + r.labelSuffix;
 
-      // Find whether this exact physical match already exists. Prefer
-      // matching by the real DuelingBook replay id (reliable, format-
-      // agnostic via _replayCoreId) when this row carried a replay link;
-      // only when there's no link at all does this fall back to a looser
-      // same-event+same-opponent check, so re-running this import for an
-      // already-imported week doesn't keep piling up duplicate manual
-      // entries just because TWG itself has no replay link for that row.
+      // Find whether this exact physical match already exists — checked on
+      // BOTH players' profiles, not just playerA's. This is the actual fix
+      // for the real bug found 2026-12-20: a genuine S10 WK1 match already
+      // existed, but only on the OPPONENT's side (it had been cross-linked
+      // there, not onto this particular player's batch, or simply saved
+      // from the other player's perspective originally) — the old check
+      // only ever looked at bA = batchByNameLower[playerA], so it was
+      // completely invisible to it and got re-added as a brand-new
+      // duplicate "Manual Entry". Prefer matching by the real DuelingBook
+      // replay id (reliable, format-agnostic via _replayCoreId) when this
+      // row carried a replay link; only when there's no link at all (on
+      // either side) does this fall back to a looser same-event+same-
+      // opponent check, so re-running this import for an already-imported
+      // week doesn't keep piling up duplicates just because TWG itself has
+      // no replay link for that row.
       let existingReplay = null, ownerBatchId = null;
       const replayIdMatch = (r.replayUrl || '').match(/[?&]id=([^&]+)/);
-      if (replayIdMatch) {
-        const coreId = _replayCoreId(decodeURIComponent(replayIdMatch[1]));
+      const coreId = replayIdMatch ? _replayCoreId(decodeURIComponent(replayIdMatch[1])) : null;
+      if (coreId) {
         for (const nm of [playerA, playerB]) {
           const b = batchByNameLower[nm.toLowerCase()];
           const hit = b && replayByCoreIdByBatch[b.id] && replayByCoreIdByBatch[b.id][coreId];
@@ -14635,9 +14710,12 @@ async function twgRunImport() {
         }
       }
       if (!existingReplay) {
-        const bA = batchByNameLower[playerA.toLowerCase()];
-        const dup = bA && (bA.replays||[]).find(x => (x.eventLabel||'') === eventId && (x.oppName||'').toLowerCase() === playerB.toLowerCase());
-        if (dup) { existingReplay = dup; ownerBatchId = resolveReplayOwnerBatchId(dup) || bA.id; }
+        for (const [nm, opp] of [[playerA, playerB], [playerB, playerA]]) {
+          const b = batchByNameLower[nm.toLowerCase()];
+          if (!b) continue;
+          const dup = (b.replays||[]).find(x => (x.eventLabel||'') === eventId && (x.oppName||'').toLowerCase() === opp.toLowerCase());
+          if (dup) { existingReplay = dup; ownerBatchId = resolveReplayOwnerBatchId(dup) || b.id; break; }
+        }
       }
 
       if (existingReplay) {
@@ -14668,6 +14746,52 @@ async function twgRunImport() {
         return;
       }
 
+      // Not already saved anywhere — actually import it. Per explicit
+      // request (2026-12-20, "this isnt an instance of manual entry, it
+      // should import exactly like the Import from FL or uncle mike
+      // tool"): a row with a real DuelingBook replay link now goes through
+      // the exact same real fetch+parse+save pipeline DB Ladder Scrape /
+      // Format Library / Uncle Mike's already use (flFetchAndParseReplay +
+      // POST .../batches/:id/replay) — DuelingBook's own replay becomes the
+      // source of truth for score/decks/games, and TWG's self-reported
+      // score/teams are only used to find the right replay and tag it with
+      // the right event, same as Uncle Mike's own import already does (see
+      // its description in the import modal). The server's existing
+      // crossLinkReplay() mirrors the saved copy onto playerB's profile
+      // automatically, same as every other replay import in this app — no
+      // longer a special case that writes both sides by hand.
+      // /matches/manual (a synthetic, replay-less record) is now used ONLY
+      // for a TWG row with no "Watch" link at all — an actual result with
+      // no real DuelingBook game behind it, which is what that endpoint's
+      // own server-side comment says it was built for.
+      if (r.hasWatch && r.replayUrl) {
+        try {
+          const m = r.replayUrl.match(/[?&]id=([^&]+)/);
+          const realReplayId = m ? decodeURIComponent(m[1]) : '';
+          if (!realReplayId) throw new Error('Could not read a replay id out of the Watch link.');
+          const ownerA = await twgResolveOrCreateBatch(playerA, batchByNameLower, log);
+          await twgResolveOrCreateBatch(playerB, batchByNameLower, log); // so crossLinkReplay has a real profile to mirror onto, even if this is the very first time either player has been imported
+          const regA = window._playerRegistry && window._playerRegistry[playerA.toLowerCase()];
+          const aliasesA = (regA && regA.aliases) || [];
+          const parsedRes = await flFetchAndParseReplay(realReplayId, playerA, aliasesA, eventId, '');
+          if (parsedRes.timedOut) { failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + '): failed to load the replay from DuelingBook.', 'var(--red)'); return; }
+          const saveRes = await fetch(API + '/batches/' + ownerA.id + '/replay', {
+            method: 'POST', headers: authHeaders(), body: JSON.stringify(parsedRes.data),
+          });
+          if (!saveRes.ok) throw new Error('HTTP ' + saveRes.status);
+          // Record it in the local index so a later row in this SAME run
+          // for the same real replay (duplicate TWG rows do happen) is
+          // caught too, not just rows already present before this run.
+          if (!replayByCoreIdByBatch[ownerA.id]) replayByCoreIdByBatch[ownerA.id] = {};
+          replayByCoreIdByBatch[ownerA.id][_replayCoreId(realReplayId)] = { ...parsedRes.data, replayId: realReplayId, eventLabel: eventId };
+          done++;
+          log('✓ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + ') — imported from the real DuelingBook replay' + (parsedRes.mismatch ? ' <span style="color:var(--amber)">(names in the replay didn\'t match known aliases — saved anyway, no resolved W/L yet)</span>' : ''), 'var(--green)');
+        } catch (e) {
+          failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': ' + _escapeHtml(e.message || 'failed'), 'var(--red)');
+        }
+        return;
+      }
+
       try {
         const res = await fetch(API + '/matches/manual', {
           method: 'POST', headers: authHeaders(),
@@ -14676,17 +14800,17 @@ async function twgRunImport() {
             deckA: r.deck1 || '', deckB: r.deck2 || '',
             scoreA: r.scoreA, scoreB: r.scoreB,
             manualForfeit: false, didNotOccur: false,
-            note: 'Imported from TimeWizard Games — ' + (r.team1 || '?') + ' vs ' + (r.team2 || '?') + ' — ' + r.dateStr,
-            replayUrl: r.replayUrl || '',
+            note: 'Imported from TimeWizard Games — ' + (r.team1 || '?') + ' vs ' + (r.team2 || '?') + ' — ' + r.dateStr + ' (no DuelingBook replay link on TWG for this match)',
+            replayUrl: '',
           })
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || !d.ok) { failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + '): ' + _escapeHtml(d.error || 'failed'), 'var(--red)'); return; }
-        done++; log('✓ ' + _escapeHtml(playerA) + ' ' + r.scoreA + '-' + r.scoreB + ' ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + ')', 'var(--green)');
+        done++; manualFallback++; log('✓ ' + _escapeHtml(playerA) + ' ' + r.scoreA + '-' + r.scoreB + ' ' + _escapeHtml(playerB) + ' (' + _escapeHtml(eventId) + ') — no replay link on TWG, saved as a manual entry', 'var(--amber)');
       } catch (e) { failed++; log('✗ ' + _escapeHtml(playerA) + ' vs ' + _escapeHtml(playerB) + ': ' + _escapeHtml(e.message || 'network error'), 'var(--red)'); }
     }));
   }
-  log('Done — ' + done + ' imported, ' + retagged + ' re-tagged, ' + skippedDup + ' already-saved skipped, ' + failed + ' failed' + (skippedForPlayer ? ', ' + skippedForPlayer + ' skipped (unmatched player)' : '') + '.', 'var(--text)');
+  log('Done — ' + done + ' imported (' + (done - manualFallback) + ' from real replays, ' + manualFallback + ' manual — no replay link on TWG), ' + retagged + ' re-tagged, ' + skippedDup + ' already-saved skipped, ' + failed + ' failed' + (skippedForPlayer ? ', ' + skippedForPlayer + ' skipped (unmatched player)' : '') + '.', 'var(--text)');
   st('TimeWizard Games import finished — ' + done + ' added, ' + retagged + ' re-tagged, ' + skippedDup + ' duplicate(s) skipped.', failed ? 'var(--amber)' : 'var(--green)');
   if (done || retagged) invalidateReplayDataCaches();
 }
@@ -25153,6 +25277,36 @@ async function renderTopCardsGrid(rows, gen) {
 // doesn't reflect the deck the player is actually known for. Ties (equal
 // win count) break by win%, then by total matches.
 
+// ELO column state — a single year (ELO is inherently seasonal), independent
+// of the lb-year-filter/lb-season-filter pair above (those control the
+// Win%/record columns' date window; this controls only which season's ELO
+// numbers are shown/sorted). Defaults to the current year.
+let _lbEloYear = String(new Date().getFullYear());
+// Full click-to-sort state for the table — any column header is clickable,
+// including the two new ELO ones. { key: one of 'rank'|'player'|'n'|'win'|
+// 'elo'|'eloRank', dir: 1 (asc) | -1 (desc) }. Starts on the page's existing
+// default order (win rate desc, ties by more matches).
+let _lbSort = { key: 'win', dir: -1 };
+
+async function populateLeaderboardEloYearSelect() {
+  const sel = document.getElementById('lb-elo-year');
+  if (!sel) return;
+  const years = await eloFetchAvailableYears();
+  const thisYear = String(new Date().getFullYear());
+  const allYears = [...new Set([...years, thisYear])].sort().reverse();
+  const keep = allYears.includes(_lbEloYear) ? _lbEloYear : allYears[0];
+  sel.innerHTML = allYears.map(y => `<option value="${y}"${y===keep?' selected':''}>${y}</option>`).join('');
+  _lbEloYear = keep;
+  await eloFetchYear(_lbEloYear);
+}
+
+async function onLeaderboardEloYearChange() {
+  const sel = document.getElementById('lb-elo-year');
+  _lbEloYear = sel ? sel.value : _lbEloYear;
+  await eloFetchYear(_lbEloYear);
+  renderLeaderboard();
+}
+
 async function loadLeaderboard(force) {
   const out = document.getElementById('lb-output');
   if (!_globalRecords.length || force) {
@@ -25160,6 +25314,13 @@ async function loadLeaderboard(force) {
     await loadGlobalRecords(force);
   }
   populateYearSeasonFilterPair(document.getElementById('lb-year-filter'), document.getElementById('lb-season-filter'));
+  await populateLeaderboardEloYearSelect();
+  renderLeaderboard();
+}
+
+function setLeaderboardSort(key) {
+  if (_lbSort.key === key) { _lbSort.dir = -_lbSort.dir; }
+  else { _lbSort = { key, dir: key === 'player' ? 1 : -1 }; } // name sorts A-Z by default, everything else high-to-low
   renderLeaderboard();
 }
 
@@ -25211,20 +25372,46 @@ function renderLeaderboard() {
     if (r.matchWon) byPlayer[p].decks[dk].w++; else byPlayer[p].decks[dk].l++;
   });
 
-  const rows = Object.entries(byPlayer).map(([player, agg]) => {
+  let rows = Object.entries(byPlayer).map(([player, agg]) => {
     const n = agg.w + agg.l;
     const deckStats = Object.entries(agg.decks).map(([dk, d]) => ({ dk, w: d.w, l: d.l, n: d.w + d.l }));
     const pool = deckStats;
     pool.sort((a, b) => (b.w - a.w) || (pct(b.w, b.n) - pct(a.w, a.n)) || (b.n - a.n));
-    return { player, w: agg.w, l: agg.l, n, bestDeck: pool[0] || null };
-  })
-    .filter(r => r.n >= minMatches)
-    .sort((a, b) => (pct(b.w, b.n) - pct(a.w, a.n)) || (b.n - a.n));
+    const eloEntry = eloLookup(_lbEloYear, player);
+    return { player, w: agg.w, l: agg.l, n, bestDeck: pool[0] || null, winpct: pct(agg.w, n), elo: eloEntry };
+  }).filter(r => r.n >= minMatches);
 
   if (!rows.length) {
     out.innerHTML = `<div class="dd-empty">No players with ${minMatches}+ decided matches. Try lowering Min Matches.</div>`;
     return;
   }
+
+  // Full click-to-sort — every header below is wired to setLeaderboardSort,
+  // including the two new ELO columns; unrated players always sort to the
+  // bottom when sorting by an ELO column rather than colliding with 0.
+  const sortVal = (r) => {
+    switch (_lbSort.key) {
+      case 'player': return r.player.toLowerCase();
+      case 'n': return r.n;
+      case 'win': return r.winpct;
+      case 'elo': return r.elo ? r.elo.rating : -Infinity;
+      case 'eloRank': return r.elo ? ELO_RANKS.findIndex(x => x.name === r.elo.rank) : Infinity; // lower index = better rank
+      default: return r.winpct;
+    }
+  };
+  rows.sort((a, b) => {
+    const av = sortVal(a), bv = sortVal(b);
+    let cmp;
+    if (typeof av === 'string') cmp = av.localeCompare(bv);
+    else cmp = av - bv;
+    // eloRank's own index is already best-first, so its "natural desc" means
+    // ascending index — flip the dir just for that one key so the ▼ arrow
+    // still reads as "best rank first" by default like every other column.
+    if (_lbSort.key === 'eloRank') cmp = -cmp;
+    cmp *= _lbSort.dir;
+    if (cmp !== 0) return cmp;
+    return b.n - a.n; // stable tiebreak: more matches first
+  });
 
   out.innerHTML = '';
 
@@ -25236,18 +25423,39 @@ function renderLeaderboard() {
   const table = document.createElement('table');
   table.className = 'dd-table';
   table.style.marginTop = '4px';
-  table.innerHTML = '<thead><tr><th>#</th><th>Player</th><th>N</th><th>W-L</th><th>Win %</th>' +
-    '<th title="95% confidence interval on this player\'s overall win rate (Wilson score interval)">95% CI</th>' +
-    '<th title="The deck type this player has won the MOST GAMES with, by raw win count — same applied deck type shown in Deck Viewer/Matchups">Winningest Deck</th></tr></thead>';
+  const th = (label, key, title) => {
+    const arrow = _lbSort.key === key ? (_lbSort.dir === 1 ? ' ▲' : ' ▼') : '';
+    const t = title ? ` title="${title}"` : '';
+    return key
+      ? `<th${t} onclick="setLeaderboardSort('${key}')" style="cursor:pointer;user-select:none;white-space:nowrap">${label}${arrow}</th>`
+      : `<th${t}>${label}</th>`;
+  };
+  table.innerHTML = '<thead><tr>' +
+    th('#', null) +
+    th('Player', 'player') +
+    th('N', 'n') +
+    th('W-L', null) +
+    th('Win %', 'win') +
+    th('95% CI', null, '95% confidence interval on this player\'s overall win rate (Wilson score interval)') +
+    th('Winningest Deck', null, 'The deck type this player has won the MOST GAMES with, by raw win count — same applied deck type shown in Deck Viewer/Matchups') +
+    th('ELO', 'elo', 'Seasonal ELO rating for the ELO Year selected above — click a column to sort by it, click a player\'s rank badge to see everyone who shares it') +
+    th('ELO Rank', 'eloRank', 'Chess-style rank band for the ELO Year selected above') +
+    '</tr></thead>';
   const tbody = document.createElement('tbody');
 
   rows.forEach((r, idx) => {
-    const wp = pct(r.w, r.n);
+    const wp = r.winpct;
     const ci = wilsonCI(r.w, r.n);
     const tr = document.createElement('tr');
     const deckCell = r.bestDeck
       ? `${_escapeHtml(r.bestDeck.dk)} <span style="color:var(--muted);font-size:11px">(${pct(r.bestDeck.w, r.bestDeck.n)}%, ${r.bestDeck.w}-${r.bestDeck.l})</span>`
       : '<span style="color:var(--dim)">—</span>';
+    const eloCell = r.elo
+      ? `<span style="font-weight:bold;color:var(--text)">${r.elo.rating}</span>`
+      : '<span style="color:var(--dim)">—</span>';
+    const eloRankCell = r.elo
+      ? `<span style="color:var(--amber);cursor:pointer;text-decoration:underline dotted" onclick="openEloRankRoster('${_escapeHtml(r.elo.rank)}',['${_lbEloYear}'])" title="See every player at ${_escapeHtml(r.elo.rank)} in ${_lbEloYear}">${_escapeHtml(r.elo.rank)}</span>`
+      : '<span style="color:var(--dim)">Unrated</span>';
     tr.innerHTML = `
       <td style="color:var(--muted)">${idx + 1}</td>
       <td style="font-weight:bold;color:var(--text)">${_escapeHtml(r.player)}</td>
@@ -25255,7 +25463,9 @@ function renderLeaderboard() {
       <td><span class="dd-pct-w">${r.w}</span>-<span class="dd-pct-l">${r.l}</span></td>
       <td style="font-weight:bold;color:${wp>=50?'var(--green)':'var(--red)'}">${wp}%</td>
       <td style="color:var(--muted);font-size:11px">${ci.low}–${ci.high}%</td>
-      <td>${deckCell}</td>`;
+      <td>${deckCell}</td>
+      <td>${eloCell}</td>
+      <td>${eloRankCell}</td>`;
     tbody.appendChild(tr);
   });
 
@@ -25264,8 +25474,8 @@ function renderLeaderboard() {
 
   const note = document.createElement('div');
   note.style.cssText = 'font-size:10px;color:var(--dim);margin-top:4px';
-  note.textContent = 'Ranked by overall win rate (ties broken by more matches). "Winningest Deck" is the deck type this player has won the most GAMES with (raw win count, ties by win% then matches) — ' +
-    'the same applied deck type Deck Viewer and Matchups use (YDK-based where a decklist is saved, classifier-based otherwise). Incomplete/omitted matches excluded, same as Matchups and Top Cards.';
+  note.textContent = 'Click any column header to sort by it (click again to flip direction); default is win rate, ties broken by more matches. "Winningest Deck" is the deck type this player has won the most GAMES with (raw win count, ties by win% then matches) — ' +
+    'the same applied deck type Deck Viewer and Matchups use (YDK-based where a decklist is saved, classifier-based otherwise). ELO/ELO Rank reflect the ELO Year selected above, independent of the Year/Season filter (which only scopes the Win%/record columns). Incomplete/omitted matches excluded, same as Matchups and Top Cards.';
   out.appendChild(note);
 }
 
@@ -26764,6 +26974,10 @@ function studyRenderExpectedDecklistWindow(playerName, deckType, built) {
     '</div>'+
     '<script>'+fallbackScript+'<\/script></body></html>');
   win.document.close();
+  return win; // used by the Scouting Report's "copy screenshot" flow, which
+              // opens this exact popup and shoots IT rather than keeping a
+              // second, separately-maintained rendering of the same tiles —
+              // every existing caller just discards this, unaffected.
 }
 
 // Same printable-popup pattern as studyRenderExpectedDecklistWindow above,
@@ -26795,6 +27009,7 @@ function studyRenderG2G3DecklistWindow(playerName, deckType, oppDeckFilter, buil
     '</div>'+
     '<script>'+fallbackScript+'<\/script></body></html>');
   win.document.close();
+  return win; // see the matching comment on studyRenderExpectedDecklistWindow
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -26976,12 +27191,16 @@ function scoutingReportGenerateText(data) {
 }
 
 // ── Screenshot targets ──────────────────────────────────────────────────
-// Each target describes one clipboard-copyable image: a title, and the HTML
-// (built via the exact same _studyFlatTileGridHtml tile grid the on-page
-// Study/decklist-popup windows already use) to render into an off-screen
-// container before shooting it. Kept as plain data (not pre-rendered DOM)
-// so the popup can list them immediately and only pay the render+screenshot
-// cost when a specific one is actually copied.
+// Each target carries whatever studyRenderExpectedDecklistWindow/
+// studyRenderG2G3DecklistWindow themselves need to run — NOT pre-rendered
+// HTML. Per explicit request (2026-12-19: "call the service we have that
+// already generates card images, and let that generate then screenshot"):
+// rather than this popup hand-building its own second copy of the tile-grid
+// markup (which is how the earlier version's CORS/blank-image bug crept in —
+// two separate renderers of the same data, only one of them exercised by
+// the existing "🖼 Generate Decklist Image" buttons), it now calls those
+// exact same two functions to open the real popup window, then screenshots
+// THAT window. One renderer, one place it can break.
 function scoutingReportBuildScreenshotTargets(data) {
   const targets = [];
   data.deckSections.forEach(d => {
@@ -26989,50 +27208,61 @@ function scoutingReportBuildScreenshotTargets(data) {
     targets.push({
       key: 'main_' + d.deckType,
       label: d.deckType + ' — Main/Side',
-      title: data.playerName + ' — Expected ' + d.deckType,
-      cols: [
-        { heading: 'MAIN DECK (' + d.built.mainTotal + '/' + STUDY_MAIN_TARGET + ')', html: _studyFlatTileGridHtml(d.built.main, 10) },
-        { heading: 'SIDE DECK (' + d.built.sideTotal + '/' + STUDY_SIDE_TARGET + ')', html: _studyFlatTileGridHtml(d.built.side, 10) + (d.built.possibleSide.length ? '<div style="font-size:12px;font-weight:700;color:#8a8a9a;letter-spacing:1px;margin:14px 0 6px">POSSIBLE SIDE CARDS</div>' + _studyFlatTileGridHtml(d.built.possibleSide, 10) : '') },
-      ],
+      kind: 'main',
+      playerName: data.playerName,
+      deckType: d.deckType,
+      built: d.built,
     });
     d.g2g3.forEach(g => {
       targets.push({
         key: 'g2g3_' + d.deckType + '_' + g.oppDeck,
         label: d.deckType + ' post-board vs ' + g.oppDeck,
-        title: data.playerName + ' — ' + d.deckType + ' Game 2/3 vs ' + g.oppDeck,
-        cols: [
-          { heading: 'GAME 2/3 DECKLIST (' + g.built.deckTotal + '/' + STUDY_MAIN_TARGET + ') vs ' + g.oppDeck, html: _studyFlatTileGridHtml(g.built.deck, 10) },
-        ].concat(g.built.possibleExtra.length ? [{ heading: 'ALSO SEEN IN GAME 2/3', html: _studyFlatTileGridHtml(g.built.possibleExtra, 10) }] : []),
+        kind: 'g2g3',
+        playerName: data.playerName,
+        deckType: d.deckType,
+        oppDeck: g.oppDeck,
+        built: g.built,
       });
     });
   });
   return targets;
 }
 
-// Renders one screenshot target into a visible-to-the-renderer-but-off-
-// screen container, waits for every card image in it to actually finish
-// loading (html2canvas screenshots whatever's painted RIGHT NOW — a card
-// image still in flight paints blank/broken), then shoots it with
-// html2canvas and copies the PNG straight to the clipboard. Falls back to a
-// same-tab download if the Clipboard API (or permission for it) isn't
-// available, since that's still strictly better than losing the image.
+// Opens the real decklist popup (same function the "🖼 Generate Decklist
+// Image" buttons use), waits for it to actually finish loading — document
+// ready AND every card image in it resolved, since html2canvas screenshots
+// whatever's painted RIGHT NOW, not what's still in flight — then shoots it
+// with html2canvas and copies the PNG straight to the clipboard, and closes
+// the popup either way so copying several of these in a row doesn't leave a
+// pile of stray windows open. Falls back to a same-tab download if the
+// Clipboard API (or permission for it) isn't available.
 async function scoutingReportCopyScreenshot(target, btn) {
   const orig = btn ? btn.textContent : null;
   if (btn) { btn.disabled = true; btn.textContent = 'Rendering…'; }
-  const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;left:-10000px;top:0;background:#06060c;padding:20px;font-family:monospace;width:fit-content';
-  host.innerHTML = '<div style="color:#f5a623;font-size:15px;font-weight:700;letter-spacing:1px;margin-bottom:12px">📖 ' + _escapeHtml(target.title) + '</div>' +
-    '<div style="display:flex;gap:24px;align-items:flex-start">' +
-    target.cols.map((c, i) => '<div' + (i > 0 ? ' style="border-left:1px solid #333;padding-left:24px"' : '') + '><div style="font-size:12px;font-weight:700;color:#e8e8f0;letter-spacing:1.5px;margin-bottom:8px;border-bottom:1px solid #333;padding-bottom:4px">' + c.heading + '</div>' + c.html + '</div>').join('') +
-    '</div>';
-  document.body.appendChild(host);
+  let win = null;
   try {
-    const imgs = Array.from(host.querySelectorAll('img'));
-    await Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => { img.onload = res; img.onerror = res; setTimeout(res, 6000); })));
+    win = target.kind === 'g2g3'
+      ? studyRenderG2G3DecklistWindow(target.playerName, target.deckType, target.oppDeck, target.built)
+      : studyRenderExpectedDecklistWindow(target.playerName, target.deckType, target.built);
+    if (!win) throw new Error('Could not open the decklist window — popups may be blocked for this site.');
+    await new Promise(res => {
+      if (win.document.readyState === 'complete') res();
+      else win.addEventListener('load', res, { once: true });
+      setTimeout(res, 2000);
+    });
+    const imgs = Array.from(win.document.querySelectorAll('img'));
+    await Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => { img.addEventListener('load', res, { once: true }); img.addEventListener('error', res, { once: true }); setTimeout(res, 6000); })));
     // One extra frame so the browser has actually painted the now-loaded
-    // images before html2canvas samples the element.
-    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
-    const canvas = await html2canvas(host, { backgroundColor: '#06060c', scale: 2 });
+    // images (and any onerror placeholder swaps the popup's own
+    // fallbackScript makes) before html2canvas samples the element.
+    await new Promise(res => win.requestAnimationFrame(() => win.requestAnimationFrame(res)));
+    // card images come from images.ygoprodeck.com — a different origin — and
+    // html2canvas silently paints a cross-origin <img> as blank unless told
+    // to fetch it with crossOrigin itself (useCORS). This was the actual
+    // cause of the first version's "nothing populates for the screenshots"
+    // (2026-12-19): the popup showed the real card art fine, but the canvas
+    // it got rasterized into left every image slot empty without this.
+    const canvas = await html2canvas(win.document.body, { backgroundColor: '#06060c', scale: 2, useCORS: true });
     const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
     if (!blob) throw new Error('Could not render image');
     if (navigator.clipboard && window.ClipboardItem) {
@@ -27042,9 +27272,11 @@ async function scoutingReportCopyScreenshot(target, btn) {
       throw new Error('Clipboard image copy not supported in this browser');
     }
   } catch(e) {
-    // Fallback: download instead of losing the image.
+    // Fallback: download instead of losing the image (only possible if the
+    // popup itself actually opened).
     try {
-      const canvas = await html2canvas(host, { backgroundColor: '#06060c', scale: 2 });
+      if (!win) throw e;
+      const canvas = await html2canvas(win.document.body, { backgroundColor: '#06060c', scale: 2, useCORS: true });
       const a = document.createElement('a');
       a.href = canvas.toDataURL('image/png');
       a.download = target.key + '.png';
@@ -27056,7 +27288,7 @@ async function scoutingReportCopyScreenshot(target, btn) {
       st('Screenshot failed: ' + e2.message, 'var(--red)');
     }
   } finally {
-    host.remove();
+    if (win && !win.closed) win.close();
   }
 }
 
@@ -32047,6 +32279,12 @@ async function loadProfiles() {
     renderProfileSubTabs();
     profileTabFilter();
     refreshProfileActivityDates(); // not awaited — see its own comment on why
+    // Current-year ELO ratings for the tile badges below (renderProfileGrid) —
+    // same fire-and-forget pattern as refreshProfileActivityDates: don't block
+    // the grid's first paint on this, just re-filter once it lands so the
+    // rank labels pop in a moment later instead of making every profile open
+    // wait on it. No-ops instantly (from cache) on every load after the first.
+    eloFetchYear(String(new Date().getFullYear())).then(() => profileTabFilter());
   } catch(e) {
     console.error('[Profiles] loadProfiles error:', e.message);
     // Only show error state if we have nothing rendered yet
@@ -32267,7 +32505,14 @@ function _alphaMatch(name, tab) {
 
 let _profileSelectedSeason = 'all'; // tracks which season was selected in season mode
 
-function setProfileMode(mode) {
+// ELO mode's own state — a year scope separate from (and orthogonal to) the
+// season/conf filters above, since "ELO rank inherently refers to the
+// current year, but changing the year or adding multiple years grabs all
+// elos within that rank" (explicit user spec, 2026-12-20): a player matches
+// a rank sub-tab if they held it in ANY of the selected years.
+let _profileEloYears = [String(new Date().getFullYear())];
+
+async function setProfileMode(mode) {
   _profileMode = mode;
   _profileSubTab = 'all';
 
@@ -32290,9 +32535,59 @@ function setProfileMode(mode) {
   // Unknown mode has no sub-tabs — filter applied directly in profileTabFilter
   if (mode === 'unknown') _profileSubTab = 'all';
 
+  const eloYearWrap = document.getElementById('profile-elo-year-wrap');
+  if (eloYearWrap) eloYearWrap.style.display = mode === 'elo' ? 'flex' : 'none';
+  if (mode === 'elo') {
+    updateProfileEloYearBtnLabel();
+    await eloFetchYears(_profileEloYears);
+  }
+
   renderProfileSubTabs();
   profileTabFilter();
 }
+
+function updateProfileEloYearBtnLabel() {
+  const btn = document.getElementById('profile-elo-year-btn');
+  if (!btn) return;
+  btn.textContent = _profileEloYears.length === 1 ? _profileEloYears[0] : (_profileEloYears.length + ' years ▾');
+}
+
+async function toggleProfileEloYearPicker() {
+  const picker = document.getElementById('profile-elo-year-picker');
+  if (!picker) return;
+  if (picker.style.display === 'flex') { picker.style.display = 'none'; return; }
+  const years = await eloFetchAvailableYears();
+  const thisYear = String(new Date().getFullYear());
+  const allYears = [...new Set([...years, thisYear])].sort().reverse();
+  picker.innerHTML = '';
+  if (!allYears.length) {
+    picker.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">No ELO data computed yet.</div>';
+  }
+  allYears.forEach(y => {
+    const row = document.createElement('label');
+    row.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;padding:2px 4px';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = _profileEloYears.includes(y);
+    cb.onchange = async () => {
+      if (cb.checked) { if (!_profileEloYears.includes(y)) _profileEloYears.push(y); }
+      else { _profileEloYears = _profileEloYears.filter(v => v !== y); if (!_profileEloYears.length) _profileEloYears = [y]; cb.checked = true; }
+      _profileEloYears.sort();
+      updateProfileEloYearBtnLabel();
+      await eloFetchYears(_profileEloYears);
+      profileTabFilter();
+    };
+    row.appendChild(cb);
+    row.appendChild(document.createTextNode(y));
+    picker.appendChild(row);
+  });
+  picker.style.display = 'flex';
+}
+document.addEventListener('click', (e) => {
+  const picker = document.getElementById('profile-elo-year-picker');
+  const wrap = document.getElementById('profile-elo-year-wrap');
+  if (picker && picker.style.display === 'flex' && wrap && !wrap.contains(e.target)) picker.style.display = 'none';
+});
 
 function renderProfileSubTabs() {
   const el = document.getElementById('profile-subtabs');
@@ -32332,6 +32627,12 @@ function renderProfileSubTabs() {
   } else if (_profileMode === 'unknown') {
     // No sub-tabs for unknown mode — shows a single filtered list
     tabs = [{ label:'Has Unknown Decks', value:'all' }];
+  } else if (_profileMode === 'elo') {
+    // Rank names, best to worst, plus an "All Rated" catch-all. Matching
+    // against this requires the selected year(s)' data to already be in
+    // _eloSeasonCache — setProfileMode awaits eloFetchYears before calling
+    // here, and the year-picker's onchange does the same before re-filtering.
+    tabs = [{ label: 'All Rated', value: 'all' }, ...ELO_RANK_NAMES.map(r => ({ label: r, value: r }))];
   }
 
   for (const tab of tabs) {
@@ -32408,7 +32709,11 @@ function profileTabFilter() {
       }
     }
 
-    if (_profileSubTab === 'all') return true;
+    // Every other mode's "all" sub-tab means "no further filtering" — but
+    // ELO mode's "All Rated" still means "has a rating in the selected
+    // year(s)", so it can't take this generic shortcut (handled in its own
+    // branch below instead).
+    if (_profileSubTab === 'all' && _profileMode !== 'elo') return true;
 
     const { teams } = getTeamInfo(player);
 
@@ -32448,6 +32753,16 @@ function profileTabFilter() {
           return !dt || dt === 'Unknown' || dt === '?' || dt === '—';
         })
       );
+    }
+    if (_profileMode === 'elo') {
+      // Matches if the player held an ELO rating (and, for a specific rank
+      // sub-tab, that exact rank) in ANY of the currently selected years —
+      // the explicit "adding multiple years grabs all elos within that
+      // rank" behavior.
+      const entries = _profileEloYears.map(y => eloLookup(y, player)).filter(Boolean);
+      if (!entries.length) return false;
+      if (_profileSubTab === 'all') return true;
+      return entries.some(e => e.rank === _profileSubTab);
     }
     return true;
   });
@@ -32534,6 +32849,33 @@ function renderProfileGrid(batches) {
     nameEl.title = _currentTeam ? player+' — '+_currentTeam.season+' · '+_currentTeam.team : player;
     topRow.appendChild(nameEl);
     card.appendChild(topRow);
+
+    // ELO badge — shown on every player's tile/button in EVERY browse mode
+    // (not just ELO Rank mode), per explicit request ("show on players
+    // button tabs as the label of their rank"). Outside ELO mode this
+    // always reflects the CURRENT year only (loadProfiles kicks off that
+    // fetch in the background — see its own comment — so this is usually
+    // already cached by the time a tile renders; if not yet, the badge
+    // simply pops in on the next re-filter once it lands). While actually
+    // browsing in ELO mode, it instead reflects whichever year(s) are
+    // selected there, showing the best-ranked of them if more than one.
+    {
+      const yearsToCheck = _profileMode === 'elo' ? _profileEloYears : [String(new Date().getFullYear())];
+      const entries = yearsToCheck.map(y => ({ y, e: eloLookup(y, player) })).filter(x => x.e);
+      const eloRow = document.createElement('div');
+      if (entries.length) {
+        entries.sort((a, b) => b.e.rating - a.e.rating);
+        const best = entries[0];
+        eloRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:5px;font-size:11px;font-family:monospace';
+        eloRow.innerHTML = '<span style="color:var(--amber)">🏆 ' + _escapeHtml(best.e.rank) + '</span>' +
+          '<span style="color:var(--muted)">' + best.e.rating + ' · ' + _escapeHtml(best.y) + '</span>' +
+          (entries.length > 1 ? '<span style="color:var(--dim)" title="Also rated in other selected years">+' + (entries.length - 1) + '</span>' : '');
+      } else {
+        eloRow.style.cssText = 'text-align:center;font-size:11px;color:var(--dim);font-family:monospace';
+        eloRow.textContent = 'Unrated';
+      }
+      card.appendChild(eloRow);
+    }
 
     // Tags intentionally NOT shown on the grid tile itself — still visible
     // (and editable/removable) inside the opened profile via
@@ -32674,6 +33016,311 @@ function gfwlSeasonToYear(groupKey) {
   if (!m) return null;
   const entry = GFWL_SEASON_YEAR_MAP[parseInt(m[1], 10)];
   return entry ? entry.year : null;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// ELO RATING SYSTEM (2026-12-20) — seasonal (one rating per calendar year,
+// the "2026 ELO season" etc.), event-tier-weighted K-factor, chess-style
+// rank labels. Fully specified by the user across two conversations — see
+// the project's elo-system-2026-12.md planning doc for the full design
+// rationale (World Football Elo Rating System / FIDE K-factor precedent,
+// why 1500/floor 100, why the rank bands sit where they do). Computed
+// entirely client-side (Admin Tools → "Compute ELO Ratings") by reusing
+// this file's OWN already-correct date/event-grouping helpers
+// (getRecordSortDate, eventGroupKey, isGFWLSeason, just above) rather than
+// re-deriving a parallel copy of that logic on the server — server.js's
+// only job for this feature is to store and serve the finished per-season
+// numbers (GET/POST /api/elo/:year), exactly like every other small
+// top-level key (players/gfwl/eventDates/etc.).
+// ══════════════════════════════════════════════════════════════════════
+
+const ELO_BASE_K = 32;
+// Multiplier per event-importance tier (1 = highest impact, 8 = lowest) —
+// the user's own explicit ranking, grounded in the same idea the World
+// Football Elo Rating System uses (K scaled 20-60 by match importance).
+// Tier 5 (the broad field of regional/secondary qualifiers) is anchored at
+// the textbook-standard K=32; Tier 1 (GFWC) is 3x more volatile; Tier 8
+// (DBLADDER/UM-LADDER/UM-ACAD) is heavily dampened per explicit request
+// ("DBladder should be very small impact").
+const ELO_TIER_MULTIPLIERS = { 1: 3.00, 2: 2.25, 3: 1.75, 4: 1.35, 5: 1.00, 6: 0.70, 7: 0.45, 8: 0.20 };
+const ELO_STARTING_RATING = 1500;        // new-player placement, and each season's anchor for the carryover formula below
+const ELO_FLOOR = 100;                   // a rating can never read below this within a season
+const ELO_PROVISIONAL_MATCHES = 15;      // a player's first N rated matches THIS SEASON get the boost below
+const ELO_PROVISIONAL_MULTIPLIER = 1.75; // extra multiplier stacked on top of the event-tier K during that window
+const ELO_SEASON_CARRYOVER_BLEND = 0.5;  // next season's start = 1500 + this * (last season's final - 1500)
+
+// Chess-flavored rank bands, 200-point, open-ended at both ends. A new
+// player starting at 1500 lands in Amateur (the statistical mean), not the
+// bottom rank. Ordered best-to-worst so eloRankForRating can return on the
+// first band a rating clears.
+const ELO_RANKS = [
+  { name: 'Grandmaster', min: 2200 },
+  { name: 'Master',      min: 2000 },
+  { name: 'Expert',      min: 1800 },
+  { name: 'Adept',       min: 1600 },
+  { name: 'Amateur',     min: 1400 },
+  { name: 'Apprentice',  min: 1200 },
+  { name: 'Novice',      min: -Infinity },
+];
+function eloRankForRating(rating) {
+  for (const r of ELO_RANKS) if (rating >= r.min) return r.name;
+  return 'Novice';
+}
+const ELO_RANK_NAMES = ELO_RANKS.map(r => r.name); // best to worst — populates rank filter/sub-tab UI
+
+// Maps one replay's eventLabel to an ELO importance tier (1-8), per the
+// user's own explicit tier list (2026-12-20). Checked most-specific-first
+// so e.g. "UM-ACAD-2026" (tier 8, Uncle Mike's own Academy/Ra/Obelisk
+// category) is never caught by the unrelated native-DuelingBook
+// "ACADEMY-2026" pattern (tier 5) — the two only collide if one is a true
+// PREFIX of the other, and "UM-ACAD..." never starts with "ACAD" (it
+// starts with "UM-"), so anchoring every pattern at the start of the
+// string keeps them correctly apart. Anything not recognized at all falls
+// through to Tier 5 (the standard K=32 baseline) — the explicit fallback
+// the user chose for anything outside their 8 named groups (GLITCH/
+// GER-GLITCH included, since it wasn't assigned a tier).
+function eloEventTier(eventLabel) {
+  const label = (eventLabel || '').trim();
+  if (!label) return 5;
+  const code = eventGroupKey(label) || '';
+  if (isGFWLSeason(code)) return 2; // Tier 2: GFWL war league (S#: WK#)
+  if (/^GFWC/i.test(label)) return 1; // Tier 1
+  if (/^(GWW|GFC|FLC)/i.test(label)) return 3; // Tier 3
+  if (/^(GGN|CLASH|TGFC)/i.test(label)) return 4; // Tier 4
+  // Tier 8 checked before any other UM- pattern — DBLADDER / UM-LADDER /
+  // UM-ACAD are explicitly called out as the lowest-impact tier.
+  if (/^DBLADDER/i.test(label) || /^UM-LADDER/i.test(label) || /^UM-ACAD/i.test(label)) return 8;
+  // Tier 7 — also checked before the Tier 6 catch-all so UM-SNG doesn't
+  // fall into the generic "Mike's" bucket.
+  if (/^(PBR|GGI|GBOAT|DSGNQ|SESB|HOBA)/i.test(label) || /^UM-SNG/i.test(label)) return 7;
+  // Tier 5 — PWCQ/GSLP/GER-POTRS/GER-LCQ 1/FL-LADDER, plus the native
+  // DuelingBook Academy/RA/Obelisk/Slifer tier labels (ACADEMY-2026,
+  // RA-2026, legacy "RA 394", etc.) and Uncle Mike's own 3v3 League category.
+  if (/^(PWCQ|GSLP|GER-POTRS|GER-LCQ\s*1|FL-?LADDER|ACAD(EMY)?[\s-]|RA[\s-]|OBELISK|SLIFER|UM-3V3LGR|UM-3V3S)/i.test(label)) return 5;
+  if (/^(LCQ|GLCQ)/i.test(label)) return 6; // Tier 6, explicit
+  if (/^UM-/i.test(label)) return 6; // Tier 6 catch-all — any other one-off Uncle Mike's tournament code (UM-GW*, UM-BF*, UM-XWSQ*, UM-WFR*, UM-AUSVITA*, and any future slug) not already matched above
+  return 5; // unlisted EventID -> standard baseline (user's explicit choice)
+}
+
+// Builds the deduplicated, chronologically-sorted list of physical matches
+// to run through the ELO engine, from the full getAllBatchesFull() payload.
+// Every real match is stored TWICE (once per side, cross-linked) and a
+// manual/forfeit entry shares the identical replayId on both sides too —
+// deduping by the raw replayId string (not _replayCoreId's URL-format
+// normalization, which is a different concern) means each physical match
+// is only ever processed ONCE regardless of which side's copy is seen
+// first while iterating batches in whatever order they're given.
+//
+// GFWL season straddling two calendar years (explicit reminder, 2026-12-20:
+// "GFWL S10 goes thru 2026 to 2027" — S10 actually starts in December 2026
+// and runs into 2027): a GFWL-season-tagged match has no real per-match
+// date of its own, only getRecordSortDate's season-wide approximation
+// (_approxGfwlSeasonDate, via GFWL_SEASON_YEAR_MAP) — the SAME single
+// mid-point date/year used everywhere else in the app (Format Data,
+// Leaderboard, the Year filter, Profile recency sort) treats the whole of
+// S10 as 2027. Reusing that exact helper here (rather than inventing a
+// separate ELO-only date rule) means a GFWL season's matches land in
+// whichever ELO year the rest of the app already considers that season to
+// be, which is the only choice that keeps "2026 ELO season" lining up with
+// what Format Data/Leaderboard call 2026 data for the same replays. A truly
+// precise per-week split across the season's real straddled months isn't
+// possible from what's stored (no per-match real date exists for GFWL
+// matches at all, only the season-wide approximation) without changing
+// that shared helper for every OTHER page too, which is out of scope here.
+function eloBuildMatchList(batches) {
+  const nameToCanonical = {}; // lowercased name/alias -> canonical batch.player spelling
+  (batches||[]).forEach(b => {
+    const canon = b.player || '';
+    if (!canon) return;
+    [canon, ...(b.aliases||[])].forEach(n => {
+      const k = (n||'').trim().toLowerCase();
+      if (k && !nameToCanonical[k]) nameToCanonical[k] = canon;
+    });
+  });
+  const seen = new Set();
+  const matches = [];
+  (batches||[]).forEach(b => {
+    (b.replays||[]).forEach(r => {
+      if (!r.replayId || seen.has(r.replayId)) return;
+      seen.add(r.replayId);
+      if (r.omitted) return; // didNotOccur / globally-omitted — no real result to rate
+      const result = r.parsed && r.parsed.result;
+      if (result !== 'w' && result !== 'l') return; // no decisive result (timed out, unparsed, 'n')
+      const dateStr = getRecordSortDate(r);
+      if (!dateStr) return; // can't place this chronologically — skip rather than guess
+      const selfCanon = b.player;
+      const oppRaw = r.oppName || (r.parsed && r.parsed.oppName) || '';
+      const oppCanon = nameToCanonical[oppRaw.trim().toLowerCase()];
+      if (!selfCanon || !oppCanon) return; // opponent doesn't resolve to a known profile — can't rate both sides
+      if (selfCanon.toLowerCase() === oppCanon.toLowerCase()) return; // data-bug guard
+      matches.push({
+        date: dateStr,
+        year: dateStr.slice(0, 4),
+        winner: result === 'w' ? selfCanon : oppCanon,
+        loser: result === 'w' ? oppCanon : selfCanon,
+        tier: eloEventTier(r.eventLabel || ''),
+      });
+    });
+  });
+  matches.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  return matches;
+}
+
+// Processes every season from earliest to latest, chaining the blended
+// carryover between them. A player who skips a season entirely still
+// carries over correctly from their LAST actually-played season (not
+// silently reset to 1500) — lastKnownFinal persists across gap years,
+// only ever updated for players who actually played in a given year.
+function eloComputeAllSeasons(matches) {
+  const years = [...new Set(matches.map(m => m.year))].sort();
+  const seasons = {};
+  const lastKnownFinal = {};
+  years.forEach(year => {
+    const yearMatches = matches.filter(m => m.year === year);
+    const state = {};
+    const getState = (name) => {
+      const key = name.toLowerCase();
+      if (!state[key]) {
+        const start = lastKnownFinal.hasOwnProperty(key)
+          ? ELO_STARTING_RATING + ELO_SEASON_CARRYOVER_BLEND * (lastKnownFinal[key] - ELO_STARTING_RATING)
+          : ELO_STARTING_RATING;
+        state[key] = { name, rating: start, startRating: start, matchesCounted: 0 };
+      }
+      return state[key];
+    };
+    yearMatches.forEach(m => {
+      const w = getState(m.winner), l = getState(m.loser);
+      const expectedW = 1 / (1 + Math.pow(10, (l.rating - w.rating) / 400));
+      const expectedL = 1 - expectedW;
+      const baseK = ELO_BASE_K * (ELO_TIER_MULTIPLIERS[m.tier] || 1);
+      const kW = baseK * (w.matchesCounted < ELO_PROVISIONAL_MATCHES ? ELO_PROVISIONAL_MULTIPLIER : 1);
+      const kL = baseK * (l.matchesCounted < ELO_PROVISIONAL_MATCHES ? ELO_PROVISIONAL_MULTIPLIER : 1);
+      w.rating = Math.max(ELO_FLOOR, w.rating + kW * (1 - expectedW));
+      l.rating = Math.max(ELO_FLOOR, l.rating + kL * (0 - expectedL));
+      w.matchesCounted++; l.matchesCounted++;
+    });
+    const seasonResult = {};
+    Object.entries(state).forEach(([key, s]) => {
+      const finalRating = Math.round(s.rating);
+      seasonResult[key] = {
+        name: s.name, rating: finalRating, startRating: Math.round(s.startRating),
+        matches: s.matchesCounted, rank: eloRankForRating(finalRating),
+      };
+      lastKnownFinal[key] = s.rating;
+    });
+    seasons[year] = seasonResult;
+  });
+  return seasons;
+}
+
+// ── Client-side cache + fetch helpers (mirrors _playerRegistry's own
+// fetch-once-then-reuse convention) ──────────────────────────────────────
+let _eloYearsCache = null;  // array of year strings this server has computed data for
+const _eloSeasonCache = {}; // year -> { playerKeyLower: {name, rating, startRating, matches, rank} }
+const _eloSeasonCacheInflight = {};
+
+async function eloFetchAvailableYears(force) {
+  if (_eloYearsCache && !force) return _eloYearsCache;
+  try {
+    const r = await fetch(API + '/elo', { headers: authHeaders() });
+    if (r.ok) { const d = await r.json(); _eloYearsCache = Array.isArray(d.years) ? d.years : []; }
+  } catch (e) { console.warn('[ELO] Failed to load available years:', e.message); }
+  return _eloYearsCache || [];
+}
+
+async function eloFetchYear(year, force) {
+  if (_eloSeasonCache[year] && !force) return _eloSeasonCache[year];
+  if (_eloSeasonCacheInflight[year]) return _eloSeasonCacheInflight[year];
+  const p = (async () => {
+    try {
+      const r = await fetch(API + '/elo/' + encodeURIComponent(year), { headers: authHeaders() });
+      if (!r.ok) return {};
+      const d = await r.json();
+      const players = d.players || {};
+      _eloSeasonCache[year] = players;
+      return players;
+    } catch (e) {
+      console.warn('[ELO] Failed to load', year, ':', e.message);
+      return {};
+    } finally {
+      delete _eloSeasonCacheInflight[year];
+    }
+  })();
+  _eloSeasonCacheInflight[year] = p;
+  return p;
+}
+
+// Fetches several years at once (for the multi-year rank-roster view and
+// multi-year profile search), returning { year: players } for all of them.
+async function eloFetchYears(years) {
+  const out = {};
+  await Promise.all((years||[]).map(async y => { out[y] = await eloFetchYear(y); }));
+  return out;
+}
+
+// Looks up one player's rating/rank for one already-fetched season (null if
+// that year hasn't been loaded yet, or the player has no data that year).
+function eloLookup(year, playerName) {
+  const season = _eloSeasonCache[year];
+  if (!season) return null;
+  return season[(playerName||'').toLowerCase()] || null;
+}
+
+// ── "Click the ELO rank" cross-reference (2026-12-20) — jumps to the
+// Profiles page's own ELO Rank browse mode, pre-filtered to one rank and
+// one or more years. Reuses that view as the "roster" rather than building
+// a second, parallel player-list UI — clicking a rank badge anywhere in the
+// app (Leaderboard column, a profile's own service-medal badges, the
+// Profiles sub-tabs themselves) all land on the exact same place. Per the
+// explicit spec: "click the elo rank, elo rank inherently refers to the
+// current year, but changing the year or adding multiple years grabs all
+// elos within that rank".
+async function openEloRankRoster(rank, years) {
+  switchTab('profiles', document.getElementById('ntab-profiles'));
+  await loadProfiles();
+  if (years && years.length) _profileEloYears = [...new Set(years)].sort();
+  await setProfileMode('elo');
+  _profileSubTab = rank;
+  document.querySelectorAll('#profile-subtabs button').forEach(b => {
+    const active = b.textContent === rank;
+    b.style.borderColor = active ? 'var(--amber)' : 'var(--border)';
+    b.style.color = active ? 'var(--amber)' : 'var(--muted)';
+  });
+  profileTabFilter();
+}
+
+// Renders a player's profile header with one "service medal" badge per
+// season they have a computed ELO rating for (rank name + rating + year),
+// most recent season first — per the explicit "these will become badges
+// like SERVICE MEDALS on someones profile with ELO # and year" spec.
+// Clicking a badge opens the Profiles ELO Rank roster for that exact
+// rank/year (the same cross-reference view a Leaderboard ELO Rank click
+// opens). Fire-and-forget from openProfile — a slow/offline ELO fetch
+// should never block the rest of the profile from rendering.
+async function renderProfileEloBadges(player) {
+  const el = document.getElementById('profile-elo-badges');
+  if (!el) return;
+  el.innerHTML = '';
+  try {
+    const years = await eloFetchAvailableYears();
+    if (!years.length) return;
+    const byYear = await eloFetchYears(years);
+    const entries = years
+      .map(y => ({ y, e: byYear[y] && byYear[y][player.toLowerCase()] }))
+      .filter(x => x.e)
+      .sort((a, b) => b.y.localeCompare(a.y));
+    if (!entries.length) return;
+    entries.forEach(({ y, e }) => {
+      const badge = document.createElement('span');
+      badge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;font-family:monospace;color:var(--amber);border:1px solid var(--amber);padding:2px 8px;border-radius:12px;cursor:pointer;white-space:nowrap';
+      badge.title = `Click to see every ${e.rank} in ${y}`;
+      badge.innerHTML = `🏆 ${_escapeHtml(e.rank)} <span style="color:var(--muted)">${e.rating} · ${_escapeHtml(y)}</span>`;
+      badge.onclick = () => openEloRankRoster(e.rank, [y]);
+      el.appendChild(badge);
+    });
+  } catch (err) {
+    console.warn('[ELO] Failed to render profile badges:', err.message);
+  }
 }
 
 // ── "Recent" defaults for a player's OWN history views ───────────────────────
@@ -33523,6 +34170,7 @@ async function openProfile(player, batches, records, skipPushState) {
   // Top Player flag
   // Render tags for this player
   renderProfileTags(player, _profileEntry ? (_profileEntry.tags||[]) : []);
+  renderProfileEloBadges(player);
 
   // Teams — check gfwlTeams (server key) and teams (legacy)
   const _teamList = _profileEntry ? (_profileEntry.gfwlTeams || _profileEntry.teams || []) : [];
@@ -38879,6 +39527,26 @@ function loadAdminToolsSection(el) {
     '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
 
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>ELO Ratings</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'Recomputes every player\'s seasonal ELO rating from scratch, one calendar year (\"season\") at ' +
+        'a time from the earliest dated match found through the present — a fresh deterministic pass ' +
+        'every time, not an incremental patch, so a re-tagged or newly-imported replay is always fully ' +
+        'reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWC ' +
+        'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle), a new player\'s first ' +
+        String(ELO_PROVISIONAL_MATCHES) + ' rated matches each season move faster while their real level is found, and each ' +
+        'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
+        '(never a full reset, never a full carry-through). Run this after any batch of replay imports/' +
+        're-tags you want reflected in ranks — nothing updates automatically.' +
+      '</div>' +
+    '</div>' +
+    '<button id="admin-elo-recompute-btn" class="btn-go" onclick="adminRecomputeElo()" style="font-size:14px;padding:10px 18px">🏆 Compute ELO Ratings</button>' +
+    '<div id="admin-elo-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
+    '<div id="admin-elo-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:300px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
       '<b>Unknown / Unresolved Replays</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
         'Two different things can go wrong with an already-saved replay, toggled below. ' +
@@ -39732,6 +40400,73 @@ async function adminTierCleanSetYearAndApply(key) {
   invalidateReplayDataCaches();
   if (!failed && !yearFailed) delete _adminTierCleanState.needYear[key];
   renderAdminTierCleanResults();
+}
+
+// ── Compute ELO Ratings — fetches every batch, runs the full tiered-K /
+// provisional / season-carryover engine (eloBuildMatchList +
+// eloComputeAllSeasons, see that section's own comments for the full
+// design), then saves each season's result via POST /api/elo/:year. A full
+// recompute every time (not an incremental patch) so a re-tagged or newly
+// added replay is always fully reflected — the only state that persists
+// between runs is what's already durably saved server-side.
+async function adminRecomputeElo() {
+  const btn = document.getElementById('admin-elo-recompute-btn');
+  const statusEl = document.getElementById('admin-elo-status');
+  const logEl = document.getElementById('admin-elo-log');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Computing…'; }
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  const log = (html, color) => {
+    const d = document.createElement('div');
+    d.style.cssText = 'color:' + (color || 'var(--muted)');
+    d.innerHTML = html;
+    logEl.appendChild(d);
+    logEl.scrollTop = logEl.scrollHeight;
+  };
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading every batch in the database…';
+  try {
+    const batches = await getAllBatchesFull(true, (done, total) => {
+      statusEl.textContent = `Loading batches… ${done}/${total}`;
+    });
+    statusEl.textContent = 'Building match list…';
+    const matches = eloBuildMatchList(batches);
+    log('Found ' + matches.length + ' decided, dated, resolvable match(es) across ' + batches.length + ' batches.', 'var(--text)');
+    if (!matches.length) {
+      statusEl.style.color = 'var(--amber)';
+      statusEl.textContent = 'Nothing to compute — no decided matches with a resolvable date and both players known.';
+      if (btn) { btn.disabled = false; btn.textContent = '🏆 Compute ELO Ratings'; }
+      return;
+    }
+    statusEl.textContent = 'Running the ELO engine…';
+    const seasons = eloComputeAllSeasons(matches);
+    const years = Object.keys(seasons).sort();
+    log('Computed ' + years.length + ' season(s): ' + years.join(', ') + '.', 'var(--text)');
+    let savedYears = 0, failedYears = 0;
+    for (const year of years) {
+      statusEl.textContent = 'Saving ' + year + '…';
+      const players = seasons[year];
+      try {
+        const res = await fetch(API + '/elo/' + encodeURIComponent(year), {
+          method: 'POST', headers: authHeaders(), body: JSON.stringify({ players }),
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        _eloSeasonCache[year] = players; // keep this session's cache in sync immediately
+        savedYears++;
+        log('✓ ' + year + ': ' + Object.keys(players).length + ' player(s) rated.', 'var(--green)');
+      } catch (e) {
+        failedYears++;
+        log('✗ ' + year + ' failed to save: ' + _escapeHtml(e.message), 'var(--red)');
+      }
+    }
+    _eloYearsCache = years; // refresh the available-years cache too
+    statusEl.style.color = failedYears ? 'var(--amber)' : 'var(--green)';
+    statusEl.textContent = `Done — ${savedYears} season(s) saved` + (failedYears ? `, ${failedYears} failed` : '') + '.';
+  } catch (e) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Failed: ' + e.message;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🏆 Compute ELO Ratings'; }
+  }
 }
 
 async function adminBackfillCardTiming() {
