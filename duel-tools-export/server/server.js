@@ -416,9 +416,18 @@ async function connectPostgres() {
   // reconnect-triggered stall with no loss of correctness.
   if (!_pgEverLoaded) {
     try {
-      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds')");
+      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo')");
       for (const row of res.rows) { db[row.key] = row.value; }
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
+      // ELO ratings (2026-12-20) — { [year]: { [lowerPlayerKey]: {name, rating, startRating, matches, rank} } }.
+      // Computed entirely client-side (admin-triggered "Compute ELO Ratings"
+      // tool) from the full replay dataset — reuses the already-correct,
+      // already-tested date/season/event-grouping helpers that live in
+      // index.html (getRecordSortDate, eventGroupKey, isGFWLSeason, etc.)
+      // instead of re-deriving a second copy of that logic here. The server's
+      // only job for this feature is to store and serve the finished numbers
+      // via the generic key-value table above, same as players/gfwl/etc.
+      if (!db.elo) db.elo = {};
     } catch(e) { console.error('[PG] Failed to load players/users/gfwl/etc — starting with whatever was already in memory:', e.message); }
 
     // ── duel_tools_replay_cache: NOT bulk-loaded anymore ──────────────────
@@ -616,6 +625,7 @@ function loadFileDB() {
       if (!db._changeLog) db._changeLog = [];
       if (!db.events) db.events = {};
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
+      if (!db.elo) db.elo = {};
     }
   } catch(e) { console.error('File DB load error:', e.message); }
 }
@@ -632,7 +642,7 @@ function loadFileDB() {
 // change to player aliases/teams was silently never persisted again.
 // Always-save-everything is simpler and can't silently drop data — these
 // four keys are small enough that resaving all of them every time is cheap.
-const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events'];
+const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo'];
 const _dirtyKeys = new Set(_ALWAYS_SAVE_KEYS);
 
 // Guards POST /api/events/backfill against being kicked off twice at once.
@@ -4652,6 +4662,57 @@ const server = http.createServer(async (req, res) => {
       };
     });
     return json(res, 200, { events: list, total: list.length });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // ELO RATINGS (2026-12-20) — a thin store, not a computation engine.
+  // The actual ELO math (event-tier K-factors, provisional-player boost,
+  // season-to-season carryover, chronological match ordering) runs entirely
+  // client-side via the admin "Compute ELO Ratings" tool, reusing
+  // index.html's own already-correct date/event-grouping helpers
+  // (getRecordSortDate, eventGroupKey, isGFWLSeason, _approxGfwlSeasonDate)
+  // rather than maintaining a second, server-side copy of that logic that
+  // could silently drift out of sync. This route pair just persists and
+  // serves whatever the client computed, the same way every other small
+  // top-level key (players/gfwl/eventDates/etc.) already works.
+  // ══════════════════════════════════════════════════════════════════════
+
+  // ── GET /api/elo/:year — one season's full rating list ──────────────────
+  if (parts[0]==='elo' && parts[1] && !parts[2] && method==='GET') {
+    if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view ELO ratings' });
+    const year = parts[1];
+    return json(res, 200, { year, players: db.elo[year] || {} });
+  }
+
+  // ── GET /api/elo — every season this server has computed ratings for,
+  // i.e. just the list of year keys (cheap — used to populate a year
+  // picker without fetching every season's full player list up front). ───
+  if (parts[0]==='elo' && !parts[1] && method==='GET') {
+    if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view ELO ratings' });
+    return json(res, 200, { years: Object.keys(db.elo||{}).sort() });
+  }
+
+  // ── POST /api/elo/:year — admin saves one season's freshly-computed
+  // rating list, overwriting whatever was there before for that year. Full
+  // overwrite (not a merge) is deliberate: a recompute is meant to be the
+  // complete, deterministic truth for that season each time it's run (e.g.
+  // after a replay gets re-tagged/added/removed upstream), not something
+  // that accumulates stale entries for players the latest run no longer
+  // found. ─────────────────────────────────────────────────────────────────
+  if (parts[0]==='elo' && parts[1] && !parts[2] && method==='POST') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    const year = parts[1];
+    if (!/^\d{4}$/.test(year)) return json(res, 400, { error: 'year must be a 4-digit year' });
+    return readBody(req, async data => {
+      const players = data && data.players;
+      if (!players || typeof players !== 'object' || Array.isArray(players)) {
+        return json(res, 400, { error: 'players (object keyed by lowercased player name) is required' });
+      }
+      db.elo[year] = players;
+      await saveDB(['elo']);
+      logChange(req, 'recompute_elo', { year, playerCount: Object.keys(players).length });
+      return json(res, 200, { ok: true, year, playerCount: Object.keys(players).length });
+    });
   }
 
   // ── GET /api/events/placements-bulk — every event's size + per-builder
