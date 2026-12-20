@@ -1494,6 +1494,8 @@ select{cursor:pointer}
               <div style="display:flex;gap:4px">
                 <button class="ptab-sort" id="ptab-sort-recent" onclick="setProfileSortMode('recent')" title="Most recent real-world activity first (actual event dates, or GFWL season play) — not when the profile was added" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--green);color:var(--green);background:none;cursor:pointer">🕐 Recent Activity</button>
                 <button class="ptab-sort" id="ptab-sort-alpha" onclick="setProfileSortMode('alpha')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">A–Z</button>
+                <button class="ptab-sort" id="ptab-sort-eloHigh" onclick="setProfileSortMode('eloHigh')" title="Highest ELO rating first (uses the same year(s) shown on each tile's badge — current year, or the ELO Rank mode's selected year(s) if active). Unrated players always sort last." style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">🏆 ELO ↓</button>
+                <button class="ptab-sort" id="ptab-sort-eloLow" onclick="setProfileSortMode('eloLow')" title="Lowest ELO rating first, among players who ARE rated — unrated players still sort last, not first, since they're not a real floor." style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">🏆 ELO ↑</button>
               </div>
             </div>
             <div style="width:1px;height:18px;background:var(--border);margin:0 2px"></div>
@@ -32305,7 +32307,7 @@ async function loadProfiles() {
 // Default is 'recent': ranks by the most recent real-world activity we can
 // resolve for a player, never by when their profile/batches were
 // created/imported — see refreshProfileActivityDates() below.
-let _profileSortMode = 'recent'; // 'recent' | 'alpha'
+let _profileSortMode = 'recent'; // 'recent' | 'alpha' | 'eloHigh' | 'eloLow'
 
 function setProfileSortMode(mode) {
   _profileSortMode = mode;
@@ -32552,6 +32554,24 @@ function updateProfileEloYearBtnLabel() {
   btn.textContent = _profileEloYears.length === 1 ? _profileEloYears[0] : (_profileEloYears.length + ' years ▾');
 }
 
+// Shared by the tile badge and the eloHigh/eloLow sort mode: which year(s)
+// to look a player's ELO up in depends on whether you're actually browsing
+// in ELO Rank mode (respect the selected year(s) there) or any other mode
+// (always just the current year). Returns entries sorted best-rating-first,
+// [] if the player has no rating in any of the relevant years.
+function _profileEloEntriesFor(player) {
+  const yearsToCheck = _profileMode === 'elo' ? _profileEloYears : [String(new Date().getFullYear())];
+  const entries = yearsToCheck.map(y => ({ y, e: eloLookup(y, player) })).filter(x => x.e);
+  entries.sort((a, b) => b.e.rating - a.e.rating);
+  return entries;
+}
+// The single number eloHigh/eloLow sort by — the best-of-relevant-years
+// rating, or null if unrated (unrated always sorts last, see the caller).
+function _profileEloSortValue(player) {
+  const entries = _profileEloEntriesFor(player);
+  return entries.length ? entries[0].e.rating : null;
+}
+
 async function toggleProfileEloYearPicker() {
   const picker = document.getElementById('profile-elo-year-picker');
   if (!picker) return;
@@ -32571,7 +32591,15 @@ async function toggleProfileEloYearPicker() {
     cb.checked = _profileEloYears.includes(y);
     cb.onchange = async () => {
       if (cb.checked) { if (!_profileEloYears.includes(y)) _profileEloYears.push(y); }
-      else { _profileEloYears = _profileEloYears.filter(v => v !== y); if (!_profileEloYears.length) _profileEloYears = [y]; cb.checked = true; }
+      else {
+        _profileEloYears = _profileEloYears.filter(v => v !== y);
+        // Keep at least one year selected — only force this box back on when
+        // unchecking it would leave NOTHING selected. Missing braces here
+        // used to make this re-check run unconditionally on every uncheck,
+        // which is exactly why unchecking looked like it "didn't work" at all
+        // (2026-12-20 bug report).
+        if (!_profileEloYears.length) { _profileEloYears = [y]; cb.checked = true; }
+      }
       _profileEloYears.sort();
       updateProfileEloYearBtnLabel();
       await eloFetchYears(_profileEloYears);
@@ -32810,7 +32838,20 @@ function renderProfileGrid(batches) {
   // real-world activity date (see refreshProfileActivityDates()/_playerActivityDates
   // above), NOT by when the profile/batches were created or imported; unresolved
   // players sort last. 'alpha' is a plain A-Z fallback, ignoring activity dates.
+  // 'eloHigh'/'eloLow' rank by the same per-player ELO value shown on each
+  // tile's badge (_profileEloSortValue — current year normally, or whichever
+  // year(s) are selected while actually browsing in ELO Rank mode); unrated
+  // players always sort to the bottom regardless of direction, since "lowest
+  // ELO" means lowest among players who HAVE one, not "no rating at all".
   Object.entries(byPlayer).sort((a,b) => {
+    if (_profileSortMode === 'eloHigh' || _profileSortMode === 'eloLow') {
+      const va = _profileEloSortValue(a[0]), vb = _profileEloSortValue(b[0]);
+      if (va === null && vb === null) return a[0].localeCompare(b[0]);
+      if (va === null) return 1;  // unrated always last
+      if (vb === null) return -1;
+      if (va !== vb) return _profileSortMode === 'eloHigh' ? vb - va : va - vb;
+      return a[0].localeCompare(b[0]);
+    }
     if (_profileSortMode === 'recent') {
       const da = (_playerActivityDates && _playerActivityDates[a[0]]) || '';
       const db = (_playerActivityDates && _playerActivityDates[b[0]]) || '';
@@ -32860,11 +32901,9 @@ function renderProfileGrid(batches) {
     // browsing in ELO mode, it instead reflects whichever year(s) are
     // selected there, showing the best-ranked of them if more than one.
     {
-      const yearsToCheck = _profileMode === 'elo' ? _profileEloYears : [String(new Date().getFullYear())];
-      const entries = yearsToCheck.map(y => ({ y, e: eloLookup(y, player) })).filter(x => x.e);
+      const entries = _profileEloEntriesFor(player);
       const eloRow = document.createElement('div');
       if (entries.length) {
-        entries.sort((a, b) => b.e.rating - a.e.rating);
         const best = entries[0];
         eloRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:5px;font-size:11px;font-family:monospace';
         eloRow.innerHTML = '<span style="color:var(--amber)">🏆 ' + _escapeHtml(best.e.rank) + '</span>' +
@@ -33034,15 +33073,29 @@ function gfwlSeasonToYear(groupKey) {
 // top-level key (players/gfwl/eventDates/etc.).
 // ══════════════════════════════════════════════════════════════════════
 
-const ELO_BASE_K = 32;
+// Raised 32 -> 40 (2026-12-20, explicit request: "Higher effective K /
+// bigger multiplier spread is good" — too little separation had built up
+// between players this far into the 2026 season). 40 isn't arbitrary: it's
+// FIDE's own highest K-factor, used for new/provisional players specifically
+// because it's meant to move a rating toward someone's true level FAST.
+const ELO_BASE_K = 40;
 // Multiplier per event-importance tier (1 = highest impact, 8 = lowest) —
 // the user's own explicit ranking, grounded in the same idea the World
 // Football Elo Rating System uses (K scaled 20-60 by match importance).
 // Tier 5 (the broad field of regional/secondary qualifiers) is anchored at
-// the textbook-standard K=32; Tier 1 (GFWC) is 3x more volatile; Tier 8
-// (DBLADDER/UM-LADDER/UM-ACAD) is heavily dampened per explicit request
-// ("DBladder should be very small impact").
-const ELO_TIER_MULTIPLIERS = { 1: 3.00, 2: 2.25, 3: 1.75, 4: 1.35, 5: 1.00, 6: 0.70, 7: 0.45, 8: 0.20 };
+// 1.00x baseline; Tier 1 (GFWC) and Tier 8 (DBLADDER/UM-LADDER/UM-ACAD) sit
+// at the two ends.
+//
+// Spread widened 2026-12-20 (same request as the base-K bump above) from a
+// 15:1 top:bottom ratio to ~33:1 — most of that widening pulled DOWN on the
+// bottom tiers rather than just pushing up the top, since the explicit ask
+// was specifically for the BEST players to separate from the pack, not for
+// grinding DBLADDER/UM-LADDER games to suddenly start mattering more (if
+// anything they should matter even less than before, which this does: Tier
+// 8's effective K actually DROPS from 6 to 4.8 even though the base K went
+// up, since its multiplier was cut proportionally harder than the top
+// tiers' was raised).
+const ELO_TIER_MULTIPLIERS = { 1: 4.00, 2: 3.00, 3: 2.25, 4: 1.65, 5: 1.00, 6: 0.55, 7: 0.30, 8: 0.12 };
 const ELO_STARTING_RATING = 1500;        // new-player placement, and each season's anchor for the carryover formula below
 const ELO_FLOOR = 100;                   // a rating can never read below this within a season
 const ELO_PROVISIONAL_MATCHES = 15;      // a player's first N rated matches THIS SEASON get the boost below
@@ -33083,7 +33136,7 @@ const ELO_RANK_NAMES = ELO_RANKS.map(r => r.name); // best to worst — populate
 // PREFIX of the other, and "UM-ACAD..." never starts with "ACAD" (it
 // starts with "UM-"), so anchoring every pattern at the start of the
 // string keeps them correctly apart. Anything not recognized at all falls
-// through to Tier 5 (the standard K=32 baseline) — the explicit fallback
+// through to Tier 5 (the 1.00x/standard-K baseline) — the explicit fallback
 // the user chose for anything outside their 8 named groups (GLITCH/
 // GER-GLITCH included, since it wasn't assigned a tier).
 function eloEventTier(eventLabel) {
