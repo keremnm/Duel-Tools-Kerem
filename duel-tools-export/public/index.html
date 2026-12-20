@@ -33048,6 +33048,13 @@ const ELO_FLOOR = 100;                   // a rating can never read below this w
 const ELO_PROVISIONAL_MATCHES = 15;      // a player's first N rated matches THIS SEASON get the boost below
 const ELO_PROVISIONAL_MULTIPLIER = 1.75; // extra multiplier stacked on top of the event-tier K during that window
 const ELO_SEASON_CARRYOVER_BLEND = 0.5;  // next season's start = 1500 + this * (last season's final - 1500)
+// Explicit request (2026-12-20): "we only need to calculate matches from
+// 2026 forward" — the ELO system launches with the 2026 season as its
+// first ever season, so nothing before it (2022-2025 GFWL history, etc.)
+// should factor into anyone's rating or carryover at all. Matches older
+// than this are dropped entirely in eloBuildMatchList, not just hidden —
+// there is no "2025 ELO season" to look up even if asked for directly.
+const ELO_FIRST_SEASON_YEAR = '2026';
 
 // Chess-flavored rank bands, 200-point, open-ended at both ends. A new
 // player starting at 1500 lands in Amateur (the statistical mean), not the
@@ -33148,6 +33155,7 @@ function eloBuildMatchList(batches) {
       if (result !== 'w' && result !== 'l') return; // no decisive result (timed out, unparsed, 'n')
       const dateStr = getRecordSortDate(r);
       if (!dateStr) return; // can't place this chronologically — skip rather than guess
+      if (dateStr.slice(0, 4) < ELO_FIRST_SEASON_YEAR) return; // 2026 is the first ELO season — nothing older counts
       const selfCanon = b.player;
       const oppRaw = r.oppName || (r.parsed && r.parsed.oppName) || '';
       const oppCanon = nameToCanonical[oppRaw.trim().toLowerCase()];
@@ -39530,9 +39538,9 @@ function loadAdminToolsSection(el) {
       '<b>ELO Ratings</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
         'Recomputes every player\'s seasonal ELO rating from scratch, one calendar year (\"season\") at ' +
-        'a time from the earliest dated match found through the present — a fresh deterministic pass ' +
-        'every time, not an incremental patch, so a re-tagged or newly-imported replay is always fully ' +
-        'reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWC ' +
+        'a time, starting with ' + ELO_FIRST_SEASON_YEAR + ' (the first ELO season — nothing earlier counts) through the present — ' +
+        'a fresh deterministic pass every time, not an incremental patch, so a re-tagged or newly-imported ' +
+        'replay is always fully reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWC ' +
         'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle), a new player\'s first ' +
         String(ELO_PROVISIONAL_MATCHES) + ' rated matches each season move faster while their real level is found, and each ' +
         'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
