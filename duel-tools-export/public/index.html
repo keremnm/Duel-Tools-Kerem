@@ -1506,6 +1506,7 @@ select{cursor:pointer}
               <button class="ptab-mode" id="ptab-mode-conf" onclick="setProfileMode('conf')" style="display:none;font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">Conference</button>
               <button class="ptab-mode" id="ptab-mode-tags" onclick="setProfileMode('tags')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer"># Tags</button>
               <button class="ptab-mode" id="ptab-mode-elo" onclick="setProfileMode('elo')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">🏆 ELO Rank</button>
+              <button onclick="showEloInfoModal()" title="Explains the ELO system: how ratings update, the rank thresholds, and the event tier multipliers/K-factors" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">ℹ️ How ELO Works</button>
 
             </div>
             <!-- ELO-mode-only year selector — ELO rank is inherently scoped to
@@ -33083,8 +33084,10 @@ const ELO_BASE_K = 40;
 // the user's own explicit ranking, grounded in the same idea the World
 // Football Elo Rating System uses (K scaled 20-60 by match importance).
 // Tier 5 (the broad field of regional/secondary qualifiers) is anchored at
-// 1.00x baseline; Tier 1 (GFWC) and Tier 8 (DBLADDER/UM-LADDER/UM-ACAD) sit
-// at the two ends.
+// 1.00x baseline; Tier 1 (GFWL — GOAT Format War League, the flagship
+// competition, swapped above GFWC 2026-12-20 per explicit correction: "GFWL
+// ... should be most important for elo over the GFWC") and Tier 8 (DBLADDER/
+// UM-LADDER/UM-ACAD) sit at the two ends.
 //
 // Spread widened 2026-12-20 (same request as the base-K bump above) from a
 // 15:1 top:bottom ratio to ~33:1 — most of that widening pulled DOWN on the
@@ -33096,6 +33099,21 @@ const ELO_BASE_K = 40;
 // up, since its multiplier was cut proportionally harder than the top
 // tiers' was raised).
 const ELO_TIER_MULTIPLIERS = { 1: 4.00, 2: 3.00, 3: 2.25, 4: 1.65, 5: 1.00, 6: 0.55, 7: 0.30, 8: 0.12 };
+// Human-readable EventID groupings per tier, for display only (the "How ELO
+// Works" modal, admin tool description) — kept as its own constant rather
+// than derived from eloEventTier's regex logic so the display text can be
+// written in plain language, but must be kept in sync by hand if the actual
+// matching logic in eloEventTier ever changes which EventIDs map to which tier.
+const ELO_TIER_LABELS = {
+  1: 'GFWL (GOAT Format War League — season/week matches)',
+  2: 'GFWC',
+  3: 'GWW / GFC / FLC',
+  4: 'GGN / Clash / TGFC',
+  5: 'PWCQ / GSLP / GER-POTRS / GER-LCQ 1 / FL-LADDER / Academy / RA / Obelisk / Slifer / UM-3V3LGR / UM-3V3S — and anything not listed here at all',
+  6: 'LCQ / GLCQ / Mike\'s one-off tournaments (UM-GW / UM-BF / UM-XWSQ / UM-WFR / UM-AUSVITA / any other UM- code not listed elsewhere)',
+  7: 'PBR / GGI / GBOAT / DSGNQ / SESB / HOBA / UM-SNG',
+  8: 'DBLADDER / UM-LADDER / UM-ACAD',
+};
 const ELO_STARTING_RATING = 1500;        // new-player placement, and each season's anchor for the carryover formula below
 const ELO_FLOOR = 100;                   // a rating can never read below this within a season
 const ELO_PROVISIONAL_MATCHES = 15;      // a player's first N rated matches THIS SEASON get the boost below
@@ -33143,8 +33161,11 @@ function eloEventTier(eventLabel) {
   const label = (eventLabel || '').trim();
   if (!label) return 5;
   const code = eventGroupKey(label) || '';
-  if (isGFWLSeason(code)) return 2; // Tier 2: GFWL war league (S#: WK#)
-  if (/^GFWC/i.test(label)) return 1; // Tier 1
+  // Tier 1/2 swapped 2026-12-20 (explicit correction): GFWL — the ongoing
+  // GOAT Format War League season/week matches — is the flagship, most
+  // important competition, ranked above GFWC.
+  if (isGFWLSeason(code)) return 1; // Tier 1: GFWL war league (S#: WK#)
+  if (/^GFWC/i.test(label)) return 2; // Tier 2: GFWC
   if (/^(GWW|GFC|FLC)/i.test(label)) return 3; // Tier 3
   if (/^(GGN|CLASH|TGFC)/i.test(label)) return 4; // Tier 4
   // Tier 8 checked before any other UM- pattern — DBLADDER / UM-LADDER /
@@ -33382,6 +33403,77 @@ async function renderProfileEloBadges(player) {
   } catch (err) {
     console.warn('[ELO] Failed to render profile badges:', err.message);
   }
+}
+
+// "How ELO Works" — a plain-language explainer plus the live rank-threshold
+// and event-tier tables, built directly from the same constants the engine
+// itself uses (ELO_RANKS/ELO_TIER_MULTIPLIERS/ELO_TIER_LABELS/ELO_BASE_K/etc.)
+// so this can never drift out of sync with how ratings actually compute —
+// there is no separately-maintained copy of these numbers anywhere else.
+function showEloInfoModal() {
+  const existing = document.getElementById('elo-info-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'elo-info-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:640px;width:100%;display:flex;flex-direction:column;gap:14px;max-height:85vh;overflow:hidden';
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0';
+  hdr.innerHTML = '<span style="font-family:monospace;font-weight:bold;font-size:15px;color:var(--amber)">🏆 How ELO Works</span>';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '✕';
+  closeBtn.style.cssText = 'margin-left:auto;background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer';
+  closeBtn.onclick = () => overlay.remove();
+  hdr.appendChild(closeBtn);
+  box.appendChild(hdr);
+
+  const body = document.createElement('div');
+  body.style.cssText = 'overflow-y:auto;display:flex;flex-direction:column;gap:16px;font-family:monospace;font-size:12px;color:var(--text);line-height:1.6';
+
+  const rankRows = ELO_RANKS.map((r, i) => {
+    const max = i === 0 ? '∞' : (ELO_RANKS[i - 1].min - 1);
+    const minStr = r.min === -Infinity ? `below ${ELO_RANKS[i - 1].min}` : `${r.min}–${max}`;
+    return `<tr><td style="padding:3px 10px 3px 0;color:var(--amber)">${_escapeHtml(r.name)}</td><td style="padding:3px 0;color:var(--muted)">${minStr}</td></tr>`;
+  }).join('');
+
+  const tierRows = [1,2,3,4,5,6,7,8].map(t => {
+    const mult = ELO_TIER_MULTIPLIERS[t];
+    const k = +(ELO_BASE_K * mult).toFixed(2);
+    return `<tr><td style="padding:3px 10px 3px 0;color:var(--amber)">${t}</td><td style="padding:3px 10px 3px 0;color:var(--text)">${_escapeHtml(ELO_TIER_LABELS[t] || '')}</td><td style="padding:3px 10px 3px 0;color:var(--muted)">${mult.toFixed(2)}×</td><td style="padding:3px 0;color:var(--muted)">${k}</td></tr>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div>
+      Every player gets a seasonal ELO rating — one per calendar year, starting with ${_escapeHtml(ELO_FIRST_SEASON_YEAR)} (nothing earlier counts toward it). A win moves your rating up and your opponent's down, a loss the reverse — by more when you beat someone rated higher than you (or lose to someone rated lower), and less when the result was expected. This is the standard ELO formula used by chess and many other ranked systems: <span style="color:var(--muted)">expected score = 1 / (1 + 10^((their rating − yours) / 400))</span>, then <span style="color:var(--muted)">new rating = old rating + K × (actual − expected)</span>, where K controls how big a single result can move you.
+    </div>
+    <div>
+      <b style="color:var(--text)">The basics:</b><br>
+      • Everyone starts a season at <b>${ELO_STARTING_RATING}</b>.<br>
+      • A rating can never drop below <b>${ELO_FLOOR}</b> within a season.<br>
+      • A full match result (not each individual game) is what moves your rating.<br>
+      • Your first <b>${ELO_PROVISIONAL_MATCHES}</b> rated matches each season move at <b>${ELO_PROVISIONAL_MULTIPLIER}×</b> the normal rate, so new (or newly-returning) players find their real level faster.<br>
+      • Each season after your first starts you at <b>${ELO_STARTING_RATING} + ${ELO_SEASON_CARRYOVER_BLEND} × (your final rating last season − ${ELO_STARTING_RATING})</b> — a blend toward the mean, not a full reset and not a full carry-through.
+    </div>
+    <div>
+      <b style="color:var(--text)">Ranks</b> — chess-flavored names for your current rating:
+      <table style="margin-top:6px;border-collapse:collapse">${rankRows}</table>
+    </div>
+    <div>
+      <b style="color:var(--text)">Event tiers</b> — not every match is worth the same. Which tier a match's EventID falls into sets its K-factor (base K = <b>${ELO_BASE_K}</b> × the tier's multiplier below):
+      <table style="margin-top:6px;border-collapse:collapse">
+        <thead><tr style="color:var(--dim);font-size:11px"><td style="padding:3px 10px 3px 0">Tier</td><td style="padding:3px 10px 3px 0">EventIDs</td><td style="padding:3px 10px 3px 0">Multiplier</td><td style="padding:3px 0">Effective K</td></tr></thead>
+        <tbody>${tierRows}</tbody>
+      </table>
+    </div>
+  `;
+  box.appendChild(body);
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
 }
 
 // ── "Recent" defaults for a player's OWN history views ───────────────────────
@@ -39593,7 +39685,7 @@ function loadAdminToolsSection(el) {
         'Recomputes every player\'s seasonal ELO rating from scratch, one calendar year (\"season\") at ' +
         'a time, starting with ' + ELO_FIRST_SEASON_YEAR + ' (the first ELO season — nothing earlier counts) through the present — ' +
         'a fresh deterministic pass every time, not an incremental patch, so a re-tagged or newly-imported ' +
-        'replay is always fully reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWC ' +
+        'replay is always fully reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWL ' +
         'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle), a new player\'s first ' +
         String(ELO_PROVISIONAL_MATCHES) + ' rated matches each season move faster while their real level is found, and each ' +
         'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
