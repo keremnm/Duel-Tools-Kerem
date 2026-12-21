@@ -33305,7 +33305,10 @@ function eloWinRateTier(winRate) {
   return ELO_WINRATE_TIERS[ELO_WINRATE_TIERS.length - 1];
 }
 
-// ── Placement-achievement multiplier (2026-12-21 request) ───────────────────
+// ── Placement-achievement multiplier (2026-12-21 request; scaled down the
+// same day per explicit follow-up — "event placement should be a SMALL
+// multiplier... winning events involve playing well but also a lot of
+// luck... winning MATCHES should [be what really moves the needle]") ───────
 // One shared scale for "how far did you go" — used identically for a GFWL
 // season's playoff run (Top 16/8/4, runner-up, champion) and an individual
 // Format Library event's final bracket placement (same boundaries
@@ -33314,13 +33317,21 @@ function eloWinRateTier(winRate) {
 // the two participants' placement tier (not "my own placement" specifically)
 // so the K stays shared and the match stays zero-sum — a match is "worth
 // more" because of the achievement surrounding it, for both sides of it.
+// Deliberately a much narrower range than the win-rate tiers above (0.65×-
+// 1.50×, a real ±35-50% swing) — placement is a nice-to-have nudge on top of
+// a run of actual wins, not a second dominant multiplier of its own, since a
+// bracket result rewards some genuine luck (seeding, who you draw) on top of
+// play skill. Original, much bigger 1.15-2.00× table is kept below the live
+// one, commented out, for reference.
 const ELO_PLACEMENT_TIERS = {
-  top16:    { name: 'Top 16',    mult: 1.15 },
-  top8:     { name: 'Top 8',     mult: 1.30 },
-  top4:     { name: 'Top 4',     mult: 1.50 },
-  runnerup: { name: 'Runner-up', mult: 1.75 },
-  champion: { name: 'Champion',  mult: 2.00 },
+  top16:    { name: 'Top 16',    mult: 1.03 },
+  top8:     { name: 'Top 8',     mult: 1.06 },
+  top4:     { name: 'Top 4',     mult: 1.10 },
+  runnerup: { name: 'Runner-up', mult: 1.15 },
+  champion: { name: 'Champion',  mult: 1.20 },
 };
+// Superseded 2026-12-21 (same day) — kept for reference only, not read by any code:
+// { top16: 1.15, top8: 1.30, top4: 1.50, runnerup: 1.75, champion: 2.00 }
 
 // How far a GFWL team's season went, per the user's exact tier list — reuses
 // the already-existing, replay-data-derived gfwlHighestPlayoffRound (no new
@@ -33897,7 +33908,7 @@ function showEloInfoModal() {
       <table style="margin-top:6px;border-collapse:collapse">${winRateRows}</table>
     </div>
     <div>
-      <b style="color:var(--text)">Placement achievement</b> — a replay from a GFWL season's actual playoff bracket (Wildcard/Top 8/Top 4/Finals — regular-season matches aren't affected), or from an individual Format Library event, gets an extra multiplier based on the better of the two players' own final placement in that run/event. Winning the GFWL season only counts here if the team also had a winning regular-season record:
+      <b style="color:var(--text)">Placement achievement</b> — a replay from a GFWL season's actual playoff bracket (Wildcard/Top 8/Top 4/Finals — regular-season matches aren't affected), or from an individual Format Library event, gets a small extra multiplier based on the better of the two players' own final placement in that run/event. Kept deliberately modest — placing well involves real skill but also real luck (seeding, who you draw), so it's a nudge on top of your actual wins, not a second big multiplier of its own. Winning the GFWL season only counts here if the team also had a winning regular-season record:
       <table style="margin-top:6px;border-collapse:collapse">${placementRows}</table>
     </div>
     <div style="color:var(--dim);font-size:11px">
