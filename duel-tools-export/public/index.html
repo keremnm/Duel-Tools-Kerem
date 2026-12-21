@@ -33116,8 +33116,19 @@ const ELO_TIER_LABELS = {
 };
 const ELO_STARTING_RATING = 1500;        // new-player placement, and each season's anchor for the carryover formula below
 const ELO_FLOOR = 100;                   // a rating can never read below this within a season
-const ELO_PROVISIONAL_MATCHES = 15;      // a player's first N rated matches THIS SEASON get the boost below
-const ELO_PROVISIONAL_MULTIPLIER = 1.75; // extra multiplier stacked on top of the event-tier K during that window
+// Provisional new-player boost REMOVED 2026-12-21 (explicit request: "there
+// should be no boost for new players"). It used to multiply K by 1.75x for a
+// player's first 15 rated matches each season — but because that multiplier
+// was applied per-player rather than per-match, a provisional player losing
+// to an established one lost MORE than the established player gained (and
+// vice-versa on an upset), breaking the engine's zero-sum symmetry. Since
+// provisional players more often lose than win early on, this was a net
+// drain on total system rating — quietly dragging the whole field's center
+// of mass below the nominal 1500 anchor and making it HARDER, not easier,
+// for genuinely dominant players to separate upward. Removing it both
+// satisfies the explicit ask and restores a clean, symmetric zero-sum
+// engine (every match's K is now identical for winner and loser, driven
+// purely by the event's tier — see eloComputeAllSeasons below).
 const ELO_SEASON_CARRYOVER_BLEND = 0.5;  // next season's start = 1500 + this * (last season's final - 1500)
 // Explicit request (2026-12-20): "we only need to calculate matches from
 // 2026 forward" — the ELO system launches with the 2026 season as its
@@ -33127,14 +33138,40 @@ const ELO_SEASON_CARRYOVER_BLEND = 0.5;  // next season's start = 1500 + this * 
 // there is no "2025 ELO season" to look up even if asked for directly.
 const ELO_FIRST_SEASON_YEAR = '2026';
 
-// Chess-flavored rank bands, 200-point, open-ended at both ends. A new
-// player starting at 1500 lands in Amateur (the statistical mean), not the
-// bottom rank. Ordered best-to-worst so eloRankForRating can return on the
-// first band a rating clears.
+// Chess-flavored rank bands. Bottom four bands (Novice/Apprentice/Amateur/
+// Adept) are the original 200-point bands, unchanged — a new player
+// starting at 1500 lands in Amateur (the statistical mean), not the bottom
+// rank, and this whole range was never the problem.
+//
+// Top three bands RECALIBRATED 2026-12-21 (explicit report: a season in,
+// nobody had reached Master or Grandmaster despite some players' records
+// clearly being dominant enough to deserve it). This isn't a bug — it's
+// straight ELO math: against a ~1500-average field, reaching 2000 needs
+// roughly a 95% expected win rate, and 2200 needs roughly 98%. Even a
+// genuinely dominant player (80-90% win rate) mathematically converges to
+// somewhere around 1750-1950, not 2000+ — so the OLD Master/Grandmaster
+// bands (2000/2200) were sitting just past where real separation actually
+// happens, silently capping everyone at "Expert" instead. Raising K further
+// only gets a player to their ceiling faster, it doesn't raise the ceiling
+// itself — so the fix has to be the thresholds, not the formula.
+//
+// A percentile-based ("top N% of the field") alternative was considered and
+// rejected: GFWL's rated population is small enough that percentile bands
+// would be noisy from season to season — the exact same rating could be
+// Grandmaster one season and Master the next purely because fewer/more
+// people happened to play, with no change in that player's own performance.
+// Fixed numeric thresholds instead give every player a stable, knowable bar
+// tied to their own results, not to how many other people showed up.
+//
+// New Adept/Expert/Master/Grandmaster cutoffs below subdivide the realistic
+// 1600-2000+ achievement range into four meaningfully distinct tiers instead
+// of lumping everything above 1800 into "Expert": roughly 75% win rate ->
+// Expert, ~85% -> Master, ~92%+ -> Grandmaster. Re-tune again later if the
+// field's overall strength shifts enough to make these feel off.
 const ELO_RANKS = [
-  { name: 'Grandmaster', min: 2200 },
-  { name: 'Master',      min: 2000 },
-  { name: 'Expert',      min: 1800 },
+  { name: 'Grandmaster', min: 1950 },
+  { name: 'Master',      min: 1850 },
+  { name: 'Expert',      min: 1750 },
   { name: 'Adept',       min: 1600 },
   { name: 'Amateur',     min: 1400 },
   { name: 'Apprentice',  min: 1200 },
@@ -33274,11 +33311,12 @@ function eloComputeAllSeasons(matches) {
       const w = getState(m.winner), l = getState(m.loser);
       const expectedW = 1 / (1 + Math.pow(10, (l.rating - w.rating) / 400));
       const expectedL = 1 - expectedW;
+      // Same K for both sides of every match (no provisional boost — removed
+      // 2026-12-21) keeps this perfectly zero-sum: whatever the winner
+      // gains, the loser loses exactly, every time.
       const baseK = ELO_BASE_K * (ELO_TIER_MULTIPLIERS[m.tier] || 1);
-      const kW = baseK * (w.matchesCounted < ELO_PROVISIONAL_MATCHES ? ELO_PROVISIONAL_MULTIPLIER : 1);
-      const kL = baseK * (l.matchesCounted < ELO_PROVISIONAL_MATCHES ? ELO_PROVISIONAL_MULTIPLIER : 1);
-      w.rating = Math.max(ELO_FLOOR, w.rating + kW * (1 - expectedW));
-      l.rating = Math.max(ELO_FLOOR, l.rating + kL * (0 - expectedL));
+      w.rating = Math.max(ELO_FLOOR, w.rating + baseK * (1 - expectedW));
+      l.rating = Math.max(ELO_FLOOR, l.rating + baseK * (0 - expectedL));
       w.matchesCounted++; l.matchesCounted++;
     });
     const seasonResult = {};
@@ -33455,8 +33493,7 @@ function showEloInfoModal() {
       <b style="color:var(--text)">The basics:</b><br>
       • Everyone starts a season at <b>${ELO_STARTING_RATING}</b>.<br>
       • A rating can never drop below <b>${ELO_FLOOR}</b> within a season.<br>
-      • A full match result (not each individual game) is what moves your rating.<br>
-      • Your first <b>${ELO_PROVISIONAL_MATCHES}</b> rated matches each season move at <b>${ELO_PROVISIONAL_MULTIPLIER}×</b> the normal rate, so new (or newly-returning) players find their real level faster.<br>
+      • A full match result (not each individual game) is what moves your rating — there's no separate "new player" boost; every match uses the same K for both sides.<br>
       • Each season after your first starts you at <b>${ELO_STARTING_RATING} + ${ELO_SEASON_CARRYOVER_BLEND} × (your final rating last season − ${ELO_STARTING_RATING})</b> — a blend toward the mean, not a full reset and not a full carry-through.
     </div>
     <div>
@@ -39686,8 +39723,8 @@ function loadAdminToolsSection(el) {
         'a time, starting with ' + ELO_FIRST_SEASON_YEAR + ' (the first ELO season — nothing earlier counts) through the present — ' +
         'a fresh deterministic pass every time, not an incremental patch, so a re-tagged or newly-imported ' +
         'replay is always fully reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWL ' +
-        'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle), a new player\'s first ' +
-        String(ELO_PROVISIONAL_MATCHES) + ' rated matches each season move faster while their real level is found, and each ' +
+        'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle) — the same K for both sides of every match, ' +
+        'no separate boost for new players — and each ' +
         'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
         '(never a full reset, never a full carry-through). Run this after any batch of replay imports/' +
         're-tags you want reflected in ranks — nothing updates automatically.' +
