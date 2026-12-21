@@ -416,7 +416,7 @@ async function connectPostgres() {
   // reconnect-triggered stall with no loss of correctness.
   if (!_pgEverLoaded) {
     try {
-      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo')");
+      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','prepNotes')");
       for (const row of res.rows) { db[row.key] = row.value; }
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
       // ELO ratings (2026-12-20) — { [year]: { [lowerPlayerKey]: {name, rating, startRating, matches, rank} } }.
@@ -428,6 +428,14 @@ async function connectPostgres() {
       // only job for this feature is to store and serve the finished numbers
       // via the generic key-value table above, same as players/gfwl/etc.
       if (!db.elo) db.elo = {};
+      // Prepare tab reasoning notes (2026-12-21) — admin/miner-only free-text
+      // notes on why a specific card should be IN/OUT for a given deck
+      // type + opponent-deck-type matchup, used to let a human override/
+      // annotate the Prepare tab's generated deck. Flat array, small, so it
+      // rides along in the same generic key-value table as players/gfwl/elo
+      // rather than needing its own Postgres table — see POST/GET/DELETE
+      // /api/prep-notes below.
+      if (!db.prepNotes) db.prepNotes = [];
     } catch(e) { console.error('[PG] Failed to load players/users/gfwl/etc — starting with whatever was already in memory:', e.message); }
 
     // ── duel_tools_replay_cache: NOT bulk-loaded anymore ──────────────────
@@ -626,6 +634,7 @@ function loadFileDB() {
       if (!db.events) db.events = {};
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
       if (!db.elo) db.elo = {};
+      if (!db.prepNotes) db.prepNotes = [];
     }
   } catch(e) { console.error('File DB load error:', e.message); }
 }
@@ -642,7 +651,7 @@ function loadFileDB() {
 // change to player aliases/teams was silently never persisted again.
 // Always-save-everything is simpler and can't silently drop data — these
 // four keys are small enough that resaving all of them every time is cheap.
-const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo'];
+const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','prepNotes'];
 const _dirtyKeys = new Set(_ALWAYS_SAVE_KEYS);
 
 // Guards POST /api/events/backfill against being kicked off twice at once.
@@ -3005,6 +3014,67 @@ const server = http.createServer(async (req, res) => {
     const code = parts[1].toUpperCase();
     const sess = liveSessions.get(code);
     if (sess) delete sess.pendingSide;
+    json(res, 200, { ok: true });
+    return;
+  }
+
+  // ── Prepare tab reasoning notes (2026-12-21) ─────────────────────────────
+  // Admin/miner-only free-text notes on why a specific card should be IN or
+  // OUT of the generated deck for a given deck type + opponent-deck-type
+  // matchup (or a general note with no specific opponent). The Prepare tab
+  // uses an 'in'/'out' note as a visible, attributed override on top of its
+  // own data-driven generation for that exact matchup, and cross-checks it
+  // against the same matchup/bleed signals it already computes — see
+  // prepApplyNoteOverrides/prepNoteDataCheck client-side. Gated to
+  // isMiner(req) (admin or miner) on every method, including GET: this is
+  // intentionally NOT visible to regular/free/limited accounts at all, per
+  // explicit instruction ("a notation reasoning box that appears for only
+  // admins and miners").
+  if (parts[0] === 'prep-notes' && !parts[1] && method === 'GET') {
+    if (!isMiner(req)) return json(res, 403, { error: 'Admin/miner only' });
+    const deckType = url.searchParams.get('deckType');
+    if (!deckType) return json(res, 400, { error: 'deckType is required' });
+    const notes = (db.prepNotes || []).filter(n => n.deckType === deckType);
+    json(res, 200, { notes });
+    return;
+  }
+  if (parts[0] === 'prep-notes' && !parts[1] && method === 'POST') {
+    if (!isMiner(req)) return json(res, 403, { error: 'Admin/miner only' });
+    readBody(req, async (body) => {
+      const deckType = (body.deckType || '').trim();
+      const cardName = (body.cardName || '').trim();
+      const action = ['in', 'out', 'note'].includes(body.action) ? body.action : 'note';
+      const section = body.section === 'main' ? 'main' : 'side';
+      const text = (body.text || '').trim().slice(0, 2000);
+      if (!deckType || !cardName) return json(res, 400, { error: 'deckType and cardName are required' });
+      const user = getUser(req);
+      const note = {
+        id: crypto.randomUUID(),
+        deckType,
+        oppDeckType: body.oppDeckType ? String(body.oppDeckType).trim() : null,
+        cardName,
+        action,
+        section,
+        text,
+        author: (user && (user.name || user.email)) || 'unknown',
+        createdAt: Date.now(),
+      };
+      if (!db.prepNotes) db.prepNotes = [];
+      db.prepNotes.push(note);
+      markDirty('prepNotes');
+      await saveDB(['prepNotes']);
+      json(res, 200, { ok: true, note });
+    });
+    return;
+  }
+  if (parts[0] === 'prep-notes' && parts[1] && method === 'DELETE') {
+    if (!isMiner(req)) return json(res, 403, { error: 'Admin/miner only' });
+    const id = parts[1];
+    const before = (db.prepNotes || []).length;
+    db.prepNotes = (db.prepNotes || []).filter(n => n.id !== id);
+    if (db.prepNotes.length === before) return json(res, 404, { error: 'Note not found' });
+    markDirty('prepNotes');
+    saveDB(['prepNotes']).then(() => {}).catch(() => {});
     json(res, 200, { ok: true });
     return;
   }
