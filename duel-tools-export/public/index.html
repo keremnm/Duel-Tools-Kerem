@@ -2786,6 +2786,11 @@ const TFIDF_WEIGHTS = {
   'exarion universe': { 'Earth Aggro': 0.6 },
   'exiled force': { 'Warrior': 0.4, 'Chaos Warrior': 0.38, 'Stein OTK': 0.32, 'Goat Control': 0.18 },
   'final attack orders': { 'Aggro Lockdown': 0.78 },
+  // Recruiter family added 2026-12-21 (Chaos Recruiter rework) — same light
+  // nudge Giant Rat already carries toward Chaos Recruiter; the real
+  // decisive logic is the 2-or-more-recruiters-plus-engine co-occurrence
+  // rule further down, this is just a baseline single-card hint.
+  'flying kamakiri #1': { 'Chaos Recruiter': 0.2 },
   'gearfried the iron knight': { 'Gearfried Warriors': 0.99 },
   'gemini elf': { 'Earth Aggro': 0.65, 'Aggro Lockdown': 0.3 },
   'giant orc': { 'Aggro Lockdown': 0.7 },
@@ -2831,6 +2836,7 @@ const TFIDF_WEIGHTS = {
   'mobius the frost monarch': { 'Monarch': 1.05, 'Warrior': 0.2 },
   'monster gate': { 'Reasoning Gate Turbo': 0.83, 'Reasoning Gate Machine': 0.81 },
   'morphing jar': { 'Empty Jar': 0.78, 'Panda Burn': 0.42, 'Stein OTK': 0.25, 'Warrior': 0.25 },
+  'mother grizzly': { 'Chaos Recruiter': 0.2 }, // recruiter family, see flying kamakiri #1 comment above
   'mystic shine ball': { 'Chaos Fairy': 0.9 },
   'mystic swordsman lv2': { 'Warrior': 0.52, 'Chaos Warrior': 0.32, 'Earth Aggro': 0.3 },
   'mystic tomato': { 'Chaos Recruiter': 0.48, 'Monarch': 0.45 },
@@ -2908,6 +2914,7 @@ const TFIDF_WEIGHTS = {
   'trap dustshoot': { 'Warrior': 0.52, 'Aggro Lockdown': 0.42 },
   'tremendous fire': { 'Speed Burn': 0.88 },
   'tsukuyomi': { 'Goat Control': 0.55, 'Chaos Control': 0.2 },
+  'ufo turtle': { 'Chaos Recruiter': 0.2 }, // recruiter family, see flying kamakiri #1 comment above
   'united we stand': { 'Ben Kai OTK': 0.72, 'Stein OTK': 0.4, 'Rescue Cat OTK': 0.35 },
   'upstart goblin': { 'Chaos Turbo': 0.77 },
   'vampire lord': { 'Zombie': 0.99 },
@@ -17937,28 +17944,65 @@ function classifyFromCards(cards) {
   const monarchCards = ['soul exchange','thestalos the firestorm monarch','mobius the frost monarch',
     'granmarg the rock monarch','zaborg the thunder monarch'].filter(has);
 
-  // ── Chaos Recruiter: Chaos Sorcerer / Black Luster Soldier - Envoy of the
-  // Beginning (the chaos engine) together with Shining Angel / Mystic
-  // Tomato (the recruiter engine) is THE defining signature of this
-  // archetype — confirmed directly, this is what makes a deck Chaos
-  // Recruiter. Monarch, by contrast, needs an actual Monarch monster
-  // (Zaborg/Mobius/Thestalos/Granmarg) or Soul Exchange to ever hit the
-  // field — without one, Mystic Tomato/Gravekeeper's Spy/Call of the
-  // Haunted were only ever picking up incidental TF-IDF weight toward
-  // Monarch from cards that are just as at home in a non-Monarch recruiter
-  // shell (Mystic Tomato IS a recruiter tech choice here, searching Chaos
-  // Sorcerer/BLS targets, not a Monarch searcher). That's what was
-  // misclassifying real Chaos Recruiter decks as Monarch. Checked and
-  // suppressed before the Monarch block below even runs, so a deck with
-  // zero real Monarch monsters never loses to one on TF-IDF weight alone.
+  // ── Chaos Recruiter — reworked 2026-12-21 per explicit user domain
+  // knowledge. The "recruiters" are the whole family of level-4-or-below
+  // monsters that search a same-attribute monster with 1500 ATK or less on
+  // destruction: Mystic Tomato (DARK), Shining Angel (LIGHT), Giant Rat
+  // (EARTH), UFO Turtle (FIRE), Flying Kamakiri #1 (WIND), Mother Grizzly
+  // (WATER). Running just ONE of these is NOT by itself a Chaos Recruiter
+  // tell — per explicit correction, Chaos Return runs Shining Angel on its
+  // own, and plenty of other lists splash a lone Mystic Tomato as incidental
+  // tech (a Monarch searcher, most often). What actually makes a deck Chaos
+  // Recruiter is TWO OR MORE distinct recruiter monsters, deliberately
+  // combined with an actual engine built around them — either a Warrior
+  // toolbox (Breaker/Exiled Force/D.D. Warrior Lady/Sasuke/Don Zaloog/etc.,
+  // the same shape of deck named directly as an example) or a Chaos Turbo
+  // shell (Thunder Dragon/Night Assailant/Card Destruction/Dekoichi/Upstart
+  // Goblin/Magician of Faith/Gravekeeper's Spy) — not recruiters sitting
+  // alone with no real package around them. The classic Chaos Sorcerer/
+  // Black Luster Soldier - Envoy of the Beginning pairing is the single
+  // strongest version of this (the recruiters are searching THOSE monsters'
+  // targets specifically) and still counts as its own qualifying "engine"
+  // on its own, but per the explicit correction it's no longer a hard
+  // requirement — "everything else is possible" once 2+ recruiters and a
+  // real engine are both present. A deck that only clears the recruiter bar
+  // (1 recruiter, or 2+ with no engine around them) falls through to the
+  // existing Chaos Return / Chaos Turbo / Goat Control / generic rules
+  // instead, exactly as asked ("if they don't fit check if they are more
+  // likely to be [those]") — nothing here forces a result, it only adds
+  // weight when the actual pattern is present.
+  //
+  // Monarch, by contrast, needs an actual Monarch monster (Zaborg/Mobius/
+  // Thestalos/Granmarg) or Soul Exchange to ever hit the field — without
+  // one, a recruiter picking up incidental TF-IDF weight toward Monarch
+  // (Mystic Tomato IS a Monarch searcher too, just not what it's doing
+  // here) used to misclassify real Chaos Recruiter decks as Monarch.
+  // Checked and suppressed before the Monarch block below even runs, so a
+  // deck with zero real Monarch monsters never loses to one on TF-IDF
+  // weight alone.
+  const RECRUITER_MONSTERS = ['mystic tomato','shining angel','giant rat','ufo turtle','flying kamakiri #1','mother grizzly'];
+  const recruiterTypesSeen = RECRUITER_MONSTERS.filter(has);
   const hasChaosEngine = has('chaos sorcerer') || has('black luster soldier - envoy of the beginning');
-  const hasRecruiterEngine = has('shining angel') || has('mystic tomato');
-  if (hasChaosEngine && hasRecruiterEngine && !monarchCards.length && !isChaosReturn) {
-    scores['Chaos Recruiter'] += 1.40;
+  const _recruiterWarriorSignals = ['breaker the magical warrior','don zaloog','exiled force','blade knight',
+    'sasuke samurai','mystic swordsman lv2','kycoo the ghost destroyer','d.d. warrior lady',
+    'reinforcement of the army'].filter(has).length;
+  const _recruiterChaosTurboSignals = ['thunder dragon','night assailant','card destruction',
+    'dekoichi the battlechanted locomotive','upstart goblin','magician of faith',"gravekeeper's spy"].filter(has).length;
+  const hasRecruiterPackageEngine = hasChaosEngine || _recruiterWarriorSignals >= 2 || _recruiterChaosTurboSignals >= 2;
+  if (recruiterTypesSeen.length >= 2 && hasRecruiterPackageEngine && !monarchCards.length && !isChaosReturn) {
+    scores['Chaos Recruiter'] += 1.10 + (recruiterTypesSeen.length - 2) * 0.25;
+    // The classic chaos-engine pairing is still the single strongest, most
+    // confident version of this archetype — extra credit, not a requirement.
+    if (hasChaosEngine) scores['Chaos Recruiter'] += 0.50;
     scores['Monarch'] = Math.max(0, scores['Monarch'] * 0.15);
-    // Running BOTH recruiters (not just one) makes it even more definitive
-    if (has('shining angel') && has('mystic tomato')) scores['Chaos Recruiter'] += 0.50;
     Object.keys(scores).filter(k => k!=='Chaos Recruiter' && k!=='Monarch').forEach(k => scores[k] = Math.max(0, scores[k] * 0.35));
+  } else if (recruiterTypesSeen.length >= 1 && !isChaosReturn && !monarchCards.length) {
+    // A single recruiter (or 2+ with no real engine around them) is only
+    // ever incidental tech on its own — a light nudge, never enough by
+    // itself to call the deck Chaos Recruiter. Everything else (Chaos
+    // Return/Chaos Turbo/Goat Control/generic rules elsewhere in this
+    // function) is left free to actually decide the deck from here.
+    scores['Chaos Recruiter'] += 0.15 * recruiterTypesSeen.length;
   }
 
   if (monarchCards.length >= 1 && !isChaosReturn) {
