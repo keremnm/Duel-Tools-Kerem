@@ -45,18 +45,46 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Courie
    var(--panel) with zero texture. Motion is intentionally slow (60s/80s
    loops) to read as "ambient," not as something competing for attention
    while someone's mid-match. */
+/* Re-skin phase 2 (2026-12-21, per explicit "add more to it" request) —
+   layered on top of phase 1's single grid+glow: a second, finer grid
+   drifting the opposite direction for parallax depth, a field of small
+   glowing "particle" dots drifting slowly upward (pure CSS radial-gradient
+   dots, not a JS/canvas particle system — stays cheap and stays "ambient,"
+   never fighting for attention), and a slow breathing pulse on the corner
+   glow. Still frame-only (.topbar/.sidebar), still fully opaque underneath,
+   still respects prefers-reduced-motion. */
 .bg-fx-frame{
+  position:relative;
   background-color:var(--panel);
   background-image:
     radial-gradient(ellipse 480px 320px at 8% 0%, rgba(0,255,160,.07), transparent 70%),
     repeating-linear-gradient(0deg, rgba(0,255,160,.035) 0px, rgba(0,255,160,.035) 1px, transparent 1px, transparent 34px),
-    repeating-linear-gradient(90deg, rgba(0,255,160,.035) 0px, rgba(0,255,160,.035) 1px, transparent 1px, transparent 34px);
-  background-size:auto, 34px 34px, 34px 34px;
-  animation:bgGridDrift 70s linear infinite;
+    repeating-linear-gradient(90deg, rgba(0,255,160,.035) 0px, rgba(0,255,160,.035) 1px, transparent 1px, transparent 34px),
+    repeating-linear-gradient(45deg, rgba(0,255,160,.02) 0px, rgba(0,255,160,.02) 1px, transparent 1px, transparent 58px),
+    radial-gradient(1.5px 1.5px at 15% 20%, rgba(0,255,160,.9), transparent 100%),
+    radial-gradient(1.5px 1.5px at 45% 70%, rgba(0,255,160,.7), transparent 100%),
+    radial-gradient(1px 1px at 70% 35%, rgba(0,255,160,.8), transparent 100%),
+    radial-gradient(1.5px 1.5px at 85% 80%, rgba(0,255,160,.6), transparent 100%),
+    radial-gradient(1px 1px at 25% 90%, rgba(0,255,160,.7), transparent 100%),
+    radial-gradient(1px 1px at 60% 10%, rgba(0,255,160,.6), transparent 100%);
+  background-size:
+    auto, 34px 34px, 34px 34px, 82px 82px,
+    220px 220px, 260px 260px, 190px 190px, 240px 240px, 210px 210px, 230px 230px;
+  animation:bgGridDrift 70s linear infinite, bgGridDriftFine 100s linear infinite, bgParticleDrift 26s linear infinite;
 }
 @keyframes bgGridDrift{
-  0%{background-position:0 0, 0 0, 0 0}
-  100%{background-position:0 0, 340px 340px, -340px 340px}
+  0%{background-position:0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
+  100%{background-position:0 0, 340px 340px, -340px 340px, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
+}
+@keyframes bgGridDriftFine{
+  0%{background-position:0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
+  100%{background-position:0 0, 0 0, 0 0, -410px 410px, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
+}
+/* Each particle drifts up-and-left its own tile height — a cheap illusion of
+   motion since the tile seamlessly repeats, no two dots moving in sync. */
+@keyframes bgParticleDrift{
+  0%{background-position:0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
+  100%{background-position:0 0, 0 0, 0 0, 0 0, -220px -220px, 260px -260px, -190px -190px, 240px -240px, -210px -210px, 210px -210px}
 }
 @media (prefers-reduced-motion: reduce){ .bg-fx-frame{animation:none} }
 
@@ -854,6 +882,40 @@ select{cursor:pointer}
     grid-template-columns: 1fr 44px 44px 44px 28px !important;
     font-size: 11px !important;
   }
+
+  /* ══════════════════════════════════════════════════════════════
+     PREPARE TAB — same "stack the 3-column Deck Builder layout,
+     auto-fill the tile grids instead of fixed px columns" treatment
+     as In-Game Tools' own Deck Builder above, applied to Prepare's
+     independent copy of that layout (prep-* ids, never igt-*).
+     ══════════════════════════════════════════════════════════════ */
+  #prep-filter-bar { padding: 8px 10px !important; gap: 8px !important; }
+  #prep-filter-bar select, #prep-filter-bar input { min-width: 0 !important; width: 100% !important; }
+  #prep-filter-bar > div { flex: 1 1 45% !important; }
+  #prep-omit-chips { max-width: 100% !important; }
+  #prep-builder-area { flex-direction: column !important; overflow-y: visible !important; }
+  #prep-builder-area > div:first-child { padding: 10px 12px !important; overflow-y: visible !important; }
+  /* Main/Side grids: same auto-fill-instead-of-fixed-columns fix as IGT's
+     Deck Builder — a fixed repeat(10,56px)/repeat(auto-fill,minmax(40px,1fr))
+     either overflows a phone's width or (for Side) just needs to not be
+     boxed into a 260px column it no longer has on a stacked layout. */
+  #prep-main-tiles { grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)) !important; gap: 2px !important; }
+  #prep-side-tiles { grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)) !important; gap: 2px !important; }
+  /* Side Deck + Search columns: fixed 260px/300px side columns would eat
+     most/all of a phone's width — stack them full-width below Main instead. */
+  #prep-builder-area > div:nth-child(2) {
+    width: 100% !important; border-left: none !important; border-top: 1px solid var(--border) !important;
+    overflow-y: visible !important; padding: 10px 12px !important;
+  }
+  #prep-builder-area > div:nth-child(3) {
+    width: 100% !important; border-left: none !important; border-top: 1px solid var(--border) !important;
+  }
+  #prep-search-results { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)) !important; grid-template-rows: none !important; }
+  /* Card Matchup Splits + VS THE FIELD: stack instead of a 280px fixed
+     side-by-side panel that would otherwise squeeze the table to nothing. */
+  #prep-below-area { flex-direction: column !important; padding: 10px !important; }
+  #prep-vs-field-panel { width: 100% !important; max-height: none !important; }
+  #prep-tc-output { max-height: 320px !important; }
 }
 
 /* ── Narrow phones ≤420px ─────────────────────────────────────── */
@@ -1988,7 +2050,7 @@ select{cursor:pointer}
     <div id="prep-filter-bar" style="flex-shrink:0;padding:10px 14px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:var(--panel)">
       <div>
         <div class="slbl" style="margin-bottom:4px">DECK TYPE TO BUILD</div>
-        <select id="prep-decktype" style="font-size:13px;padding:7px 9px;min-width:160px"></select>
+        <select id="prep-decktype" onchange="prepDeckTypeChanged()" style="font-size:13px;padding:7px 9px;min-width:160px"></select>
       </div>
       <div>
         <div class="slbl" style="margin-bottom:4px">TARGET</div>
@@ -2025,6 +2087,15 @@ select{cursor:pointer}
         <span style="color:var(--muted)">–</span>
         <input id="prep-recency-end" type="number" placeholder="To" style="width:72px;font-size:13px;padding:7px 9px"/>
       </div>
+      <div>
+        <div class="slbl" style="margin-bottom:4px">OMIT CARDS <span style="color:var(--dim);font-weight:normal">(auto-replaced)</span></div>
+        <div style="display:flex;gap:4px">
+          <input id="prep-omit-input" list="prep-omit-datalist" placeholder="Card to exclude..." onfocus="prepPopulateOmitDatalist()" onkeydown="if(event.key==='Enter'){event.preventDefault();prepAddOmitCard();}" style="font-size:13px;padding:7px 9px;width:160px"/>
+          <datalist id="prep-omit-datalist"></datalist>
+          <button class="dd-btn-sec" onclick="prepAddOmitCard()" style="font-size:11px;padding:0 10px" title="A card you never want in this deck — removed from generation, and if it's already in the built deck it's pulled and backfilled right away">+</button>
+        </div>
+        <div id="prep-omit-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;max-width:220px"></div>
+      </div>
       <button class="btn-go" onclick="prepGenerateDeck()" style="font-size:13px;padding:8px 16px">⚡ Generate Decklist</button>
       <div id="prep-status" style="font-size:12px;color:var(--muted);flex-basis:100%">Pick a deck type and hit Generate — 40 cards Main, up to 15 Side, built from real match data.</div>
     </div>
@@ -2055,19 +2126,29 @@ select{cursor:pointer}
         <div id="prep-sideboard-plan" style="display:none;font-size:11px;color:var(--muted);background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:8px 10px"></div>
         <div id="prep-data-note" style="font-size:10px;color:var(--dim)"></div>
 
+        <div>
+          <div class="slbl" style="margin-bottom:4px">MAIN DECK <span id="prep-main-count"></span> <span style="color:var(--dim);font-weight:normal">— generates 40, up to 60 playable</span></div>
+          <!-- Always a fixed 10-column grid — 40 cards reads as the familiar
+               4 rows of 10, and it keeps growing as a clean grid (up to 6
+               rows / 60 cards) once manual edits push past the generated 40. -->
+          <div id="prep-main-tiles" style="display:grid;grid-template-columns:repeat(10,56px);gap:4px;min-height:60px;background:var(--card);border:1px dashed var(--border);border-radius:6px;padding:8px"></div>
+        </div>
+
         <!-- Reasoning Notes — admin/miner only (hidden entirely for every
              other role, both here and server-side at /api/prep-notes). Lets
              an admin/miner record WHY a card should be sided in/out against
              a specific matchup; the generator applies 'in'/'out' notes as a
              visible, attributed override on top of its own data-driven pick
              for that exact matchup, and shows whether the current data
-             actually agrees with the stated reasoning. -->
+             actually agrees with the stated reasoning. Lives below Main
+             Deck and starts collapsed — it's a power-user tool, not
+             something that should push the deck grid down by default. -->
         <div id="prep-notes-panel" style="display:none;border:1px solid var(--border);border-radius:6px;background:var(--card2);padding:8px 10px">
           <div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer" onclick="prepToggleNotesPanel()">
             <div style="font-size:11px;font-weight:bold;color:var(--text)">🧠 Reasoning Notes <span id="prep-notes-count" style="color:var(--dim);font-weight:normal"></span></div>
-            <span id="prep-notes-collapse-icon" style="font-size:11px;color:var(--muted)">▾</span>
+            <span id="prep-notes-collapse-icon" style="font-size:11px;color:var(--muted)">▸</span>
           </div>
-          <div id="prep-notes-body" style="margin-top:8px">
+          <div id="prep-notes-body" style="margin-top:8px;display:none">
             <div id="prep-notes-list" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto"></div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;align-items:center">
               <input id="prep-note-card" placeholder="Card name..." style="flex:1;min-width:110px;font-size:11px;padding:4px 6px"/>
@@ -2088,17 +2169,11 @@ select{cursor:pointer}
             <button class="dd-btn-sec" onclick="prepAddNote()" style="font-size:11px;margin-top:5px">+ Save Note</button>
           </div>
         </div>
-
-        <div>
-          <div class="slbl" style="margin-bottom:4px">MAIN DECK <span id="prep-main-count"></span></div>
-          <!-- Always a fixed 10-column grid — 40 cards reads as the familiar
-               4 rows of 10, and it stays a clean grid even past 40. -->
-          <div id="prep-main-tiles" style="display:grid;grid-template-columns:repeat(10,52px);gap:3px;min-height:60px;background:var(--card);border:1px dashed var(--border);border-radius:6px;padding:8px"></div>
-        </div>
       </div>
-      <div style="width:220px;flex-shrink:0;border-left:1px solid var(--border);display:flex;flex-direction:column;overflow-y:auto;padding:12px 10px;background:var(--panel)">
-        <div class="slbl" style="margin-bottom:4px">SIDE DECK <span id="prep-side-count"></span> <span style="color:var(--dim);font-weight:normal">— not counted in Main</span></div>
-        <div id="prep-side-tiles" style="display:grid;grid-template-columns:repeat(5,40px);gap:3px;min-height:50px;background:var(--card);border:1px dashed var(--border);border-radius:6px;padding:8px;align-content:start"></div>
+      <div style="width:260px;flex-shrink:0;border-left:1px solid var(--border);display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:12px 12px;background:var(--panel)">
+        <div class="slbl" style="margin-bottom:4px">SIDE DECK <span id="prep-side-count"></span></div>
+        <div style="color:var(--dim);font-size:9px;margin-bottom:6px">— not counted in Main</div>
+        <div id="prep-side-tiles" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:4px;min-height:50px;background:var(--card);border:1px dashed var(--border);border-radius:6px;padding:8px;align-content:start"></div>
       </div>
       <div style="width:300px;flex-shrink:0;border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;background:var(--panel)">
         <div style="padding:10px 12px;border-bottom:1px solid var(--border)">
@@ -2113,7 +2188,7 @@ select{cursor:pointer}
         </div>
         <!-- Fixed 4x4 page of larger tiles, not an endless scroll — easier
              to actually look at each card than a long scrolling wall. -->
-        <div id="prep-search-results" style="flex:1;overflow:hidden;padding:10px;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr);gap:8px;justify-items:center;align-content:start"></div>
+        <div id="prep-search-results" style="flex:1;overflow:hidden;padding:4px;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr);gap:2px;justify-items:center;align-content:start"></div>
         <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-top:1px solid var(--border)">
           <button class="dd-btn-sec" id="prep-search-prev" onclick="prepSearchPrevPage()" style="font-size:11px;padding:4px 10px">◀ Prev</button>
           <span id="prep-search-page-label" style="font-size:10px;color:var(--muted)"></span>
@@ -43791,6 +43866,13 @@ async function initAuth() {
 // (see PREP_BLEED_* below), not a genuinely bigger real decklist.
 const PREP_MAIN_HARD_CAP = 40;
 const PREP_SIDE_HARD_CAP = 15;
+// The GENERATED Main deck is a flat 40 (PREP_MAIN_HARD_CAP, above) — but
+// GOAT/TCG legally allows up to 60, and manual edits (search add/drag/swap)
+// are allowed to push past 40 up to that real legal ceiling, per explicit
+// instruction: "the generation should cap at 40 but up to 60 cards can be
+// played in a list." Only prepAddCard/prepMoveCard's manual-edit cap uses
+// this; prepFillMain (the algorithm itself) always targets exactly 40.
+const PREP_MAIN_EDIT_CAP = 60;
 // A card's post-side (G2/3) appearance rate has to differ from its pre-side
 // (G1) rate by at least this many percentage points before it's treated as
 // a real sideboard pattern rather than noise.
@@ -43842,21 +43924,71 @@ let _prepViewMode = 'preside';   // 'preside' | 'postside'
 let _prepSearchPool = null;      // cached igtLoadGoatPool() result, filtered independently of the Main deck builder
 // ── Reasoning Notes (admin/miner only) ───────────────────────────────────
 let _prepNotes = [];             // notes loaded for the current deckType (all scopes — filtered for display/application by oppDeckType)
-let _prepNotesCollapsed = false;
+let _prepNotesCollapsed = true; // starts minimized — see HTML: #prep-notes-body/#prep-notes-collapse-icon's initial markup match this
+// Cards the player has explicitly said they don't want to play — excluded
+// from the generator's candidate pool entirely (see prepGenerateDeck), and
+// if one is added while a deck already exists, it's pulled out and
+// backfilled immediately (see prepApplyOmitToCurrentDeck) rather than
+// waiting for a full regenerate.
+let _prepOmitCards = [];
 let _prepLastOppDeckTypeFilter = null; // the opponent deck type actually targeted by the last generation (null unless Target = "Deck matchup")
 let _prepLastMatchupScores = null;     // prepBuildMatchupAwareSideScores() output from the last generation, reused for the notes' data-check
 
 let _prepInited = false;
+// Counts matches per deck type (myDeck, or oppDeck restricted to a specific
+// myDeck when given) — excludes DB Ladder (casual, non-tournament games;
+// see isDbLadderRecord) and omitted/incomplete records, same as every other
+// real stats surface in this app. Used to sort the deck-type pickers by how
+// much data actually backs each one, instead of alphabetically — "Chaos
+// Turbo (1162)" belongs above a deck with 4 recorded matches.
+function prepDeckTypeCounts(forMyDeck) {
+  const counts = {};
+  (_globalRecords || []).forEach(r => {
+    if (r.omitted || r.incomplete || isDbLadderRecord(r)) return;
+    if (forMyDeck && (r.myDeck || 'Unknown') !== forMyDeck) return;
+    const key = forMyDeck ? (r.oppDeck || 'Unknown') : (r.myDeck || 'Unknown');
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  return counts;
+}
+function prepSortDeckClassesByCount(counts) {
+  return ALL_DECK_CLASSES.slice().sort((a, b) => (counts[b] || 0) - (counts[a] || 0) || a.localeCompare(b));
+}
+function prepPopulateDeckTypeSelect(sel, counts, keepValue) {
+  if (!sel) return;
+  const cur = keepValue ? sel.value : null;
+  sel.innerHTML = prepSortDeckClassesByCount(counts).map(d => `<option>${_escapeHtml(d)}${counts[d] ? ' (' + counts[d] + ')' : ''}</option>`).join('');
+  // Options carry a " (N)" suffix for readability but the <option> itself
+  // still VALUES as the plain deck name (no `value=` attribute set, so the
+  // browser uses the option's text) — so appending the count would break
+  // every exact-match lookup elsewhere (ALL_DECK_CLASSES.includes(sel.value),
+  // etc.) unless the value is pinned separately from the label.
+  [...sel.options].forEach((o, i) => { o.value = prepSortDeckClassesByCount(counts)[i]; });
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+// Re-sorts the Opponent Deck picker by how often each archetype actually
+// shows up against the CURRENTLY chosen deck type to build — far more
+// useful for "Deck matchup" targeting than a global opponent frequency.
+function prepDeckTypeChanged() {
+  const myDeck = document.getElementById('prep-decktype')?.value || '';
+  prepPopulateDeckTypeSelect(document.getElementById('prep-opp-decktype'), prepDeckTypeCounts(myDeck || null), true);
+}
+let _prepDeckTypeSortedWithData = false; // true once the deck-type picker has been sorted using REAL match counts (not just populated empty on a first visit before data was loaded)
 async function prepInit() {
+  if (!_globalRecords.length) { try { await loadGlobalRecords(); } catch (e) {} }
   const dtSel = document.getElementById('prep-decktype');
-  if (dtSel && !dtSel.options.length) {
-    dtSel.innerHTML = ALL_DECK_CLASSES.slice().sort().map(d => `<option>${_escapeHtml(d)}</option>`).join('');
-    if (ALL_DECK_CLASSES.includes('Chaos Turbo')) dtSel.value = 'Chaos Turbo';
+  // Populate on first-ever visit (empty select), AND re-populate (preserving
+  // whatever's currently selected) the first time real match data becomes
+  // available after an earlier population had none to sort by — otherwise a
+  // Prepare tab opened before global records finished loading elsewhere
+  // would stay stuck alphabetical for the rest of the session.
+  if (dtSel && (!dtSel.options.length || (!_prepDeckTypeSortedWithData && _globalRecords.length))) {
+    const firstEver = !dtSel.options.length;
+    prepPopulateDeckTypeSelect(dtSel, prepDeckTypeCounts(null), !firstEver);
+    if (firstEver && ALL_DECK_CLASSES.includes('Chaos Turbo')) dtSel.value = 'Chaos Turbo';
+    if (_globalRecords.length) _prepDeckTypeSortedWithData = true;
   }
-  const oppDtSel = document.getElementById('prep-opp-decktype');
-  if (oppDtSel && !oppDtSel.options.length) {
-    oppDtSel.innerHTML = ALL_DECK_CLASSES.slice().sort().map(d => `<option>${_escapeHtml(d)}</option>`).join('');
-  }
+  prepDeckTypeChanged(); // populates Opponent Deck, sorted for whichever deck type ended up selected above
   if (_prepInited) return;
   _prepInited = true;
   // Player datalist — reuses whatever's already in the player registry
@@ -43991,7 +44123,7 @@ function prepBuildCardDeckProfile() {
   if (_prepCardDeckProfile) return _prepCardDeckProfile;
   const profile = {};
   _globalRecords.forEach(rec => {
-    if (rec.omitted || rec.incomplete) return;
+    if (rec.omitted || rec.incomplete || isDbLadderRecord(rec)) return;
     const dt = rec.myDeck || 'Unknown';
     (rec.allMine || []).forEach(c => {
       const key = (c.name || '').toLowerCase().trim();
@@ -44273,6 +44405,96 @@ function prepToggleNotesPanel() {
   if (icon) icon.textContent = _prepNotesCollapsed ? '▸' : '▾';
 }
 
+// ── Omit Cards ───────────────────────────────────────────────────────────
+// "Search for cards to OMIT from the deck... it populates cards to replace
+// those cards." Two effects: (1) prepGenerateDeck strips every omitted name
+// out of the candidate pool before ranking, so a fresh generate never
+// considers them at all; (2) adding an omit while a deck already exists
+// pulls it out right away and backfills the slot from the same ranked
+// candidate list, so you see the replacement immediately instead of having
+// to hit Generate again.
+async function prepPopulateOmitDatalist() {
+  const dl = document.getElementById('prep-omit-datalist');
+  if (!dl || dl.options.length) return;
+  try {
+    const pool = await igtLoadGoatPool();
+    dl.innerHTML = pool.map(c => `<option value="${_escapeHtml(c.name)}">`).join('');
+  } catch (e) {}
+}
+function prepRenderOmitChips() {
+  const el = document.getElementById('prep-omit-chips');
+  if (!el) return;
+  el.innerHTML = _prepOmitCards.map(name => `
+    <span style="display:inline-flex;align-items:center;gap:4px;background:var(--card2);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-size:10px;color:var(--text)">
+      ${_escapeHtml(name)}<span style="cursor:pointer;color:var(--red);font-weight:bold" onclick="prepRemoveOmitCard(${JSON.stringify(name)})">✕</span>
+    </span>`).join('');
+}
+function prepAddOmitCard() {
+  const input = document.getElementById('prep-omit-input');
+  const name = (input.value || '').trim();
+  if (!name) return;
+  const key = name.toLowerCase();
+  if (_prepOmitCards.some(n => n.toLowerCase() === key)) { input.value = ''; return; }
+  _prepOmitCards.push(name);
+  input.value = '';
+  prepRenderOmitChips();
+  prepApplyOmitToCurrentDeck();
+}
+function prepRemoveOmitCard(name) {
+  _prepOmitCards = _prepOmitCards.filter(n => n !== name);
+  prepRenderOmitChips();
+  // Not auto-re-added to the deck — un-omitting just lets it be a candidate
+  // again next time you Generate or search/drag it in yourself.
+}
+// Finds the next-best candidate for `section` that isn't already anywhere in
+// the current deck and isn't itself omitted, using the same ranking the
+// generator itself used (prepRankCards over _prepLastCardPool).
+async function prepFindReplacementCard(section) {
+  if (!_prepLastCardPool) return null;
+  const exclude = {};
+  _prepDeck.main.forEach(c => { exclude[c.name.toLowerCase()] = true; });
+  _prepDeck.side.forEach(c => { exclude[c.name.toLowerCase()] = true; });
+  _prepOmitCards.forEach(n => { exclude[n.toLowerCase()] = true; });
+  const deckTypeSel = document.getElementById('prep-decktype');
+  const deckType = deckTypeSel ? deckTypeSel.value : null;
+  const preTally = _prepPhaseStats ? _prepPhaseStats.pre : null;
+  const { ranked } = prepRankCards(_prepLastCardPool, (_prepLastPool || []).length, exclude, deckType, _prepCardDeckProfile, preTally, section === 'side' ? 'side' : 'main');
+  const best = ranked.find(c => banLimit(c.name) > 0);
+  if (!best) return null;
+  let goatPool = [];
+  try { goatPool = await igtLoadGoatPool(); } catch (e) {}
+  const info = goatPool.find(c => (c.name || '').toLowerCase() === best.name.toLowerCase());
+  return { id: info ? info.id : null, name: best.name, type: info ? (info.type || '') : '' };
+}
+async function prepApplyOmitToCurrentDeck() {
+  if (!_prepDeck || (!_prepDeck.main.length && !_prepDeck.side.length)) return;
+  const omitSet = new Set(_prepOmitCards.map(n => n.toLowerCase()));
+  let anyChanged = false;
+  for (const section of ['main', 'side']) {
+    const deck = _prepDeck[section];
+    for (let i = deck.length - 1; i >= 0; i--) {
+      const card = deck[i];
+      if (!omitSet.has(card.name.toLowerCase())) continue;
+      const qtyToReplace = card.qty;
+      deck.splice(i, 1);
+      anyChanged = true;
+      for (let q = 0; q < qtyToReplace; q++) {
+        const replacement = await prepFindReplacementCard(section);
+        if (!replacement) break;
+        const existing = deck.find(c => c.id === replacement.id);
+        const cap = banLimit(replacement.name);
+        if (existing) { if (existing.qty < cap) existing.qty++; }
+        else deck.push({ id: replacement.id, name: replacement.name, type: replacement.type, qty: 1 });
+      }
+    }
+  }
+  if (anyChanged) {
+    _prepSideboardPlan = null;
+    prepRenderDeck();
+    prepStatusFlash('Omitted card removed and replaced where a candidate was available.', 'var(--green)');
+  }
+}
+
 // Cross-checks a note's stated IN/OUT claim against the same data signals
 // the generator itself already computed for the last run (matchup-aware
 // side scores, G1/bleed profile) — this is deliberately NOT a free-text/ML
@@ -44388,6 +44610,12 @@ function prepSetTcMode(mode) {
   prepRenderCardTable();
 }
 let _prepTcRenderGen = 0;
+// Default row cap for the Card Matchup Splits table when no search query is
+// active — "the 55 or so cards by default first, and then other cards added
+// get added to the splits or you can search for a card and it will show its
+// data." A search query lifts the cap entirely so ANY qualifying card can be
+// found, not just the top 55.
+const PREP_TC_DEFAULT_ROWS = 55;
 async function prepRenderCardTable() {
   const myGen = ++_prepTcRenderGen;
   const out = document.getElementById('prep-tc-output');
@@ -44421,7 +44649,8 @@ async function prepRenderCardTable() {
       r.preside = presideByName[key] || { w:0, l:0, n:0, pct:0, lowSample:false };
       r.postside = _tcPhaseCell(postsideTally, key);
     });
-    const rows = _tcApplyPinning(_tcSortDecklistRows(result.rows.filter(r => r.included.n >= minSample), _tcDecklistSort.key, _tcDecklistSort.dir));
+    const allRows = _tcApplyPinning(_tcSortDecklistRows(result.rows.filter(r => r.included.n >= minSample), _tcDecklistSort.key, _tcDecklistSort.dir));
+    const rows = cardSearchQ ? allRows : allRows.slice(0, PREP_TC_DEFAULT_ROWS);
     _tcLastRows = rows;
     if (!rows.length) {
       out.innerHTML = baselineHtml + (cardSearchQ
@@ -44431,11 +44660,13 @@ async function prepRenderCardTable() {
           : `<div class="dd-empty">No saved decklist (with a YDK) found for this matchup's events yet.</div>`));
       return;
     }
-    const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered, ${rows.length} card(s) compared.</div>`;
+    const cappedNote = (!cardSearchQ && allRows.length > rows.length) ? ` — showing top ${rows.length} of ${allRows.length}, search for any card to see it` : '';
+    const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${result.decklistGroupsUsed} saved decklist(s), ${result.matchesConsidered} decided match(es) covered, ${rows.length} card(s) compared${cappedNote}.</div>`;
     out.innerHTML = summary + '<div id="prep-tc-decklist-table-wrap">' + buildDecklistModeTableHtml(rows, baseline) + '</div>';
   } else {
     _tcObservedWrapId = 'prep-tc-observed-table-wrap';
-    const rows = _tcApplyPinning(_tcSortObservedRows(_computeObservedCardStats(records, minSample, cardSearchQ), _tcObservedSort.key, _tcObservedSort.dir));
+    const allRows = _tcApplyPinning(_tcSortObservedRows(_computeObservedCardStats(records, minSample, cardSearchQ), _tcObservedSort.key, _tcObservedSort.dir));
+    const rows = cardSearchQ ? allRows : allRows.slice(0, PREP_TC_DEFAULT_ROWS);
     _tcLastRows = rows;
     if (!rows.length) {
       out.innerHTML = baselineHtml + (cardSearchQ
@@ -44443,7 +44674,8 @@ async function prepRenderCardTable() {
         : `<div class="dd-empty">No cards with ${minSample}+ decided matches. Try lowering Min Matches.</div>`);
       return;
     }
-    const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} match(es), ${rows.length} card(s) with ${minSample}+ decided matches.</div>`;
+    const cappedNote = (!cardSearchQ && allRows.length > rows.length) ? ` — showing top ${rows.length} of ${allRows.length}, search for any card to see it` : '';
+    const summary = baselineHtml + `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">${records.length} match(es), ${rows.length} card(s) with ${minSample}+ decided matches${cappedNote}.</div>`;
     out.innerHTML = summary + `<div id="${_tcObservedWrapId}">` + buildTopCardsListHtml(rows, baseline) + '</div>';
   }
 }
@@ -44513,7 +44745,7 @@ function prepMwRecomputeMatchupGrid(myDeck) {
   const data = {};
   prepMwMatchupGridDefs(myDeck).forEach(def => {
     if (!def.matchOpp) { data[def.key] = null; return; }
-    const records = (_globalRecords || []).filter(r => !r.incomplete && !r.omitted && (r.myDeck || 'Unknown') === myDeck && def.matchOpp(r.oppDeck || 'Unknown'));
+    const records = (_globalRecords || []).filter(r => !r.incomplete && !r.omitted && !isDbLadderRecord(r) && (r.myDeck || 'Unknown') === myDeck && def.matchOpp(r.oppDeck || 'Unknown'));
     const built = igtMwBuildStatsFromRecords(records, 5);
     data[def.key] = { stats: built.stats, qtyStats: built.qtyStats, recordCount: records.length };
   });
@@ -44528,7 +44760,7 @@ function prepMwRenderMatchupGrid(myDeck) {
   const defs = prepMwMatchupGridDefs(myDeck);
   const oppCounts = {};
   (_globalRecords || [])
-    .filter(r => !r.incomplete && !r.omitted && (r.myDeck || 'Unknown') === myDeck)
+    .filter(r => !r.incomplete && !r.omitted && !isDbLadderRecord(r) && (r.myDeck || 'Unknown') === myDeck)
     .forEach(r => {
       const o = r.oppDeck || 'Unknown';
       if (o === myDeck || o === 'Unknown') return;
@@ -44636,6 +44868,7 @@ async function prepGenerateDeck() {
 
   const pool = _globalRecords.filter(rec => {
     if (rec.omitted || rec.incomplete) return false;
+    if (isDbLadderRecord(rec)) return false; // casual DB Ladder games — not real tournament data, excluded from Prepare entirely (no opt-in, unlike Format Data/Power Rankings)
     if (rec.myDeck !== deckType) return false;
     const dateStr = getRecordSortDate(rec);
     const year = dateStr ? dateStr.slice(0, 4) : null;
@@ -44664,6 +44897,11 @@ async function prepGenerateDeck() {
   const wins = pool.filter(r => r.matchWon).length;
   statusEl.textContent = 'Resolving decklists + parsed replay data...';
   const { pool: cardPool, decklistMatches, parsedMatches } = await prepPoolCardsHybrid(pool);
+  // Cards the player explicitly doesn't want (Omit list) are removed from the
+  // CANDIDATE pool entirely before ranking — not filtered out of the result
+  // afterward — so the generator naturally fills that slot with the next-best
+  // real candidate instead of just shrinking the deck.
+  _prepOmitCards.forEach(name => { delete cardPool[name.toLowerCase().trim()]; });
   const profile = prepBuildCardDeckProfile();
 
   const g1Tally = _tcBuildPhaseTally(pool, 'preside', 'winrate');
@@ -44768,9 +45006,38 @@ async function prepGenerateDeck() {
 // igtLoadGoatPool, igtCardCategory, igtMonsterMainType, IGT_ADV_TYPE_OPTIONS,
 // banLimit) are shared directly since none of them read/write _igtDeck.
 
+// Swaps ONE copy of oldCardId out for ONE copy of newCard, in place, in the
+// given section — used when a search-pool card is dragged directly onto an
+// existing deck tile (rather than dropped on the open grid, which just adds
+// it). This is the direct mechanic behind "omit this card, show me what
+// replaces it": drag the suggested replacement straight onto the card
+// you're cutting. Deck size never changes; only banLimit() is re-checked
+// (swapping in a card already at its copy limit is refused and the
+// original card is left untouched).
+function prepSwapCard(newCard, oldCardId, section) {
+  const deck = _prepDeck[section];
+  const oldIdx = deck.findIndex(c => c.id === oldCardId);
+  if (oldIdx === -1) return;
+  if (newCard.id === oldCardId) return; // dropped a card onto itself — no-op
+  const cap = banLimit(newCard.name);
+  if (cap <= 0) { prepStatusFlash(newCard.name + ' is Forbidden in GOAT format — can\'t be swapped in.', 'var(--red)'); return; }
+  const existingNew = deck.find(c => c.id === newCard.id);
+  if (existingNew && existingNew.qty >= cap) { prepStatusFlash('Already at the ' + cap + '-copy limit for ' + newCard.name, 'var(--amber)'); return; }
+  const oldCard = deck[oldIdx];
+  const oldName = oldCard.name;
+  oldCard.qty--;
+  if (oldCard.qty <= 0) deck.splice(oldIdx, 1);
+  const existing = deck.find(c => c.id === newCard.id);
+  if (existing) existing.qty++;
+  else deck.push({ id: newCard.id, name: newCard.name, type: newCard.type, qty: 1 });
+  _prepSideboardPlan = null;
+  prepRenderDeck();
+  prepStatusFlash('Swapped ' + oldName + ' → ' + newCard.name, 'var(--green)');
+}
+
 function prepAddCard(card, section) {
   const deck = _prepDeck[section];
-  const max = section === 'main' ? PREP_MAIN_HARD_CAP : PREP_SIDE_HARD_CAP;
+  const max = section === 'main' ? PREP_MAIN_EDIT_CAP : PREP_SIDE_HARD_CAP;
   const cap = banLimit(card.name);
   if (cap <= 0) { prepStatusFlash(card.name + ' is Forbidden in GOAT format — can\'t be added.', 'var(--red)'); return; }
   const total = deck.reduce((s, c) => s + c.qty, 0);
@@ -44800,7 +45067,7 @@ function prepMoveCard(cardId, from, to) {
   if (from === to) return;
   const entry = _prepDeck[from].find(c => c.id === cardId);
   if (!entry) return;
-  const max = to === 'main' ? PREP_MAIN_HARD_CAP : PREP_SIDE_HARD_CAP;
+  const max = to === 'main' ? PREP_MAIN_EDIT_CAP : PREP_SIDE_HARD_CAP;
   const totalTo = _prepDeck[to].reduce((s, c) => s + c.qty, 0);
   if (totalTo >= max) { prepStatusFlash((to === 'main' ? 'Main' : 'Side') + ' deck is full', 'var(--amber)'); return; }
   const cap = banLimit(entry.name);
@@ -44958,15 +45225,30 @@ function prepRenderDeck() {
       for (let q = 0; q < card.qty; q++) {
         const isOut = plan && q < outQty;
         const tile = igtCardTile(card, {
-          size: 52,
+          size: 56,
           label: isOut ? 'OUT' : null,
           labelColor: isOut ? 'var(--red)' : null,
           borderColor: isOut ? 'var(--red)' : 'transparent',
           onClick: () => prepRemoveOneCopy('main', card.id),
         });
-        tile.title = card.name + (isOut ? ' — commonly sided OUT against this matchup' : ' (click to remove one copy, drag to Side)');
+        tile.title = card.name + (isOut ? ' — commonly sided OUT against this matchup' : ' (click to remove one copy · drag to Side · drag a Search card ONTO this tile to swap it in)');
         tile.draggable = true;
         tile.ondragstart = e => igtDragPayload(e, { source: 'main', id: card.id, name: card.name, type: card.type });
+        // Per-tile drop target — dropping directly ON a card (as opposed to
+        // the open grid, which just adds) SWAPS it for the dropped card.
+        // stopPropagation keeps this from also firing the container's own
+        // ondrop below, which would otherwise additionally ADD the card.
+        tile.ondragover = e => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; };
+        tile.ondrop = e => {
+          e.preventDefault(); e.stopPropagation();
+          let p; try { p = JSON.parse(e.dataTransfer.getData('text/plain')); } catch (err) { return; }
+          if (!p || !p.source) return;
+          if (p.source === 'search') { prepSwapCard(p.card, card.id, 'main'); return; }
+          if (p.source === 'main' || p.source === 'side') {
+            if (p.source === 'side') prepRemoveOneCopy('side', p.id); // pull the dragged copy out of Side first — a cross-section swap, not a copy
+            prepSwapCard({ id: p.id, name: p.name, type: p.type }, card.id, 'main');
+          }
+        };
         if (_prepShowWinRates) { const b = prepWinrateBadge(card.name); if (b) tile.appendChild(b); }
         el.appendChild(tile);
       }
@@ -45015,9 +45297,20 @@ function prepRenderDeck() {
           borderColor: isIn ? 'var(--green)' : 'transparent',
           onClick: () => prepRemoveOneCopy('side', card.id),
         });
-        tile.title = card.name + (isIn ? ' — commonly sided IN against this matchup' : ' (click to remove one copy, drag to Main)');
+        tile.title = card.name + (isIn ? ' — commonly sided IN against this matchup' : ' (click to remove one copy · drag to Main · drag a Search card ONTO this tile to swap it in)');
         tile.draggable = true;
         tile.ondragstart = e => igtDragPayload(e, { source: 'side', id: card.id, name: card.name, type: card.type });
+        tile.ondragover = e => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; };
+        tile.ondrop = e => {
+          e.preventDefault(); e.stopPropagation();
+          let p; try { p = JSON.parse(e.dataTransfer.getData('text/plain')); } catch (err) { return; }
+          if (!p || !p.source) return;
+          if (p.source === 'search') { prepSwapCard(p.card, card.id, 'side'); return; }
+          if (p.source === 'main' || p.source === 'side') {
+            if (p.source === 'main') prepRemoveOneCopy('main', p.id); // pull the dragged copy out of Main first — a cross-section swap, not a copy
+            prepSwapCard({ id: p.id, name: p.name, type: p.type }, card.id, 'side');
+          }
+        };
         if (_prepShowWinRates) { const b = prepWinrateBadge(card.name); if (b) tile.appendChild(b); }
         el.appendChild(tile);
       }
@@ -45103,7 +45396,7 @@ async function prepSearchRender() {
 
   resultsEl.innerHTML = '';
   pageResults.forEach(card => {
-    const tile = igtCardTile(card, { size: 64, onClick: () => prepAddCard(card, 'main') });
+    const tile = igtCardTile(card, { size: 70, onClick: () => prepAddCard(card, 'main') });
     tile.oncontextmenu = e => { e.preventDefault(); prepAddCard(card, 'side'); };
     tile.draggable = true;
     tile.ondragstart = e => igtDragPayload(e, { source: 'search', card: { id: card.id, name: card.name, type: card.type } });
