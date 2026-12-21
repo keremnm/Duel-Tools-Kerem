@@ -1506,6 +1506,7 @@ select{cursor:pointer}
               <button class="ptab-mode" id="ptab-mode-conf" onclick="setProfileMode('conf')" style="display:none;font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">Conference</button>
               <button class="ptab-mode" id="ptab-mode-tags" onclick="setProfileMode('tags')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer"># Tags</button>
               <button class="ptab-mode" id="ptab-mode-elo" onclick="setProfileMode('elo')" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">🏆 ELO Rank</button>
+              <button class="ptab-mode" id="ptab-mode-eloAllTime" onclick="setProfileMode('eloAllTime')" title="One continuous career rating across every season on file, instead of any single year" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">📊 All Time ELO</button>
               <button onclick="showEloInfoModal()" title="Explains the ELO system: how ratings update, the rank thresholds, and the event tier multipliers/K-factors" style="font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;border:1px solid var(--border);color:var(--muted);background:none;cursor:pointer">ℹ️ How ELO Works</button>
 
             </div>
@@ -32588,6 +32589,12 @@ async function setProfileMode(mode) {
     updateProfileEloYearBtnLabel();
     await eloFetchYears(_profileEloYears);
   }
+  // All Time ELO has no year concept at all (it's the combined career
+  // number across every season on file) — fetch everything once and cache
+  // it rather than exposing a year picker that wouldn't mean anything here.
+  if (mode === 'eloAllTime') {
+    await eloFetchCombined();
+  }
 
   renderProfileSubTabs();
   profileTabFilter();
@@ -32600,12 +32607,31 @@ function updateProfileEloYearBtnLabel() {
 }
 
 // Shared by the tile badge and the eloHigh/eloLow sort mode: which year(s)
-// to look a player's ELO up in depends on whether you're actually browsing
-// in ELO Rank mode (respect the selected year(s) there) or any other mode
-// (always just the current year). Returns entries sorted best-rating-first,
-// [] if the player has no rating in any of the relevant years.
+// to look a player's ELO up in depends on the active browse mode —
+//   • ELO Rank mode: the explicitly selected year(s) (_profileEloYears)
+//   • All Time ELO mode: no single year at all — the combined career number
+//   • Season mode, a SPECIFIC season selected: that season's own calendar
+//     year (2026-12-21 request — "when sorting by the years/seasons the elo
+//     on the buttons adapts to the elo of that era"), via the same
+//     GFWL season->year mapping the ELO engine itself already uses
+//   • anything else: always just the current calendar year
+// Returns entries sorted best-rating-first, [] if the player has no rating
+// in any of the relevant years. All Time mode returns a single synthetic
+// entry (y: 'All Time') instead, so callers don't need a separate branch.
 function _profileEloEntriesFor(player) {
-  const yearsToCheck = _profileMode === 'elo' ? _profileEloYears : [String(new Date().getFullYear())];
+  if (_profileMode === 'eloAllTime') {
+    const c = eloCombinedLookup(player);
+    return c ? [{ y: 'All Time', e: c }] : [];
+  }
+  let yearsToCheck;
+  if (_profileMode === 'elo') {
+    yearsToCheck = _profileEloYears;
+  } else if (_profileMode === 'season' && _profileSelectedSeason && _profileSelectedSeason !== 'all') {
+    const y = gfwlSeasonToYear(_profileSelectedSeason);
+    yearsToCheck = y ? [y] : [String(new Date().getFullYear())];
+  } else {
+    yearsToCheck = [String(new Date().getFullYear())];
+  }
   const entries = yearsToCheck.map(y => ({ y, e: eloLookup(y, player) })).filter(x => x.e);
   entries.sort((a, b) => b.e.rating - a.e.rating);
   return entries;
@@ -32700,11 +32726,13 @@ function renderProfileSubTabs() {
   } else if (_profileMode === 'unknown') {
     // No sub-tabs for unknown mode — shows a single filtered list
     tabs = [{ label:'Has Unknown Decks', value:'all' }];
-  } else if (_profileMode === 'elo') {
+  } else if (_profileMode === 'elo' || _profileMode === 'eloAllTime') {
     // Rank names, best to worst, plus an "All Rated" catch-all. Matching
     // against this requires the selected year(s)' data to already be in
     // _eloSeasonCache — setProfileMode awaits eloFetchYears before calling
     // here, and the year-picker's onchange does the same before re-filtering.
+    // All Time ELO shares this exact sub-tab shape (ranks computed from the
+    // combined rating instead of one year's).
     tabs = [{ label: 'All Rated', value: 'all' }, ...ELO_RANK_NAMES.map(r => ({ label: r, value: r }))];
   }
 
@@ -32725,6 +32753,13 @@ function renderProfileSubTabs() {
         if (tab.value !== 'all') {
           _profileSelectedSeason = tab.value;
           confBtn.style.display = '';
+          // Fire-and-forget: load that season's own ELO year in the
+          // background so the tile badges can adapt to it (2026-12-21 —
+          // "when sorting by the years/seasons the elo on the buttons
+          // adapts to the elo of that era"). Never blocks the rest of the
+          // season filter from applying immediately.
+          const eloYear = gfwlSeasonToYear(tab.value);
+          if (eloYear) eloFetchYear(eloYear).then(() => profileTabFilter());
         } else {
           confBtn.style.display = 'none';
           // If we were in conf mode, switch back to season
@@ -32784,9 +32819,10 @@ function profileTabFilter() {
 
     // Every other mode's "all" sub-tab means "no further filtering" — but
     // ELO mode's "All Rated" still means "has a rating in the selected
-    // year(s)", so it can't take this generic shortcut (handled in its own
-    // branch below instead).
-    if (_profileSubTab === 'all' && _profileMode !== 'elo') return true;
+    // year(s)" (and All Time ELO's means "has a combined rating at all"),
+    // so neither can take this generic shortcut (handled in their own
+    // branches below instead).
+    if (_profileSubTab === 'all' && _profileMode !== 'elo' && _profileMode !== 'eloAllTime') return true;
 
     const { teams } = getTeamInfo(player);
 
@@ -32836,6 +32872,12 @@ function profileTabFilter() {
       if (!entries.length) return false;
       if (_profileSubTab === 'all') return true;
       return entries.some(e => e.rank === _profileSubTab);
+    }
+    if (_profileMode === 'eloAllTime') {
+      const c = eloCombinedLookup(player);
+      if (!c) return false;
+      if (_profileSubTab === 'all') return true;
+      return c.rank === _profileSubTab;
     }
     return true;
   });
@@ -32950,8 +32992,15 @@ function renderProfileGrid(batches) {
       const eloRow = document.createElement('div');
       if (entries.length) {
         const best = entries[0];
-        eloRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:5px;font-size:11px;font-family:monospace';
-        eloRow.innerHTML = '<span style="color:var(--amber)">🏆 ' + _escapeHtml(best.e.rank) + '</span>' +
+        // Cobwebs (2026-12-21): a stale rating — only ever set on the
+        // combined/All-Time entry (per-year lookups are exact-year, so
+        // "stale" doesn't apply to them) — gets visibly cobwebbed rather
+        // than shown as if it were current.
+        const stale = best.e.yearsStale > 0;
+        eloRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:5px;font-size:11px;font-family:monospace' + (stale ? ';opacity:0.55;filter:grayscale(40%)' : '');
+        eloRow.title = stale ? `Hasn't played a rated match since ${best.e.lastPlayedYear} — this number has decayed toward 1500 for ${best.e.yearsStale} inactive season(s) since.` : '';
+        eloRow.innerHTML = (stale ? '<span title="Inactive — rating has decayed">🕸️</span> ' : '') +
+          '<span style="color:var(--amber)">🏆 ' + _escapeHtml(best.e.rank) + '</span>' +
           '<span style="color:var(--muted)">' + best.e.rating + ' · ' + _escapeHtml(best.y) + '</span>' +
           (entries.length > 1 ? '<span style="color:var(--dim)" title="Also rated in other selected years">+' + (entries.length - 1) + '</span>' : '');
       } else {
@@ -33227,6 +33276,157 @@ function eloRankForRating(rating) {
 }
 const ELO_RANK_NAMES = ELO_RANKS.map(r => r.name); // best to worst — populates rank filter/sub-tab UI
 
+// ── Win-rate "status" multiplier (2026-12-21 request) ───────────────────────
+// A player's full-season win rate (over every ELO-counted match that year,
+// computed fresh each recompute — not their ELO number) is bucketed into one
+// of 8 named tiers and feeds a shared per-match K multiplier: whichever of
+// the two players in a given match has the HIGHER win-rate tier sets the
+// multiplier for BOTH sides of that one match. Using the higher side (not
+// "the opponent" specifically, since that differs depending which player's
+// perspective you take) keeps this perfectly zero-sum — exactly like every
+// other K multiplier in this engine (see eloComputeAllSeasons) — while still
+// making a match involving a genuinely elite player swing bigger for
+// everyone at the table, which is the spirit of "a highly-ranked, elite
+// win% player should be worth more." Boundaries per the user's exact table;
+// the one gap in their wording (40% vs "below 39%") is closed at 40% so
+// every win rate lands in exactly one tier with nothing falling through.
+const ELO_WINRATE_TIERS = [
+  { name: 'God Tier',      min: 0.70, mult: 1.50 },
+  { name: 'Elite',         min: 0.65, mult: 1.35 },
+  { name: 'Top Player',    min: 0.60, mult: 1.20 },
+  { name: 'Good Player',   min: 0.56, mult: 1.10 },
+  { name: 'Above Average', min: 0.51, mult: 1.00 },
+  { name: 'Mid',           min: 0.45, mult: 0.90 },
+  { name: 'Fish',          min: 0.40, mult: 0.80 },
+  { name: 'Ass',           min: -Infinity, mult: 0.65 },
+];
+function eloWinRateTier(winRate) {
+  for (const t of ELO_WINRATE_TIERS) if (winRate >= t.min) return t;
+  return ELO_WINRATE_TIERS[ELO_WINRATE_TIERS.length - 1];
+}
+
+// ── Placement-achievement multiplier (2026-12-21 request) ───────────────────
+// One shared scale for "how far did you go" — used identically for a GFWL
+// season's playoff run (Top 16/8/4, runner-up, champion) and an individual
+// Format Library event's final bracket placement (same boundaries
+// placementTierBadge already uses: 1st/2nd/3rd-4th/5th-8th/9th-16th-at-128+).
+// Like the win-rate tier above, a single match's multiplier is the HIGHER of
+// the two participants' placement tier (not "my own placement" specifically)
+// so the K stays shared and the match stays zero-sum — a match is "worth
+// more" because of the achievement surrounding it, for both sides of it.
+const ELO_PLACEMENT_TIERS = {
+  top16:    { name: 'Top 16',    mult: 1.15 },
+  top8:     { name: 'Top 8',     mult: 1.30 },
+  top4:     { name: 'Top 4',     mult: 1.50 },
+  runnerup: { name: 'Runner-up', mult: 1.75 },
+  champion: { name: 'Champion',  mult: 2.00 },
+};
+
+// How far a GFWL team's season went, per the user's exact tier list — reuses
+// the already-existing, replay-data-derived gfwlHighestPlayoffRound (no new
+// "made playoffs" flag to maintain) plus the hand-entered GFWL_SEASON_CHAMPIONS
+// map to split a Finals appearance into champion vs. runner-up. "Wildcard" is
+// the round before Top 8 in GFWL_PLAYOFF_ROUND_ORDER, so a team eliminated
+// there is this scale's "Top 16" — flagging that mapping explicitly in case
+// the Wildcard round isn't actually a 16-team field. The explicit "win the
+// season WITH a positive record" condition only gates the champion tier
+// itself (a team that somehow wins it all with a losing regular-season
+// record gets no placement bonus at all, rather than silently downgrading to
+// runner-up) — every other tier applies regardless of regular-season record,
+// since making a playoff round is its own, unconditional achievement.
+function eloGfwlTeamPlacementKey(season, teamName, team) {
+  if (!team) return null;
+  const highest = gfwlHighestPlayoffRound(season, teamName, team);
+  if (!highest) return null;
+  if (highest === 'Finals') {
+    if (gfwlIsSeasonChampion(season, teamName)) {
+      const rec = computeTeamRegularSeasonRecord(season, teamName, team);
+      return rec.w > rec.l ? 'champion' : null;
+    }
+    return 'runnerup';
+  }
+  if (highest === 'Top 4') return 'top4';
+  if (highest === 'Top 8') return 'top8';
+  if (highest === 'Wildcard') return 'top16';
+  return null;
+}
+
+// Same tier scale, for an individual (non-GFWL) Format Library event's final
+// bracket placement — exact same boundaries as placementTierBadge (1st/2nd/
+// 3rd-4th/5th-8th/9th-16th-only-at-128+-entrants) so the two placement
+// systems can't disagree about what counts as "Top 8," just mapped to this
+// scale's keys instead of that function's display text.
+function eloFlPlacementKey(placeNum, size) {
+  if (placeNum == null) return null;
+  if (placeNum === 1) return 'champion';
+  if (placeNum === 2) return 'runnerup';
+  if (placeNum <= 4) return 'top4';
+  if (placeNum <= 8) return 'top8';
+  if (placeNum <= 16 && (size || 0) >= 128) return 'top16';
+  return null;
+}
+
+// Per-season cache: teamNameLower -> placement key (or null), built once per
+// eloBuildMatchList() call from whatever's already in _gfwlData (caller must
+// have awaited gfwlEnsureDataLoaded() first — see adminRecomputeElo).
+function eloBuildGfwlPlacementCache() {
+  const cache = {};
+  Object.keys(_gfwlData || {}).forEach(season => {
+    const teams = (_gfwlData[season] || {}).teams || {};
+    cache[season] = {};
+    Object.entries(teams).forEach(([tName, t]) => {
+      cache[season][tName.toLowerCase()] = eloGfwlTeamPlacementKey(season, tName, t);
+    });
+  });
+  return cache;
+}
+
+// Per-season cache: playerNameLower -> the team they're rostered on (reuses
+// gfwlSeasonPlayerTeamMap, memoized here since eloBuildMatchList calls this
+// once per replay, not once per season).
+const _eloGfwlPlayerTeamCache = {};
+function eloGfwlPlayerTeamMapCached(season) {
+  if (!_eloGfwlPlayerTeamCache[season]) _eloGfwlPlayerTeamCache[season] = gfwlSeasonPlayerTeamMap(season);
+  return _eloGfwlPlayerTeamCache[season];
+}
+
+// The actual per-match placement multiplier eloBuildMatchList attaches to
+// every match it builds. GFWL: only an actual playoff-bracket replay gets a
+// bonus at all (regular-season week-by-week matches keep their normal GFWL
+// tier weight only, per explicit decision 2026-12-21) — rosters resolve each
+// side to its team, and the HIGHER of the two teams' season-end placement
+// key sets the shared multiplier. Non-GFWL: every replay under an individual
+// FL event code shares that event's own final placement (there's no
+// "regular season vs. bracket" split for a standalone tournament, so the
+// restriction above doesn't apply) — same higher-of-both-sides rule, using
+// each player's own placement in that event when known.
+function eloMatchPlacementMult(eventLabel, selfCanon, oppCanon, gfwlPlacementCache) {
+  const code = (eventLabel || '').trim();
+  if (!code) return 1;
+  const groupKey = eventGroupKey(code);
+  if (groupKey && isGFWLSeason(groupKey)) {
+    const season = groupKey;
+    const round = gfwlPlayoffRoundFromLabelInSeason(code, season);
+    if (!round) return 1; // regular-season GFWL match — no placement bonus
+    const playerTeamMap = eloGfwlPlayerTeamMapCached(season);
+    const selfTeam = playerTeamMap[selfCanon.toLowerCase()];
+    const oppTeam = playerTeamMap[oppCanon.toLowerCase()];
+    const seasonCache = gfwlPlacementCache[season] || {};
+    const selfKey = selfTeam ? seasonCache[selfTeam.toLowerCase()] : null;
+    const oppKey = oppTeam ? seasonCache[oppTeam.toLowerCase()] : null;
+    const selfMult = selfKey ? ELO_PLACEMENT_TIERS[selfKey].mult : 1;
+    const oppMult = oppKey ? ELO_PLACEMENT_TIERS[oppKey].mult : 1;
+    return Math.max(selfMult, oppMult);
+  }
+  if (!_eventPlacements) return 1; // not loaded — no bonus rather than guessing
+  const size = findPlayerEventSize(code);
+  const selfKey = eloFlPlacementKey(findPlayerEventPlaceNum(code, selfCanon), size);
+  const oppKey = eloFlPlacementKey(findPlayerEventPlaceNum(code, oppCanon), size);
+  const selfMult = selfKey ? ELO_PLACEMENT_TIERS[selfKey].mult : 1;
+  const oppMult = oppKey ? ELO_PLACEMENT_TIERS[oppKey].mult : 1;
+  return Math.max(selfMult, oppMult);
+}
+
 // Maps one replay's eventLabel to an ELO importance tier (1-8), per the
 // user's own explicit tier list (2026-12-20). Checked most-specific-first
 // so e.g. "UM-ACAD-2026" (tier 8, Uncle Mike's own Academy/Ra/Obelisk
@@ -33299,6 +33499,11 @@ function eloBuildMatchList(batches) {
       if (k && !nameToCanonical[k]) nameToCanonical[k] = canon;
     });
   });
+  // Placement multipliers (2026-12-21) need _gfwlData/_eventPlacements
+  // already loaded — adminRecomputeElo awaits both before calling here.
+  // Built once up front rather than per-replay since it's a season-wide
+  // (not per-match) computation.
+  const gfwlPlacementCache = eloBuildGfwlPlacementCache();
   const seen = new Set();
   const matches = [];
   (batches||[]).forEach(b => {
@@ -33322,6 +33527,7 @@ function eloBuildMatchList(batches) {
         winner: result === 'w' ? selfCanon : oppCanon,
         loser: result === 'w' ? oppCanon : selfCanon,
         tier: eloEventTier(r.eventLabel || ''),
+        placementMult: eloMatchPlacementMult(r.eventLabel || '', selfCanon, oppCanon, gfwlPlacementCache),
       });
     });
   });
@@ -33340,6 +33546,21 @@ function eloComputeAllSeasons(matches) {
   const lastKnownFinal = {};
   years.forEach(year => {
     const yearMatches = matches.filter(m => m.year === year);
+    // Full-season win-rate "status" (2026-12-21) — see ELO_WINRATE_TIERS —
+    // computed once per year from this exact match set, before any rating
+    // math runs, so it's a pure W/L fact about the season, never a function
+    // of the ELO number being computed alongside it.
+    const wins = {}, losses = {};
+    yearMatches.forEach(m => {
+      const wk = m.winner.toLowerCase(), lk = m.loser.toLowerCase();
+      wins[wk] = (wins[wk] || 0) + 1;
+      losses[lk] = (losses[lk] || 0) + 1;
+    });
+    const winRateMultOf = (nameLower) => {
+      const w = wins[nameLower] || 0, l = losses[nameLower] || 0;
+      const total = w + l;
+      return total ? eloWinRateTier(w / total).mult : 1;
+    };
     const state = {};
     const getState = (name) => {
       const key = name.toLowerCase();
@@ -33357,8 +33578,13 @@ function eloComputeAllSeasons(matches) {
       const expectedL = 1 - expectedW;
       // Same K for both sides of every match (no provisional boost — removed
       // 2026-12-21) keeps this perfectly zero-sum: whatever the winner
-      // gains, the loser loses exactly, every time.
-      const baseK = ELO_BASE_K * (ELO_TIER_MULTIPLIERS[m.tier] || 1);
+      // gains, the loser loses exactly, every time. The two new 2026-12-21
+      // multipliers (placement achievement, opponent win-rate quality) are
+      // each the HIGHER of the two players' own value, so they scale this
+      // same shared K rather than splitting it unevenly — zero-sum holds
+      // for every match regardless of how big these get.
+      const qualityMult = Math.max(winRateMultOf(m.winner.toLowerCase()), winRateMultOf(m.loser.toLowerCase()));
+      const baseK = ELO_BASE_K * (ELO_TIER_MULTIPLIERS[m.tier] || 1) * (m.placementMult || 1) * qualityMult;
       w.rating = Math.max(ELO_FLOOR, w.rating + baseK * (1 - expectedW));
       l.rating = Math.max(ELO_FLOOR, l.rating + baseK * (0 - expectedL));
       w.matchesCounted++; l.matchesCounted++;
@@ -33430,6 +33656,73 @@ function eloLookup(year, playerName) {
   return season[(playerName||'').toLowerCase()] || null;
 }
 
+// ── Combined "All-Time" ELO (2026-12-21) ────────────────────────────────────
+// Per explicit request: "the Combined Elo of all data" should be ONE
+// continuous career number, not an average of seasons — so it's built from
+// the exact same season-to-season carryover blend (ELO_SEASON_CARRYOVER_BLEND)
+// already used between played seasons, except it keeps applying that same
+// blend once per calendar YEAR a player sits out entirely (not just once per
+// season they actually return to), compounding their number back toward
+// 1500 the longer they stay inactive — explicitly asked for as "the debuff
+// every year that was applied". This is also exactly why a stale player
+// gets the cobweb treatment elsewhere: their Combined number keeps quietly
+// decaying even while they aren't playing, the cobweb is just making that
+// visible.
+//
+// byYear: { year: { lowerPlayerKey: {name, rating, rank, matches, ...} }} —
+// already-computed PER-SEASON data as fetched from the server (eloFetchYears
+// / _eloSeasonCache), not raw matches. This builds on top of that rather
+// than recomputing seasons itself, since a season's own rating already
+// embeds every PRIOR played season's carryover via the server's own
+// eloComputeAllSeasons pass — the only thing this adds is extending that
+// chain forward through any trailing years a player didn't play at all.
+function eloComputeCombinedRatings(byYear) {
+  const years = Object.keys(byYear || {}).sort();
+  if (!years.length) return { entries: {}, latestYear: null };
+  const latestYear = years[years.length - 1];
+  const out = {};
+  years.forEach(year => {
+    const season = byYear[year] || {};
+    Object.entries(season).forEach(([key, e]) => {
+      // Overwrite with each later year's own entry as we go — a later
+      // season's rating already reflects the full chain up to that point,
+      // so only the single most-recent appearance per player matters here.
+      out[key] = { name: e.name, rating: e.rating, lastPlayedYear: year };
+    });
+  });
+  const endYearNum = parseInt(latestYear, 10);
+  Object.values(out).forEach(entry => {
+    let y = parseInt(entry.lastPlayedYear, 10);
+    let rating = entry.rating;
+    while (y < endYearNum) {
+      rating = ELO_STARTING_RATING + ELO_SEASON_CARRYOVER_BLEND * (rating - ELO_STARTING_RATING);
+      y++;
+    }
+    entry.rating = Math.round(rating);
+    entry.rank = eloRankForRating(entry.rating);
+    entry.yearsStale = endYearNum - parseInt(entry.lastPlayedYear, 10);
+    entry.latestYear = latestYear;
+  });
+  return { entries: out, latestYear };
+}
+
+// Cache + fetch-everything helper so every surface (profile badge, Profiles
+// page "All Time ELO" mode, anywhere else) shares one combined computation
+// instead of each re-fetching every season and recomputing it separately.
+let _eloCombinedCache = null;
+async function eloFetchCombined(force) {
+  if (_eloCombinedCache && !force) return _eloCombinedCache;
+  const years = await eloFetchAvailableYears(force);
+  if (!years.length) { _eloCombinedCache = { entries: {}, latestYear: null }; return _eloCombinedCache; }
+  const byYear = await eloFetchYears(years);
+  _eloCombinedCache = eloComputeCombinedRatings(byYear);
+  return _eloCombinedCache;
+}
+function eloCombinedLookup(playerName) {
+  if (!_eloCombinedCache) return null;
+  return _eloCombinedCache.entries[(playerName||'').toLowerCase()] || null;
+}
+
 // ── "Click the ELO rank" cross-reference (2026-12-20) — jumps to the
 // Profiles page's own ELO Rank browse mode, pre-filtered to one rank and
 // one or more years. Reuses that view as the "roster" rather than building
@@ -33456,10 +33749,18 @@ async function openEloRankRoster(rank, years) {
 // Renders a player's profile header with one "service medal" badge per
 // season they have a computed ELO rating for (rank name + rating + year),
 // most recent season first — per the explicit "these will become badges
-// like SERVICE MEDALS on someones profile with ELO # and year" spec.
-// Clicking a badge opens the Profiles ELO Rank roster for that exact
-// rank/year (the same cross-reference view a Leaderboard ELO Rank click
-// opens). Fire-and-forget from openProfile — a slow/offline ELO fetch
+// like SERVICE MEDALS on someones profile with ELO # and year" spec. Only
+// the single most recent season gets a full-size badge; every older one
+// renders smaller (2026-12-21 request — the current season is the one that
+// actually matters day to day, past seasons are history, not a parallel
+// current standing). A combined "All-Time" badge is appended after the
+// per-season ones (same request), built from eloComputeCombinedRatings —
+// one continuous career number, cobwebbed when the player hasn't played
+// the current season (stale, decaying toward 1500 the longer they're gone).
+// Clicking a per-season badge opens the Profiles ELO Rank roster for that
+// exact rank/year (the same cross-reference view a Leaderboard ELO Rank
+// click opens); clicking the All-Time badge opens the All Time ELO mode
+// instead. Fire-and-forget from openProfile — a slow/offline ELO fetch
 // should never block the rest of the profile from rendering.
 async function renderProfileEloBadges(player) {
   const el = document.getElementById('profile-elo-badges');
@@ -33473,15 +33774,45 @@ async function renderProfileEloBadges(player) {
       .map(y => ({ y, e: byYear[y] && byYear[y][player.toLowerCase()] }))
       .filter(x => x.e)
       .sort((a, b) => b.y.localeCompare(a.y));
-    if (!entries.length) return;
-    entries.forEach(({ y, e }) => {
+    const latestYear = years[years.length - 1];
+    entries.forEach(({ y, e }, i) => {
+      const isCurrent = y === latestYear;
       const badge = document.createElement('span');
-      badge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;font-family:monospace;color:var(--amber);border:1px solid var(--amber);padding:2px 8px;border-radius:12px;cursor:pointer;white-space:nowrap';
+      badge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-family:monospace;color:var(--amber);border:1px solid var(--amber);border-radius:12px;cursor:pointer;white-space:nowrap' +
+        (isCurrent ? ';font-size:11px;padding:2px 8px' : ';font-size:9px;padding:1px 6px;opacity:0.75');
       badge.title = `Click to see every ${e.rank} in ${y}`;
       badge.innerHTML = `🏆 ${_escapeHtml(e.rank)} <span style="color:var(--muted)">${e.rating} · ${_escapeHtml(y)}</span>`;
       badge.onclick = () => openEloRankRoster(e.rank, [y]);
       el.appendChild(badge);
     });
+    // Combined "All-Time" badge — always shown once any season data exists,
+    // even for a player who hasn't played the current season (that's
+    // exactly the cobweb case).
+    const combined = await eloFetchCombined();
+    const c = combined.entries[player.toLowerCase()];
+    if (c) {
+      const stale = c.yearsStale > 0;
+      const badge = document.createElement('span');
+      badge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;font-family:monospace;color:var(--text);border:1px solid var(--text);border-radius:12px;padding:2px 8px;cursor:pointer;white-space:nowrap' +
+        (stale ? ';opacity:0.6;filter:grayscale(45%)' : '');
+      badge.title = stale
+        ? `Combined career rating — hasn't played a rated match since ${c.lastPlayedYear}, decayed toward 1500 for ${c.yearsStale} inactive season(s) since. Click to see every ${c.rank} All-Time.`
+        : `Combined career rating across every season on file. Click to see every ${c.rank} All-Time.`;
+      badge.innerHTML = (stale ? '🕸️ ' : '📊 ') + `${_escapeHtml(c.rank)} <span style="color:var(--muted)">${c.rating} · All-Time</span>`;
+      badge.onclick = async () => {
+        switchTab('profiles', document.getElementById('ntab-profiles'));
+        await loadProfiles();
+        await setProfileMode('eloAllTime');
+        _profileSubTab = c.rank;
+        document.querySelectorAll('#profile-subtabs button').forEach(b => {
+          const active = b.textContent === c.rank;
+          b.style.borderColor = active ? 'var(--amber)' : 'var(--border)';
+          b.style.color = active ? 'var(--amber)' : 'var(--muted)';
+        });
+        profileTabFilter();
+      };
+      el.appendChild(badge);
+    }
   } catch (err) {
     console.warn('[ELO] Failed to render profile badges:', err.message);
   }
@@ -33529,6 +33860,16 @@ function showEloInfoModal() {
     return `<tr><td style="padding:3px 10px 3px 0;color:var(--amber)">${t}</td><td style="padding:3px 10px 3px 0;color:var(--text)">${_escapeHtml(ELO_TIER_LABELS[t] || '')}</td><td style="padding:3px 10px 3px 0;color:var(--muted)">${mult.toFixed(2)}×</td><td style="padding:3px 0;color:var(--muted)">${k}</td></tr>`;
   }).join('');
 
+  const winRateRows = ELO_WINRATE_TIERS.map((t, i) => {
+    const max = i === 0 ? '+' : `–${(ELO_WINRATE_TIERS[i-1].min*100 - 1).toFixed(0)}%`;
+    const minStr = t.min === -Infinity ? `below ${(ELO_WINRATE_TIERS[i-1].min*100).toFixed(0)}%` : `${(t.min*100).toFixed(0)}%${max}`;
+    return `<tr><td style="padding:3px 10px 3px 0;color:var(--amber)">${_escapeHtml(t.name)}</td><td style="padding:3px 10px 3px 0;color:var(--muted)">${minStr}</td><td style="padding:3px 0;color:var(--muted)">${t.mult.toFixed(2)}×</td></tr>`;
+  }).join('');
+
+  const placementRows = Object.values(ELO_PLACEMENT_TIERS).map(t =>
+    `<tr><td style="padding:3px 10px 3px 0;color:var(--amber)">${_escapeHtml(t.name)}</td><td style="padding:3px 0;color:var(--muted)">${t.mult.toFixed(2)}×</td></tr>`
+  ).join('');
+
   body.innerHTML = `
     <div>
       Every player gets a seasonal ELO rating — one per calendar year, starting with ${_escapeHtml(ELO_FIRST_SEASON_YEAR)} (nothing earlier counts toward it). A win moves your rating up and your opponent's down, a loss the reverse — by more when you beat someone rated higher than you (or lose to someone rated lower), and less when the result was expected. This is the standard ELO formula used by chess and many other ranked systems: <span style="color:var(--muted)">expected score = 1 / (1 + 10^((their rating − yours) / 400))</span>, then <span style="color:var(--muted)">new rating = old rating + K × (actual − expected)</span>, where K controls how big a single result can move you.
@@ -33550,6 +33891,17 @@ function showEloInfoModal() {
         <thead><tr style="color:var(--dim);font-size:11px"><td style="padding:3px 10px 3px 0">Tier</td><td style="padding:3px 10px 3px 0">EventIDs</td><td style="padding:3px 10px 3px 0">Multiplier</td><td style="padding:3px 0">Effective K</td></tr></thead>
         <tbody>${tierRows}</tbody>
       </table>
+    </div>
+    <div>
+      <b style="color:var(--text)">Opponent quality</b> — on top of the event tier, every match also gets a quality multiplier from whichever of the two players has the better full-season win rate that year (not their ELO number — their actual W/L record). A match involving a genuinely elite win-rate player swings bigger for BOTH sides, win or lose:
+      <table style="margin-top:6px;border-collapse:collapse">${winRateRows}</table>
+    </div>
+    <div>
+      <b style="color:var(--text)">Placement achievement</b> — a replay from a GFWL season's actual playoff bracket (Wildcard/Top 8/Top 4/Finals — regular-season matches aren't affected), or from an individual Format Library event, gets an extra multiplier based on the better of the two players' own final placement in that run/event. Winning the GFWL season only counts here if the team also had a winning regular-season record:
+      <table style="margin-top:6px;border-collapse:collapse">${placementRows}</table>
+    </div>
+    <div style="color:var(--dim);font-size:11px">
+      These three multipliers (event tier × opponent quality × placement achievement) all stack together, and all apply EQUALLY to both players in a match — so however big a single result swings, the winner's gain and the loser's loss always match exactly. Nothing here is a flat bonus added after the fact; it only ever scales how much a real result is worth.
     </div>
   `;
   box.appendChild(body);
@@ -39767,11 +40119,15 @@ function loadAdminToolsSection(el) {
         'a time, starting with ' + ELO_FIRST_SEASON_YEAR + ' (the first ELO season — nothing earlier counts) through the present — ' +
         'a fresh deterministic pass every time, not an incremental patch, so a re-tagged or newly-imported ' +
         'replay is always fully reflected. Each physical match moves rating with a K-factor set by its EventID\'s tier (GFWL ' +
-        'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle) — the same K for both sides of every match, ' +
-        'no separate boost for new players — and each ' +
+        'hits hardest, DBLADDER/UM-LADDER/UM-ACAD barely move the needle), further scaled up for a match against a ' +
+        'high win-rate opponent and for a GFWL playoff/event-placement run (see the \"ℹ️ How ELO Works\" popup on ' +
+        'Profiles for the exact numbers) — the same combined K for both sides of every match, no separate boost for ' +
+        'new players — and each ' +
         'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
         '(never a full reset, never a full carry-through). Run this after any batch of replay imports/' +
-        're-tags you want reflected in ranks — nothing updates automatically.' +
+        're-tags you want reflected in ranks — nothing updates automatically. Loads the latest GFWL season/roster ' +
+        'data and Format Library placement data first, so a team\'s playoff run or a tournament win is always ' +
+        'reflected even if neither tab has been opened yet this session.' +
       '</div>' +
     '</div>' +
     '<button id="admin-elo-recompute-btn" class="btn-go" onclick="adminRecomputeElo()" style="font-size:14px;padding:10px 18px">🏆 Compute ELO Ratings</button>' +
@@ -40659,9 +41015,28 @@ async function adminRecomputeElo() {
   statusEl.style.color = 'var(--muted)';
   statusEl.textContent = 'Loading every batch in the database…';
   try {
+    statusEl.textContent = 'Loading GFWL season/placement data…';
+    // Placement multipliers (2026-12-21) need both of these loaded before
+    // eloBuildMatchList runs — gfwlEnsureDataLoaded() pulls every season's
+    // teams/rosters/schedules in one shot, loadEventPlacements() pulls the
+    // Format Library bracket-placement data. Both are already cached after
+    // the first load elsewhere in the app; this just guarantees they're
+    // present even if this is the very first thing done this session.
+    await Promise.all([gfwlEnsureDataLoaded(), loadEventPlacements()]);
     const batches = await getAllBatchesFull(true, (done, total) => {
       statusEl.textContent = `Loading batches… ${done}/${total}`;
     });
+    // The GFWL placement helpers this recompute now calls into
+    // (computeTeamRoundOutcome/computeTeamRegularSeasonRecord, via
+    // eloGfwlTeamPlacementKey) don't take a batches argument — they always
+    // read the shared gfwlAllBatchesWithReplays() cache (_allProfileBatches
+    // + window._gfwlBatchCache), which can be empty or stale if the GFWL
+    // Archive/Profiles tabs haven't been opened (or were opened before this
+    // batch of replays was imported) this session. Point that cache at the
+    // exact fresh, full data just fetched above so a team's playoff
+    // placement is never silently computed from stale replays.
+    _allProfileBatches = batches;
+    window._gfwlBatchCache = {};
     statusEl.textContent = 'Building match list…';
     const matches = eloBuildMatchList(batches);
     log('Found ' + matches.length + ' decided, dated, resolvable match(es) across ' + batches.length + ' batches.', 'var(--text)');
