@@ -1237,6 +1237,16 @@ function isAuthenticated(req) {
 function isLimited(req) {
   return getRole(req) === 'limited';
 }
+// FREE accounts (2026-12-21, auto-approved on self-signup — see POST
+// /api/auth/signup) can read/browse the whole site like a full 'user', but
+// are blocked from every write endpoint by the FREE_WRITE_ALLOWLIST gate
+// below — this helper is only used by that gate, not scattered per-route
+// like isLimited above (a free account has no OTHER route-specific
+// restriction — it's a single blanket "view only" rule, not a patchwork of
+// individually-disallowed pages).
+function isFree(req) {
+  return getRole(req) === 'free';
+}
 
 function getUser(req) {
   const auth = req.headers['authorization'] || '';
@@ -2912,6 +2922,31 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ── FREE-tier write gate (2026-12-21) ────────────────────────────────────────
+  // A free account (see POST /api/auth/signup and isFree() above) can read
+  // everything a full 'user' can, but must never be able to create, edit, or
+  // delete anything. Rather than hunting down and individually gating every
+  // batch/replay/GFWL/event/admin mutation route below — there are dozens,
+  // more get added over time, and missing even one would silently hand a
+  // free account real write access — this is a single default-deny gate: for
+  // a free-role request, ANY non-GET call is blocked unless it matches one
+  // of the handful of explicit exceptions below. Add to this allowlist only
+  // for a route that is read-only despite using a non-GET method (a true
+  // data mutation must never be added here); as of this writing the only
+  // such route is POST /api/batches/bulk (an id-scoped READ — the POST body
+  // just carries the id list, same as GET /batches/all-full but narrower).
+  // This runs for every /api/ request and does nothing for a non-free role
+  // (including an unauthenticated one, e.g. the Live Tracker relay below,
+  // which never carries a free-role token), so it can't affect anything
+  // other than exactly what it's meant to: a logged-in free account.
+  if (method !== 'GET' && method !== 'HEAD' && isFree(req)) {
+    const freeAllowed =
+      parts[0] === 'auth' || // signup/login/logout/own-session-management must always work
+      (parts[0] === 'batches' && parts[1] === 'bulk' && !parts[2] && method === 'POST');
+    if (!freeAllowed) {
+      return json(res, 403, { error: 'Free accounts are view-only — ask an admin to upgrade your account for edit access.' });
+    }
+  }
 
   // ── LIVE TRACKER RELAY ────────────────────────────────────────────────────
   // Lets the DuelingBook Tampermonkey tracker (dt-live-tracker.user.js) push a
@@ -3434,6 +3469,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── POST /api/auth/signup ───────────────────────────────────────────────────
+  // Public self-signup now creates a 'free' account by default — auto-
+  // approved immediately, no admin action needed (2026-12-21 request: "make
+  // a new type of user by default on creating an account called FREE...
+  // auto approved"). A free account can view the whole site but has every
+  // write endpoint blocked by the FREE_WRITE_ALLOWLIST gate below. There is
+  // no more a public path to a pending-approval full 'user' account — an
+  // admin upgrades a free account's role via the existing PATCH
+  // /api/admin/users/:id instead, same as any other role change.
   if (parts[0]==='auth' && parts[1]==='signup' && method==='POST') {
     return readBody(req, async data => {
       const email = (data.email||'').toLowerCase().trim();
@@ -3444,9 +3487,9 @@ const server = http.createServer(async (req, res) => {
       const exists = Object.values(db.users).find(u => u.email === email);
       if (exists) return json(res, 409, { error: 'Email already registered' });
       const id = crypto.randomUUID();
-      db.users[id] = { id, email, name: name||email.split('@')[0], password: hashPassword(pw), role: 'user', approved: false, createdAt: Date.now() };
+      db.users[id] = { id, email, name: name||email.split('@')[0], password: hashPassword(pw), role: 'free', approved: true, createdAt: Date.now() };
       await saveDB();
-      return json(res, 201, { ok: true, message: 'Account created. Waiting for admin approval.' });
+      return json(res, 201, { ok: true, message: 'Account created — you have free (view-only) access.' });
     });
   }
 
@@ -3472,7 +3515,7 @@ const server = http.createServer(async (req, res) => {
     return readBody(req, async data => {
       const email = (data.email||'').toLowerCase().trim();
       const pw    = (data.password||'ilovesui').trim();
-      const role  = ['admin','miner','user','limited'].includes(data.role) ? data.role : 'user';
+      const role  = ['admin','miner','user','limited','free'].includes(data.role) ? data.role : 'user';
       if (!email) return json(res, 400, { error: 'Email required' });
       if (Object.values(db.users).find(u => u.email === email)) return json(res, 409, { error: 'Already exists' });
       const id = crypto.randomUUID();
@@ -3490,7 +3533,7 @@ const server = http.createServer(async (req, res) => {
       const u = db.users[parts[2]];
       if (!u) return json(res, 404, { error: 'Not found' });
       if (data.approved  !== undefined) u.approved = !!data.approved;
-      if (data.role !== undefined) u.role = ['admin','miner','user','limited'].includes(data.role) ? data.role : 'user';
+      if (data.role !== undefined) u.role = ['admin','miner','user','limited','free'].includes(data.role) ? data.role : 'user';
       if (data.password  !== undefined) u.password = hashPassword(data.password);
       if (data.name      !== undefined) u.name = data.name;
       await saveDB();

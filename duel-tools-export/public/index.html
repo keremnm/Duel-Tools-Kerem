@@ -865,7 +865,8 @@ select{cursor:pointer}
           style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
         <input id="gate-su-pass" type="password" placeholder="Password (min 6 chars)" autocomplete="new-password"
           style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
-        <button id="gate-signup-btn" onclick="gateSignup()" style="background:#00e596;color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:14px;padding:11px;cursor:pointer;width:100%">Request Access</button>
+        <button id="gate-signup-btn" onclick="gateSignup()" style="background:#00e596;color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:14px;padding:11px;cursor:pointer;width:100%">Create Free Account</button>
+        <div style="text-align:center;font-size:11px;color:#55557a">Free accounts can browse everything and use In-Game Tools/Prepare, but can't add or edit data. Ask an admin for full access.</div>
       </div>
     </div>
     <div id="gate-msg" style="font-size:12px;text-align:center;min-height:18px;color:#ff5555"></div>
@@ -902,6 +903,7 @@ select{cursor:pointer}
       <button class="ntab" id="ntab-leaderboard" onclick="switchTab('leaderboard',this)" style="display:none"></button>
       <button class="ntab" id="ntab-powerrankings" onclick="switchTab('powerrankings',this)" style="display:none"></button>
       <button class="ntab" id="ntab-ingame" onclick="switchTab('ingame',this)">In-Game Tools</button>
+      <button class="ntab" id="ntab-prepare" onclick="switchTab('prepare',this)">🧪 Prepare</button>
       <button class="ntab" id="gfwl-prep-tab" onclick="switchTab('gfwl',this)">GFWL Archive</button>
       <button class="ntab" id="ntab-events" onclick="switchTab('events',this)">🏆 Events</button>
       <button class="ntab" id="ntab-admin" onclick="switchTab('admin',this)" style="display:none">⚙ Admin</button>
@@ -921,6 +923,7 @@ select{cursor:pointer}
         <option value="leaderboard">🏅 Leaderboard</option>
         <option value="powerrankings">📊 Power Rankings</option>
         <option value="ingame">⚔️ In-Game Tools</option>
+        <option value="prepare">🧪 Prepare</option>
         <option value="gfwl">GFWL Archive</option>
         <option value="events">Events</option>
       </select>
@@ -1929,6 +1932,66 @@ select{cursor:pointer}
       </div>
     </div>
 
+  </div>
+
+  <!-- ── Prepare (2026-12-21) ─────────────────────────────────────────────
+       Generates a recommended 40 main / 15 side decklist for a chosen deck
+       type, optionally targeted at a specific player / deck matchup / War
+       League opponent, filtered by recency — then hands the result straight
+       to the existing Deck Builder (In-Game Tools) rather than duplicating
+       its search/editing/Matchup-Winrate/YDK-export UI here. See
+       prepGenerateDeck() for the actual selection algorithm. -->
+  <div class="page" id="pg-prepare" style="flex-direction:column;overflow-y:auto;padding:24px;gap:18px">
+    <div style="max-width:680px;margin:0 auto;width:100%;display:flex;flex-direction:column;gap:16px">
+      <div>
+        <div style="font-size:20px;font-weight:bold;color:var(--text)">🧪 Prepare a Decklist</div>
+        <div style="font-size:13px;color:var(--muted);margin-top:4px">Build a recommended 40-card main deck + 15-card side deck from real match data, optionally targeted at a specific opponent, deck matchup, or War League team.</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:12px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:18px">
+        <div>
+          <div class="slbl" style="margin-bottom:6px">DECK TYPE TO BUILD</div>
+          <select id="prep-decktype" style="width:100%;font-size:14px;padding:9px 10px"></select>
+        </div>
+
+        <div>
+          <div class="slbl" style="margin-bottom:6px">TARGET (optional)</div>
+          <select id="prep-oppmode" onchange="prepOppModeChanged()" style="width:100%;font-size:14px;padding:9px 10px">
+            <option value="none">Any opponent (field-wide)</option>
+            <option value="player">Specific player</option>
+            <option value="deckType">Deck matchup</option>
+            <option value="gfwlTeam">War League team this week</option>
+          </select>
+          <div id="prep-opp-player-wrap" style="display:none;margin-top:8px">
+            <input id="prep-opp-player" list="prep-player-datalist" placeholder="Type a player name..." style="width:100%;font-size:14px;padding:9px 10px;box-sizing:border-box"/>
+            <datalist id="prep-player-datalist"></datalist>
+          </div>
+          <div id="prep-opp-decktype-wrap" style="display:none;margin-top:8px">
+            <select id="prep-opp-decktype" style="width:100%;font-size:14px;padding:9px 10px"></select>
+          </div>
+          <div id="prep-opp-team-wrap" style="display:none;margin-top:8px">
+            <select id="prep-opp-team" style="width:100%;font-size:14px;padding:9px 10px"><option value="">Loading teams...</option></select>
+          </div>
+        </div>
+
+        <div>
+          <div class="slbl" style="margin-bottom:6px">RECENCY</div>
+          <select id="prep-recency" onchange="prepRecencyChanged()" style="width:100%;font-size:14px;padding:9px 10px">
+            <option value="2026plus" selected>2026 and forward (default)</option>
+            <option value="alltime">All-Time</option>
+            <option value="custom">Custom year range</option>
+          </select>
+          <div id="prep-recency-custom-wrap" style="display:none;margin-top:8px;display:flex;gap:8px;align-items:center">
+            <input id="prep-recency-start" type="number" placeholder="From year" style="flex:1;font-size:14px;padding:9px 10px"/>
+            <span style="color:var(--muted)">to</span>
+            <input id="prep-recency-end" type="number" placeholder="To year" style="flex:1;font-size:14px;padding:9px 10px"/>
+          </div>
+        </div>
+
+        <button class="btn-go" onclick="prepGenerateDeck()" style="font-size:15px;padding:12px 18px;margin-top:4px">⚡ Generate Decklist</button>
+        <div id="prep-status" style="font-size:13px;color:var(--muted);min-height:18px"></div>
+      </div>
+    </div>
   </div>
 
   <!-- ── In-Game Tools ──────────────────────────────────────────────────── -->
@@ -3772,7 +3835,7 @@ const URL_ROUTE_TAB_BTN_IDS = {
   profiles: 'ntab-profiles', deck: 'ntab-deck', rps: 'ntab-rps', study: 'ntab-study',
   formatdata: 'ntab-formatdata', topcards: 'ntab-topcards',
   leaderboard: 'ntab-leaderboard', powerrankings: 'ntab-powerrankings',
-  ingame: 'ntab-ingame', gfwl: 'gfwl-prep-tab', events: 'ntab-events',
+  ingame: 'ntab-ingame', prepare: 'ntab-prepare', gfwl: 'gfwl-prep-tab', events: 'ntab-events',
   admin: 'ntab-admin',
 };
 function _navBtnForTab(name) {
@@ -4001,6 +4064,7 @@ function switchTab(name, btn, skipPushState) {
   if (name === 'events') eventsShowList();
   if (name === 'scraper') scraperRender();
   if (name === 'study') renderStudyPage();
+  if (name === 'prepare') prepInit();
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -39017,20 +39081,44 @@ async function gateLogin() {
   } catch(e) { gateMsg('Network error'); btn.textContent='Sign In'; btn.disabled=false; }
 }
 
+// Public signup now creates an auto-approved FREE (view-only) account
+// instead of a pending-approval request (2026-12-21 — see the matching
+// server.js comment on POST /api/auth/signup). Since there's no more
+// approval wait, this logs the new account straight in rather than making
+// them re-type the same email/password into the Sign In tab — same
+// token-handling as gateLogin() itself, just reached from the signup flow.
 async function gateSignup() {
   const name  = (document.getElementById('gate-su-name').value||'').trim();
   const email = (document.getElementById('gate-su-email').value||'').trim();
   const pass  = (document.getElementById('gate-su-pass').value||'').trim();
   const btn   = document.getElementById('gate-signup-btn');
   if (!email || !pass) { gateMsg('Enter email and password'); return; }
-  btn.textContent = 'Requesting...'; btn.disabled = true;
+  btn.textContent = 'Creating account...'; btn.disabled = true;
   try {
     const res  = await fetch(API+'/auth/signup', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ email, password: pass, name }) });
     const data = await res.json();
-    if (!res.ok) { gateMsg(data.error || 'Sign up failed'); btn.textContent='Request Access'; btn.disabled=false; return; }
-    gateMsg('Account created! Waiting for admin approval.', '#00e596');
-    btn.textContent = 'Request Access'; btn.disabled = false;
-  } catch(e) { gateMsg('Network error'); btn.textContent='Request Access'; btn.disabled=false; }
+    if (!res.ok) { gateMsg(data.error || 'Sign up failed'); btn.textContent='Create Free Account'; btn.disabled=false; return; }
+    btn.textContent = 'Signing in...';
+    const loginRes = await fetch(API+'/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ email, password: pass }) });
+    const loginData = await loginRes.json();
+    if (!loginRes.ok) {
+      // Account was created fine — only the auto-login hiccuped. Send them
+      // to the Sign In tab instead of leaving them stuck on a failed state.
+      gateMsg('Account created — sign in below to continue.', '#00e596');
+      btn.textContent = 'Create Free Account'; btn.disabled = false;
+      gateShowTab('login');
+      return;
+    }
+    _authToken = loginData.token;
+    _authUser  = { email: loginData.email, name: loginData.name, role: loginData.role };
+    _userRole  = loginData.role;
+    localStorage.setItem('dt_token', _authToken);
+    document.getElementById('auth-gate').remove();
+    applyRoleUI();
+    _routeFromURLOnce();
+    loadBatches();
+    checkPendingDtImport();
+  } catch(e) { gateMsg('Network error'); btn.textContent='Create Free Account'; btn.disabled=false; }
 }
 
 async function manualSave() {
@@ -39082,13 +39170,23 @@ function _gateAdminOnlyImportButtons() {
 // LIMITED accounts can only build Temporary Batches — no Profiles, RPS
 // Analysis, Deck Data, or GFWL Archive, and no saved/persistent batches.
 function isLimitedRole(r) { return r === 'limited'; }
+// FREE accounts (2026-12-21, auto-approved on self-signup) are the opposite
+// of LIMITED: they can browse everything (Leaderboard/Profiles/Format Data/
+// GFWL Archive/In-Game Tools/Prepare), just like a full 'user', but can
+// never add/edit/delete anything. The left sidebar (batch management) and
+// the Replay Scraper tab are entirely hidden — there's nothing on either
+// one a free account could use. Every actual write is also blocked
+// server-side regardless of what's shown here (see server.js's
+// FREE-tier write gate), so this is about a clean view-only experience,
+// not the only thing standing between a free account and real access.
+function isFreeRole(r) { return r === 'free'; }
 
 function applyRoleUI() {
   // Migrate legacy head_admin role on client side
   if (_userRole === 'head_admin') _userRole = 'admin';
   if (_authUser) {
-    const roleLabels = { admin:'ADMIN', miner:'MINER', user:'USER', limited:'LIMITED' };
-    const roleColors = { admin:'var(--amber)', miner:'var(--blue)', user:'var(--muted)', limited:'var(--red)' };
+    const roleLabels = { admin:'ADMIN', miner:'MINER', user:'USER', limited:'LIMITED', free:'FREE' };
+    const roleColors = { admin:'var(--amber)', miner:'var(--blue)', user:'var(--muted)', limited:'var(--red)', free:'var(--muted)' };
     const roleTag = _userRole && _userRole !== 'user'
       ? ` <span style="color:${roleColors[_userRole]||'var(--muted)'};font-size:10px">${roleLabels[_userRole]||_userRole.toUpperCase()}</span>`
       : '';
@@ -39184,7 +39282,7 @@ function applyRoleUI() {
     // Top nav — hide Profiles, RPS Analysis, Format Data, GFWL
     // Archive. Deck Viewer and In-Game Tools stay so they can look at the
     // parsed decks/cards from their temp batch.
-    ['ntab-home','ntab-profiles','ntab-rps','ntab-formatdata','gfwl-prep-tab'].forEach(id => {
+    ['ntab-home','ntab-profiles','ntab-rps','ntab-formatdata','gfwl-prep-tab','ntab-prepare'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     });
@@ -39197,7 +39295,7 @@ function applyRoleUI() {
     // Mobile nav dropdown — remove the same options
     const mobileSel = document.getElementById('nav-mobile-sel');
     if (mobileSel) {
-      ['home','profiles','rps','formatdata','topcards','leaderboard','powerrankings','gfwl'].forEach(v => {
+      ['home','profiles','rps','formatdata','topcards','leaderboard','powerrankings','gfwl','prepare'].forEach(v => {
         const opt = mobileSel.querySelector(`option[value="${v}"]`);
         if (opt) opt.remove();
       });
@@ -39210,6 +39308,36 @@ function applyRoleUI() {
     if (!activePage || hiddenPages.includes(activePage.id)) {
       const deckBtn = document.getElementById('ntab-deck');
       switchTab('deck', deckBtn);
+    }
+  }
+
+  // FREE: hide the left sidebar entirely (batch management has nothing a
+  // free account can use — every button on it is a write action) and the
+  // Replay Scraper nav tab. Everything else — Home, Profiles, RPS Analysis,
+  // Format Data, GFWL Archive, Top Cards, Leaderboard, Power Rankings,
+  // In-Game Tools, Prepare, Events — stays visible and fully browsable,
+  // since a free account is view-only, not restricted-pages-only like
+  // LIMITED above. Runs last (after the LIMITED block) so the two roles'
+  // very different shapes can never partially stomp on each other; a user
+  // is always exactly one role, so only one of these two blocks ever
+  // actually applies its changes.
+  if (isFreeRole(_userRole)) {
+    const asideSidebar = document.querySelector('aside.sidebar');
+    if (asideSidebar) asideSidebar.style.display = 'none';
+    const scraperTab = document.getElementById('ntab-scraper');
+    if (scraperTab) scraperTab.style.display = 'none';
+    const mobileSel = document.getElementById('nav-mobile-sel');
+    if (mobileSel) {
+      const opt = mobileSel.querySelector('option[value="scraper"]');
+      if (opt) opt.remove();
+    }
+    // Land somewhere useful if Replay Scraper/Deck Viewer (which reads the
+    // now-hidden sidebar's active batch) happens to be the default active
+    // page for this session.
+    const activePage = document.querySelector('.page.on');
+    if (!activePage || activePage.id === 'pg-scraper') {
+      const homeBtn = document.getElementById('ntab-home');
+      switchTab('home', homeBtn);
     }
   }
 }
@@ -39534,12 +39662,14 @@ async function renderAdminPage() {
   // Add user form
   const addRow = document.createElement('div');
   addRow.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;padding:16px;background:var(--card);border:1px solid var(--border);border-radius:9px;font-size:14px';
-  addRow.innerHTML = '<input id="au-name" placeholder="Name" style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><input id="au-email" placeholder="Email" type="email" style="flex:2;min-width:180px;font-size:14px;padding:10px 12px"/><input id="au-pass" placeholder="Password" type="password" style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><select id="au-role" style="background:var(--card);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:14px;padding:10px;border-radius:6px;outline:none;width:auto"><option value="user">User</option><option value="limited">Limited</option><option value="miner">Miner</option><option value="admin">Admin</option></select><button class="btn-go" onclick="adminAddUser()" style="font-size:14px;padding:10px 18px;white-space:nowrap;flex:0">+ Add User</button>';
+  addRow.innerHTML = '<input id="au-name" placeholder="Name" style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><input id="au-email" placeholder="Email" type="email" style="flex:2;min-width:180px;font-size:14px;padding:10px 12px"/><input id="au-pass" placeholder="Password" type="password" style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><select id="au-role" style="background:var(--card);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:14px;padding:10px;border-radius:6px;outline:none;width:auto"><option value="user">User</option><option value="free">Free</option><option value="limited">Limited</option><option value="miner">Miner</option><option value="admin">Admin</option></select><button class="btn-go" onclick="adminAddUser()" style="font-size:14px;padding:10px 18px;white-space:nowrap;flex:0">+ Add User</button>';
 
-  // User list
-  const listEl = document.createElement('div');
-  listEl.style.cssText = 'display:flex;flex-direction:column;gap:8px';
-  users.sort((a,b)=>(a.email||'').localeCompare(b.email||'')).forEach(u => {
+  // User list — split into two subsections (2026-12-21): Free Users (the
+  // auto-approved, view-only accounts self-signup now creates by default)
+  // get their own labeled group, separate from every other role, so an
+  // admin can see at a glance how many free accounts exist without them
+  // mixed into the same list as real accounts needing attention.
+  function buildUserRow(u) {
     const row = document.createElement('div');
     row.id = 'urow-'+u.id;
     row.style.cssText = 'display:grid;grid-template-columns:1fr auto auto auto auto auto;align-items:center;gap:16px;padding:14px 16px;background:var(--card);border:1px solid var(--border);border-radius:8px;font-size:14px';
@@ -39581,7 +39711,7 @@ async function renderAdminPage() {
     // Role select
     const sel = document.createElement('select');
     sel.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:13.5px;padding:7px 10px;border-radius:5px;outline:none;width:auto';
-    [['user','User'],['limited','Limited'],['miner','Miner'],['admin','Admin']].forEach(([val,label]) => {
+    [['user','User'],['free','Free'],['limited','Limited'],['miner','Miner'],['admin','Admin']].forEach(([val,label]) => {
       const opt = document.createElement('option');
       opt.value = val; opt.textContent = label;
       if (u.role === val) opt.selected = true;
@@ -39608,12 +39738,34 @@ async function renderAdminPage() {
     delBtn.onclick = () => adminDeleteUser(u.id);
     row.appendChild(delBtn);
 
-    listEl.appendChild(row);
-  });
+    return row;
+  }
+
+  function buildUserGroup(title, groupUsers) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:13px;color:var(--muted);font-weight:bold;margin-top:4px';
+    hdr.textContent = title + ' (' + groupUsers.length + ')';
+    wrap.appendChild(hdr);
+    if (!groupUsers.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'font-size:13px;color:var(--dim);padding:8px 2px';
+      empty.textContent = 'None yet.';
+      wrap.appendChild(empty);
+    } else {
+      groupUsers.sort((a,b)=>(a.email||'').localeCompare(b.email||'')).forEach(u => wrap.appendChild(buildUserRow(u)));
+    }
+    return wrap;
+  }
+
+  const freeUsers  = users.filter(u => u.role === 'free');
+  const otherUsers = users.filter(u => u.role !== 'free');
 
   usersSection.innerHTML = '';
   usersSection.appendChild(addRow);
-  usersSection.appendChild(listEl);
+  usersSection.appendChild(buildUserGroup('Full-Access Users', otherUsers));
+  usersSection.appendChild(buildUserGroup('Free Users (self-signup, view-only)', freeUsers));
 
   // Build permissions section
   const permKeys = [
@@ -43453,6 +43605,257 @@ async function initAuth() {
       });
     });
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// PREPARE (2026-12-21) — generates a recommended 40 main / 15 side
+// decklist for a chosen deck type, optionally targeted at a specific
+// player / deck matchup / War League opponent, scoped to a recency
+// window. Reads the same _globalRecords every other analysis page already
+// loads (Format Data, Top Cards, Leaderboard) — no new data source. The
+// generated deck is written straight into _igtDeck (the exact state the
+// existing In-Game Tools → Deck Builder already renders/edits/exports),
+// then the user is dropped onto that page, so card search, the Matchup
+// Winrate win-rate overlay, and YDK export are all the real, already-built
+// feature rather than a second parallel copy of any of it.
+// ══════════════════════════════════════════════════════════════════════
+
+let _prepInited = false;
+async function prepInit() {
+  const dtSel = document.getElementById('prep-decktype');
+  if (dtSel && !dtSel.options.length) {
+    dtSel.innerHTML = ALL_DECK_CLASSES.slice().sort().map(d => `<option>${_escapeHtml(d)}</option>`).join('');
+  }
+  const oppDtSel = document.getElementById('prep-opp-decktype');
+  if (oppDtSel && !oppDtSel.options.length) {
+    oppDtSel.innerHTML = ALL_DECK_CLASSES.slice().sort().map(d => `<option>${_escapeHtml(d)}</option>`).join('');
+  }
+  if (_prepInited) return;
+  _prepInited = true;
+  // Player datalist — reuses whatever's already in the player registry
+  // (loaded elsewhere the first time any page needs it); if it isn't
+  // loaded yet, the plain text input still works, just without
+  // autocomplete suggestions until a reload after the registry is warm.
+  try {
+    if (typeof ensurePlayerRegistryLoaded === 'function') await ensurePlayerRegistryLoaded();
+  } catch (e) {}
+  const dl = document.getElementById('prep-player-datalist');
+  if (dl && window._playerRegistry) {
+    const names = Object.values(window._playerRegistry).map(p => p.name).filter(Boolean).sort();
+    dl.innerHTML = names.map(n => `<option value="${_escapeHtml(n)}">`).join('');
+  }
+  // GFWL team dropdown — current (highest-numbered) season only, per "War
+  // League opponent THIS WEEK" — an older season's team isn't who anyone is
+  // actually playing next.
+  try {
+    await gfwlEnsureDataLoaded();
+    const season = prepCurrentGfwlSeason();
+    const teamSel = document.getElementById('prep-opp-team');
+    if (teamSel) {
+      const teams = season && _gfwlData[season] ? Object.keys(_gfwlData[season].teams || {}).sort() : [];
+      teamSel.innerHTML = teams.length
+        ? teams.map(t => `<option>${_escapeHtml(t)}</option>`).join('')
+        : '<option value="">No GFWL season data loaded</option>';
+    }
+  } catch (e) {
+    const teamSel = document.getElementById('prep-opp-team');
+    if (teamSel) teamSel.innerHTML = '<option value="">Failed to load GFWL teams</option>';
+  }
+}
+
+function prepOppModeChanged() {
+  const mode = document.getElementById('prep-oppmode').value;
+  document.getElementById('prep-opp-player-wrap').style.display = mode === 'player' ? 'block' : 'none';
+  document.getElementById('prep-opp-decktype-wrap').style.display = mode === 'deckType' ? 'block' : 'none';
+  document.getElementById('prep-opp-team-wrap').style.display = mode === 'gfwlTeam' ? 'block' : 'none';
+}
+function prepRecencyChanged() {
+  const mode = document.getElementById('prep-recency').value;
+  document.getElementById('prep-recency-custom-wrap').style.display = mode === 'custom' ? 'flex' : 'none';
+}
+
+// The GFWL season this account should treat as "this week" — the
+// highest-numbered season with any data on file at all, independent of the
+// calendar year it maps to (a season can straddle two calendar years — see
+// GFWL_SEASON_YEAR_MAP's own comment).
+function prepCurrentGfwlSeason() {
+  const seasons = Object.keys(_gfwlData || {});
+  if (!seasons.length) return null;
+  return seasons.reduce((best, s) => (gfwlSeasonNum(s) > gfwlSeasonNum(best) ? s : best), seasons[0]);
+}
+
+// Pools every matching record's card list into { nameLower: {dispName, qtySum, matches, wins} }.
+// qtySum/matches lets a mean copy-count be derived (qtySum/matches, capped
+// by banLimit), wins/matches gives the card's plain win rate across the
+// filtered pool — both are simple, transparent proxies, not a fancy model,
+// deliberately: a reproducible "what did people actually play, and how did
+// they do" answer is more useful here than a black-box score.
+function prepPoolCards(records) {
+  const pool = {};
+  records.forEach(rec => {
+    (rec.allMine || []).forEach(c => {
+      const key = (c.name || '').toLowerCase().trim();
+      if (!key) return;
+      if (!pool[key]) pool[key] = { name: c.name, qtySum: 0, matches: 0, wins: 0 };
+      pool[key].qtySum += c.displayCount || 1;
+      pool[key].matches += 1;
+      if (rec.matchWon) pool[key].wins += 1;
+    });
+  });
+  return pool;
+}
+
+// Greedily fills a section (main=40, side=15) from the pooled card stats,
+// ranked by play rate first (how large a share of matching decks ran this
+// card at all — the strongest signal for "this is actually part of the
+// deck") and win rate as the tiebreak, respecting each card's banlist cap
+// and never exceeding the section's total slot count. extraPoolsFallback
+// (used for Side) can pull from the Main pool too once the dedicated side
+// signal runs out, since side-deck card data is inherently sparser.
+function prepFillSection(pool, totalSlots, matchCount, exclude) {
+  const used = exclude || {};
+  const ranked = Object.values(pool)
+    .filter(c => !used[c.name.toLowerCase()])
+    .map(c => ({
+      ...c,
+      playRate: matchCount ? c.matches / matchCount : 0,
+      winRate: c.matches ? c.wins / c.matches : 0,
+      avgQty: c.matches ? c.qtySum / c.matches : 0,
+    }))
+    .sort((a, b) => (b.playRate - a.playRate) || (b.winRate - a.winRate));
+  const out = [];
+  let slotsLeft = totalSlots;
+  for (const c of ranked) {
+    if (slotsLeft <= 0) break;
+    const cap = banLimit(c.name);
+    if (cap <= 0) continue; // forbidden
+    let qty = Math.max(1, Math.round(c.avgQty));
+    qty = Math.min(qty, cap, slotsLeft);
+    if (qty <= 0) continue;
+    out.push({ name: c.name, qty, playRate: c.playRate, winRate: c.winRate });
+    slotsLeft -= qty;
+  }
+  return out;
+}
+
+async function prepGenerateDeck() {
+  const statusEl = document.getElementById('prep-status');
+  const deckType = document.getElementById('prep-decktype').value;
+  const oppMode = document.getElementById('prep-oppmode').value;
+  const recencyMode = document.getElementById('prep-recency').value;
+  if (!deckType) { statusEl.textContent = 'Pick a deck type first.'; statusEl.style.color = 'var(--amber)'; return; }
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading match data...';
+  if (!_globalRecords.length) { try { await loadGlobalRecords(); } catch (e) {} }
+
+  let oppPlayerEntry = null, oppDeckTypeFilter = null, oppTeamFilter = null, oppTeamSeason = null;
+  if (oppMode === 'player') {
+    const typed = (document.getElementById('prep-opp-player').value || '').trim();
+    if (!typed) { statusEl.textContent = 'Type a player name, or switch Target to "Any opponent".'; statusEl.style.color = 'var(--amber)'; return; }
+    oppPlayerEntry = resolveRegisteredPlayer(typed) || { name: typed, aliases: [] };
+  } else if (oppMode === 'deckType') {
+    oppDeckTypeFilter = document.getElementById('prep-opp-decktype').value;
+  } else if (oppMode === 'gfwlTeam') {
+    oppTeamFilter = document.getElementById('prep-opp-team').value;
+    oppTeamSeason = prepCurrentGfwlSeason();
+    if (!oppTeamFilter || !oppTeamSeason) { statusEl.textContent = 'No GFWL team available to target — try "Any opponent" instead.'; statusEl.style.color = 'var(--amber)'; return; }
+  }
+
+  let recencyStart = null, recencyEnd = null;
+  if (recencyMode === '2026plus') { recencyStart = ELO_FIRST_SEASON_YEAR || '2026'; }
+  else if (recencyMode === 'custom') {
+    const s = document.getElementById('prep-recency-start').value;
+    const e = document.getElementById('prep-recency-end').value;
+    recencyStart = s ? String(parseInt(s, 10)) : null;
+    recencyEnd = e ? String(parseInt(e, 10)) : null;
+  }
+
+  const gfwlTeamMap = oppMode === 'gfwlTeam' ? gfwlSeasonPlayerTeamMap(oppTeamSeason) : null;
+
+  const pool = _globalRecords.filter(rec => {
+    if (rec.omitted || rec.incomplete) return false;
+    if (rec.myDeck !== deckType) return false;
+    const dateStr = getRecordSortDate(rec);
+    const year = dateStr ? dateStr.slice(0, 4) : null;
+    if (recencyStart || recencyEnd) {
+      if (!year) return false;
+      if (recencyStart && year < recencyStart) return false;
+      if (recencyEnd && year > recencyEnd) return false;
+    }
+    if (oppMode === 'player') {
+      if (!matchesPlayerName(rec.oppName, oppPlayerEntry.name, oppPlayerEntry.aliases || [])) return false;
+    } else if (oppMode === 'deckType') {
+      if (!oppDeckTypeFilter || rec.oppDeck !== oppDeckTypeFilter) return false;
+    } else if (oppMode === 'gfwlTeam') {
+      const oKey = (rec.oppName || '').toLowerCase().trim();
+      if ((gfwlTeamMap[oKey] || null) !== oppTeamFilter) return false;
+    }
+    return true;
+  });
+
+  if (!pool.length) {
+    statusEl.style.color = 'var(--amber)';
+    statusEl.textContent = 'No matching matches found for that deck type/target/recency combination — try widening the filters (e.g. All-Time recency, or "Any opponent").';
+    return;
+  }
+
+  const wins = pool.filter(r => r.matchWon).length;
+  const cardPool = prepPoolCards(pool);
+  const main = prepFillSection(cardPool, 40, pool.length, {});
+  const usedNames = {}; main.forEach(c => { usedNames[c.name.toLowerCase()] = true; });
+  // Side pool: same source data (allMine already pools every card seen
+  // across all games, main or sided-in) minus whatever Main already used,
+  // so Side surfaces the next-most-played cards instead of repeating Main.
+  const side = prepFillSection(cardPool, 15, pool.length, usedNames);
+
+  // Card "type" (Monster/Spell/Trap, used only for the Deck Builder's own
+  // icon/grouping) comes from the same ygoprodeck Goat pool the card-search
+  // sidebar already loads — igtAdvPrimePool() fires it on page load, so
+  // this is normally already warm; awaited here too in case a user reaches
+  // Prepare before that finishes.
+  let goatPool = [];
+  try { goatPool = await igtLoadGoatPool(); } catch (e) {}
+  const typeByName = {};
+  goatPool.forEach(c => { typeByName[(c.name || '').toLowerCase()] = c.type || ''; });
+  const lookupType = (name) => typeByName[(name || '').toLowerCase()] || '';
+
+  _igtDeck = {
+    main: main.map(c => ({ id: c.name, name: c.name, type: lookupType(c.name), qty: c.qty })),
+    side: side.map(c => ({ id: c.name, name: c.name, type: lookupType(c.name), qty: c.qty })),
+    extra: [],
+  };
+  const mainCount = main.reduce((s, c) => s + c.qty, 0);
+  const sideCount = side.reduce((s, c) => s + c.qty, 0);
+  statusEl.style.color = 'var(--green)';
+  statusEl.textContent = `Built from ${pool.length} match(es) (${wins} won, ${Math.round(100 * wins / pool.length)}%) — ${mainCount} main / ${sideCount} side. Opening in Deck Builder...`;
+
+  setTimeout(async () => {
+    switchTab('ingame', document.getElementById('ntab-ingame'));
+    igtTab('deck', document.getElementById('igt-tab-deck'));
+    if (typeof igtRenderAllDeck === 'function') igtRenderAllDeck();
+    // Pre-arm the Matchup Winrate overlay with this same matchup, so the
+    // per-card win-rate badges the user asked to "toggle on and off" are
+    // already scoped to the exact deck/opponent they just generated for,
+    // not whatever was last selected (if anything) on the Deck Builder.
+    // igtMwToggle() itself (re)populates the deck dropdowns from scratch —
+    // it has to run and finish before this sets their .value, or the
+    // option this picks wouldn't exist yet.
+    try {
+      const mwCheckbox = document.getElementById('igt-mw-checkbox');
+      if (mwCheckbox && !mwCheckbox.checked) {
+        mwCheckbox.checked = true;
+        await igtMwToggle(true);
+      }
+      const myDeckSel = document.getElementById('igt-mw-mydeck');
+      const vsDeckSel = document.getElementById('igt-mw-oppdeck');
+      if (myDeckSel && [...myDeckSel.options].some(o => o.value === deckType)) myDeckSel.value = deckType;
+      igtMwPopulateOppDropdown();
+      if (vsDeckSel && oppMode === 'deckType' && [...vsDeckSel.options].some(o => o.value === oppDeckTypeFilter)) {
+        vsDeckSel.value = oppDeckTypeFilter;
+      }
+      igtMwComputeStats();
+    } catch (e) { console.warn('[Prepare] Could not pre-arm Matchup Winrate:', e.message); }
+  }, 600);
 }
 
 // Run after app loads
