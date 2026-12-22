@@ -86,7 +86,7 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Courie
   0%{background-position:0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
   100%{background-position:0 0, 0 0, 0 0, 0 0, -220px -220px, 260px -260px, -190px -190px, 240px -240px, -210px -210px, 210px -210px}
 }
-@media (prefers-reduced-motion: reduce){ .bg-fx-frame{animation:none} }
+@media (prefers-reduced-motion: reduce){ .bg-fx-frame{animation:none} .page{animation:none} }
 
 /* ── App shell ── */
 .app{display:grid;grid-template-columns:260px 1fr;grid-template-rows:52px 1fr;height:100vh;width:100vw}
@@ -155,13 +155,37 @@ select{cursor:pointer}
 
 /* ── Right panel ── */
 .right{overflow:hidden;display:flex;flex-direction:column}
-.page{display:none;flex:1;overflow:hidden}
+/* Re-skin phase 3 ("finish the skinning") — the ambient treatment that was
+   only ever on .topbar/.sidebar now also lives on .page itself, i.e. the
+   backdrop of EVERY page in the app, not just its edges. Deliberately much
+   fainter than .bg-fx-frame's own version (this sits directly behind dense
+   card/table content, not a thin chrome strip) — opaque var(--bg), slower
+   drift, lower-opacity grid/particles — so it reads as "the whole app is
+   alive," not as texture competing with data in the gaps between panels.
+   Still pure background-position animation (never opacity/filter/transform
+   on the element itself), so it can never affect the readability of
+   anything painted on top of it. */
+.page{
+  display:none;flex:1;overflow:hidden;
+  background-color:var(--bg);
+  background-image:
+    radial-gradient(ellipse 600px 420px at 100% 100%, rgba(0,255,160,.045), transparent 70%),
+    repeating-linear-gradient(0deg, rgba(0,255,160,.018) 0px, rgba(0,255,160,.018) 1px, transparent 1px, transparent 40px),
+    repeating-linear-gradient(90deg, rgba(0,255,160,.018) 0px, rgba(0,255,160,.018) 1px, transparent 1px, transparent 40px),
+    radial-gradient(1.5px 1.5px at 20% 30%, rgba(0,255,160,.5), transparent 100%),
+    radial-gradient(1px 1px at 75% 60%, rgba(0,255,160,.4), transparent 100%),
+    radial-gradient(1.5px 1.5px at 50% 85%, rgba(0,255,160,.45), transparent 100%),
+    radial-gradient(1px 1px at 90% 20%, rgba(0,255,160,.4), transparent 100%);
+  background-size:auto, 40px 40px, 40px 40px, 260px 260px, 300px 300px, 240px 240px, 280px 280px;
+  animation:bgGridDrift 90s linear infinite, bgParticleDrift 34s linear infinite;
+}
 .page.on{display:flex}
 
 /* ── RPS page ── */
 #pg-rps{flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:18px 20px;scrollbar-width:thin;scrollbar-color:var(--border) var(--bg)}
 .sec{margin-bottom:20px;flex-shrink:0}
-.slbl{font-size:11px;color:var(--muted);letter-spacing:.18em;text-transform:uppercase;margin-bottom:10px}
+.slbl{font-size:11px;color:var(--muted);letter-spacing:.18em;text-transform:uppercase;margin-bottom:10px;position:relative;padding-left:10px}
+.slbl::before{content:'';position:absolute;left:0;top:1px;bottom:1px;width:3px;background:var(--green);border-radius:2px;box-shadow:0 0 6px rgba(0,255,160,.5)}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
 .chip{background:var(--card);border:1px solid var(--border);border-radius:9px;padding:10px 14px}
 .chipv{font-size:26px;font-weight:bold;color:var(--blue);display:block;line-height:1}
@@ -311,21 +335,24 @@ select{cursor:pointer}
 #pg-formatdata,#pg-topcards,#pg-leaderboard,#pg-powerrankings{flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:18px 20px;scrollbar-width:thin;scrollbar-color:var(--border) var(--bg)}
 #pg-profiles{flex-direction:column;overflow:hidden}
 .dd-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px}
-.dd-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px}
-.dd-card-title{font-size:11px;color:var(--muted);letter-spacing:.15em;text-transform:uppercase;margin-bottom:12px}
+.dd-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;transition:border-color .15s}
+.dd-card:hover{border-color:var(--border2)}
+.dd-card-title{font-size:11px;color:var(--muted);letter-spacing:.15em;text-transform:uppercase;margin-bottom:12px;position:relative;padding-left:10px}
+.dd-card-title::before{content:'';position:absolute;left:0;top:1px;bottom:1px;width:3px;background:var(--green);border-radius:2px;box-shadow:0 0 6px rgba(0,255,160,.5)}
 .dd-input-row{display:flex;gap:8px;margin-bottom:10px;align-items:flex-end}
 .dd-input-row label{font-size:10px;color:var(--muted);display:block;margin-bottom:3px}
 .dd-input-group{flex:1;display:flex;flex-direction:column}
-.dd-btn{background:var(--green);color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px 14px;cursor:pointer;white-space:nowrap;flex-shrink:0;align-self:flex-end}
-.dd-btn:hover{filter:brightness(1.1)}
-.dd-btn-sec{background:var(--card);color:var(--muted);border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:12px;padding:8px 12px;cursor:pointer;flex-shrink:0;align-self:flex-end}
-.dd-btn-sec:hover{color:var(--text)}
+.dd-btn{background:var(--green);color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px 14px;cursor:pointer;white-space:nowrap;flex-shrink:0;align-self:flex-end;box-shadow:0 0 10px rgba(0,255,160,.2);transition:filter .12s,box-shadow .12s}
+.dd-btn:hover{filter:brightness(1.1);box-shadow:0 0 16px rgba(0,255,160,.4)}
+.dd-btn-sec{background:var(--card);color:var(--muted);border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:12px;padding:8px 12px;cursor:pointer;flex-shrink:0;align-self:flex-end;transition:color .12s,border-color .12s}
+.dd-btn-sec:hover{color:var(--text);border-color:var(--green)}
 .dd-paste-hint{font-size:10px;color:var(--dim);margin-bottom:6px;line-height:1.5}
 .dd-table{width:100%;border-collapse:collapse;font-size:13px}
-.dd-table th{text-align:left;font-size:11px;color:var(--muted);letter-spacing:.1em;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--border);font-weight:normal}
+.dd-table th{text-align:left;font-size:11px;color:var(--muted);letter-spacing:.1em;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--border2);font-weight:normal}
 .dd-table td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:middle}
 .dd-table tr:last-child td{border-bottom:none}
-.dd-table tr:hover td{background:rgba(255,255,255,.03)}
+.dd-table tr{transition:background .1s}
+.dd-table tr:hover td{background:rgba(0,255,160,.05)}
 .dd-winbar{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:1px;min-width:80px}
 .dd-winbar-w{background:var(--green);border-radius:4px 0 0 4px}
 .dd-winbar-l{background:var(--red);border-radius:0 4px 4px 0}
@@ -2108,8 +2135,22 @@ select{cursor:pointer}
          most 3x5, Search a fixed 4x4 page) rather than flex-filling the
          page, so the matchup table + VS THE FIELD panel below can share the
          page's own scroll instead of being squeezed into zero height. -->
-    <div id="prep-builder-area" style="display:none;flex-shrink:0;min-height:0">
-      <div style="flex:1;min-width:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px">
+    <!-- align-items:flex-start (instead of flex row's stretch default) so
+         each of the 3 columns below sizes to its OWN content height — before
+         this, the shortest columns (Main+Notes, Side) were silently
+         stretched down to match whichever was tallest (Search, with its 4x4
+         result grid + pager), leaving a visible band of dead space under
+         Reasoning Notes and under the Side Deck tiles that looked like a
+         layout bug (because it was one) rather than intentional spacing. -->
+    <div id="prep-builder-area" style="display:none;flex-shrink:0;min-height:0;align-items:flex-start">
+      <!-- flex:0 0 auto (not flex:1) — this column holds a fixed-width
+           10-column tile grid; flex:1 used to let it greedily claim 100% of
+           whatever horizontal space Side Deck + Search didn't use, pushing
+           Side Deck's column away from Main Deck and leaving a wide dead
+           gap between them on anything wider than a narrow window. Capped
+           at max-width so it still can't expand past its own grid's actual
+           width. -->
+      <div style="flex:0 0 auto;max-width:640px;min-width:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px">
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
           <button class="dd-btn-sec" onclick="prepExportYDK()" style="font-size:11px">⬇ Export YDK</button>
           <button class="dd-btn-sec" onclick="prepClearDeck()" style="font-size:11px;color:var(--red)">✕ Clear</button>
@@ -24430,6 +24471,65 @@ async function getDecklistCardCounts(entry) {
   return counts;
 }
 
+// Side-deck counterpart to parseYDK/getDecklistCardCounts above — reads ONLY
+// the YDK's `!side` section, which the main parser deliberately ignores (its
+// own comment: "side cards can mislead classifier" — true for deck-type
+// classification, irrelevant here). Added so Prepare's Side generator can
+// use a player's actual SUBMITTED side deck as ground truth, instead of
+// inferring "probably a side card" from which cards got observed in-game.
+function parseYDKSideOnly(text) {
+  const passcodes = [];
+  let sec = null;
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t === '#main') { sec = 'main'; continue; }
+    if (t === '#extra') { sec = 'extra'; continue; }
+    if (t === '!side') { sec = 'side'; continue; }
+    if (t.startsWith('#') || t.startsWith('!')) { sec = null; continue; }
+    if (sec === 'side' && /^\d+$/.test(t)) passcodes.push(parseInt(t));
+  }
+  return passcodes;
+}
+const _decklistSideCountsCache = new WeakMap();
+async function getDecklistSideCardCounts(entry) {
+  if (!entry || (!entry.ydkData && !entry.hasYdk)) return null;
+  if (_decklistSideCountsCache.has(entry)) return _decklistSideCountsCache.get(entry);
+  await ensureYdkData(entry);
+  if (!entry.ydkData) { _decklistSideCountsCache.set(entry, null); return null; }
+  const passcodes = parseYDKSideOnly(_decodeYdkText(entry.ydkData));
+  if (!passcodes.length) { _decklistSideCountsCache.set(entry, null); return null; } // no saved side deck for this entry — not an error, just nothing to contribute
+  await lookupPasscodeNames([...new Set(passcodes)]);
+  const counts = {};
+  passcodes.forEach(p => {
+    const card = window._cardDataCache[p];
+    if (!card || !card.name) return;
+    counts[card.name] = (counts[card.name] || 0) + 1;
+  });
+  _decklistSideCountsCache.set(entry, counts);
+  return counts;
+}
+// Same grouping as _resolveDecklistGroups, but resolving each group's SIDE
+// section instead of Main — one entry per (player, event) with a saved
+// decklist that actually has a non-empty side deck on file.
+async function _resolveSideDecklistGroups(records) {
+  const groups = new Map();
+  records.forEach(r => {
+    const code = eventCodeFromLabel(r.eventLabel);
+    if (!code || !r.player) return;
+    const key = r.player.toLowerCase() + '|' + code;
+    if (!groups.has(key)) groups.set(key, { player: r.player, code, decklistKey: key, matches: [] });
+    groups.get(key).matches.push(r);
+  });
+  const resolved = [];
+  for (const g of groups.values()) {
+    const entry = getEventDecklistEntry(g.player, g.code);
+    const counts = entry ? await getDecklistSideCardCounts(entry) : null;
+    if (!counts) continue;
+    resolved.push({ ...g, counts });
+  }
+  return resolved;
+}
+
 // Groups a filtered record list into one entry per ACTUAL decklist
 // deployment (one player's saved list for one event) — the unit "distinct
 // decklists" below counts, and the unit every per-card copy-count lookup is
@@ -33519,6 +33619,19 @@ const ELO_FLOOR = 100;                   // a rating can never read below this w
 // engine (every match's K is now identical for winner and loser, driven
 // purely by the event's tier — see eloComputeAllSeasons below).
 const ELO_SEASON_CARRYOVER_BLEND = 0.5;  // next season's start = 1500 + this * (last season's final - 1500)
+// Consistency bonus (2026-12-22): "for a player who consistently has played
+// year after year, [and is doing well,] the buffer should be less and
+// less" — a player on an unbroken streak of consecutive seasons, each
+// finishing AT OR ABOVE the baseline (ELO_CARRYOVER_GOOD_SEASON_BAR), has
+// LESS of their rating pulled back toward 1500 each season that streak
+// continues, up to ELO_CARRYOVER_MAX_BLEND. A season that's skipped (gap
+// year) or finishes below the bar resets the streak to 0 — this rewards
+// SUSTAINED good play specifically, not just long tenure or a single good
+// year long ago. Doesn't touch the underlying rating math at all, only how
+// much of it survives the season-to-season blend — see eloComputeAllSeasons.
+const ELO_CARRYOVER_GOOD_SEASON_BAR = ELO_STARTING_RATING;  // "doing well" = finished the season at/above the 1500 baseline
+const ELO_CARRYOVER_CONSISTENCY_STEP = 0.08;  // blend moves toward ELO_CARRYOVER_MAX_BLEND by this much per consecutive good season
+const ELO_CARRYOVER_MAX_BLEND = 0.9;  // cap — even an unbroken streak always keeps SOME pull toward the mean
 // Explicit request (2026-12-20): "we only need to calculate matches from
 // 2026 forward" — the ELO system launches with the 2026 season as its
 // first ever season, so nothing before it (2022-2025 GFWL history, etc.)
@@ -33818,6 +33931,7 @@ function eloBuildMatchList(batches) {
       if (!r.replayId || seen.has(r.replayId)) return;
       seen.add(r.replayId);
       if (r.omitted) return; // didNotOccur / globally-omitted — no real result to rate
+      if (isDbLadderRecord(r)) return; // casual DB Ladder games never feed ELO — hard exclusion, not a toggle (per explicit instruction)
       const result = r.parsed && r.parsed.result;
       if (result !== 'w' && result !== 'l') return; // no decisive result (timed out, unparsed, 'n')
       const dateStr = getRecordSortDate(r);
@@ -33851,6 +33965,8 @@ function eloComputeAllSeasons(matches) {
   const years = [...new Set(matches.map(m => m.year))].sort();
   const seasons = {};
   const lastKnownFinal = {};
+  const consecutiveGoodSeasons = {};  // per-player streak of consecutive AT-OR-ABOVE-bar seasons, no gaps — see ELO_CARRYOVER_* above
+  const lastPlayedYear = {};
   years.forEach(year => {
     const yearMatches = matches.filter(m => m.year === year);
     // Full-season win-rate "status" (2026-12-21) — see ELO_WINRATE_TIERS —
@@ -33872,9 +33988,19 @@ function eloComputeAllSeasons(matches) {
     const getState = (name) => {
       const key = name.toLowerCase();
       if (!state[key]) {
-        const start = lastKnownFinal.hasOwnProperty(key)
-          ? ELO_STARTING_RATING + ELO_SEASON_CARRYOVER_BLEND * (lastKnownFinal[key] - ELO_STARTING_RATING)
-          : ELO_STARTING_RATING;
+        let start = ELO_STARTING_RATING;
+        if (lastKnownFinal.hasOwnProperty(key)) {
+          // A gap since their last played season breaks the consistency
+          // streak (even though lastKnownFinal itself still carries forward
+          // unchanged — that part of the existing gap-year behavior is
+          // untouched) — only an UNBROKEN run of good seasons earns the
+          // reduced-buffer bonus.
+          const gapped = !lastPlayedYear.hasOwnProperty(key) || (Number(year) - Number(lastPlayedYear[key])) !== 1;
+          if (gapped) consecutiveGoodSeasons[key] = 0;
+          const streak = consecutiveGoodSeasons[key] || 0;
+          const effectiveBlend = Math.min(ELO_CARRYOVER_MAX_BLEND, ELO_SEASON_CARRYOVER_BLEND + streak * ELO_CARRYOVER_CONSISTENCY_STEP);
+          start = ELO_STARTING_RATING + effectiveBlend * (lastKnownFinal[key] - ELO_STARTING_RATING);
+        }
         state[key] = { name, rating: start, startRating: start, matchesCounted: 0 };
       }
       return state[key];
@@ -33904,6 +34030,8 @@ function eloComputeAllSeasons(matches) {
         matches: s.matchesCounted, rank: eloRankForRating(finalRating),
       };
       lastKnownFinal[key] = s.rating;
+      consecutiveGoodSeasons[key] = (finalRating >= ELO_CARRYOVER_GOOD_SEASON_BAR) ? (consecutiveGoodSeasons[key] || 0) + 1 : 0;
+      lastPlayedYear[key] = Number(year);
     });
     seasons[year] = seasonResult;
   });
@@ -34186,7 +34314,8 @@ function showEloInfoModal() {
       • Everyone starts a season at <b>${ELO_STARTING_RATING}</b>.<br>
       • A rating can never drop below <b>${ELO_FLOOR}</b> within a season.<br>
       • A full match result (not each individual game) is what moves your rating — there's no separate "new player" boost; every match uses the same K for both sides.<br>
-      • Each season after your first starts you at <b>${ELO_STARTING_RATING} + ${ELO_SEASON_CARRYOVER_BLEND} × (your final rating last season − ${ELO_STARTING_RATING})</b> — a blend toward the mean, not a full reset and not a full carry-through.
+      • Each season after your first starts you at <b>${ELO_STARTING_RATING} + blend × (your final rating last season − ${ELO_STARTING_RATING})</b> — a blend toward the mean, not a full reset and not a full carry-through.<br>
+      • That blend starts at <b>${ELO_SEASON_CARRYOVER_BLEND}</b> but climbs by <b>${ELO_CARRYOVER_CONSISTENCY_STEP}</b> for every consecutive season you finish at or above <b>${ELO_CARRYOVER_GOOD_SEASON_BAR}</b>, up to a cap of <b>${ELO_CARRYOVER_MAX_BLEND}</b> — sustained good play carries forward more of your rating each year; any season you skip, or finish below ${ELO_CARRYOVER_GOOD_SEASON_BAR}, resets this bonus back to ${ELO_SEASON_CARRYOVER_BLEND}.
     </div>
     <div>
       <b style="color:var(--text)">Ranks</b> — chess-flavored names for your current rating:
@@ -35495,9 +35624,15 @@ function refreshProfileStatChips() {
   const _chipsDk = _chipsDkSel ? _chipsDkSel.value : '';
   const _deckActive = !!_chipsDk;
   if (_chipsDk) recs = recs.filter(r => r.myDeck === _chipsDk);
-  const W = recs.filter(r=>r.matchWon).length;
-  const L = recs.filter(r=>r.matchLost).length;
-  const WR = pct(W, recs.length);
+  // Casual DB Ladder games never count toward a player's win rate — hard
+  // exclusion (not a toggle), per explicit instruction. Only affects the
+  // W-L/Win Rate chips themselves; Matches/Batches/Replays counts above
+  // still reflect the full filtered set so this doesn't look like data went
+  // missing, just that it isn't being scored.
+  const wrRecs = recs.filter(r => !isDbLadderRecord(r));
+  const W = wrRecs.filter(r=>r.matchWon).length;
+  const L = wrRecs.filter(r=>r.matchLost).length;
+  const WR = pct(W, wrRecs.length);
   const batches = _activeProfile.batches || [];
 
   let totalReplays, batchCount;
@@ -35540,6 +35675,7 @@ function buildProfileMatchupTable(records) {
   const _myDkSel = document.getElementById('profile-mydeck-filter');
   const _myDk = _myDkSel ? _myDkSel.value : '';
   if (_myDk) records = records.filter(r => r.myDeck === _myDk);
+  records = records.filter(r => !isDbLadderRecord(r)); // win rate table — DB Ladder never counts (hard exclusion)
   const byOpp = {};
   records.forEach(r => {
     const k = r.oppDeck||'Unknown';
@@ -39973,31 +40109,87 @@ async function renderAdminPage() {
     return row;
   }
 
-  function buildUserGroup(title, groupUsers) {
+  // Collapsed-by-default groups + a name/email/role search, both requested
+  // directly ("minimize all the players here by default, and make them
+  // searchable by name, email, user type etc. same for free users") — a
+  // full roster of real accounts is long enough that showing every row
+  // expanded on every Admin → Users visit was pure scroll, most of it
+  // irrelevant to whatever one person an admin actually came here to find.
+  // _adminUsersGroupOpen persists per group across re-filters WITHIN this one
+  // page visit (so typing then clearing a search doesn't re-collapse a group
+  // you just opened by hand) — it's declared fresh inside renderAdminPage()
+  // itself, so every new Admin → Users visit starts both groups collapsed
+  // again, per "by default."
+  const _adminUsersGroupOpen = { full: false, free: false };
+  function adminUserMatchesQuery(u, q) {
+    if (!q) return true;
+    const hay = ((u.email||'') + ' ' + (u.name||'') + ' ' + (u.role||'') + ' ' + (u.approved ? 'active' : 'pending')).toLowerCase();
+    return hay.includes(q);
+  }
+  function buildUserGroup(title, groupUsers, groupKey) {
     const wrap = document.createElement('div');
     wrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:13px;color:var(--muted);font-weight:bold;margin-top:4px';
-    hdr.textContent = title + ' (' + groupUsers.length + ')';
+    hdr.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);font-weight:bold;margin-top:4px;cursor:pointer;user-select:none';
+    const isOpen = !!_adminUsersGroupOpen[groupKey];
+    const chevron = document.createElement('span');
+    chevron.textContent = isOpen ? '▾' : '▸';
+    chevron.style.cssText = 'color:var(--green);font-size:11px';
+    hdr.appendChild(chevron);
+    const label = document.createElement('span');
+    label.textContent = title + ' (' + groupUsers.length + ')';
+    hdr.appendChild(label);
     wrap.appendChild(hdr);
+
+    const body = document.createElement('div');
+    body.style.cssText = 'display:'+(isOpen ? 'flex' : 'none')+';flex-direction:column;gap:8px';
+    hdr.onclick = () => {
+      _adminUsersGroupOpen[groupKey] = !_adminUsersGroupOpen[groupKey];
+      chevron.textContent = _adminUsersGroupOpen[groupKey] ? '▾' : '▸';
+      body.style.display = _adminUsersGroupOpen[groupKey] ? 'flex' : 'none';
+    };
+
     if (!groupUsers.length) {
       const empty = document.createElement('div');
       empty.style.cssText = 'font-size:13px;color:var(--dim);padding:8px 2px';
-      empty.textContent = 'None yet.';
-      wrap.appendChild(empty);
+      empty.textContent = adminUsersSearchQuery ? 'No matches.' : 'None yet.';
+      body.appendChild(empty);
     } else {
-      groupUsers.sort((a,b)=>(a.email||'').localeCompare(b.email||'')).forEach(u => wrap.appendChild(buildUserRow(u)));
+      groupUsers.sort((a,b)=>(a.email||'').localeCompare(b.email||'')).forEach(u => body.appendChild(buildUserRow(u)));
     }
+    wrap.appendChild(body);
     return wrap;
   }
 
-  const freeUsers  = users.filter(u => u.role === 'free');
-  const otherUsers = users.filter(u => u.role !== 'free');
+  function renderUserGroups() {
+    const q = adminUsersSearchQuery;
+    const filtered = q ? users.filter(u => adminUserMatchesQuery(u, q)) : users;
+    const freeUsers  = filtered.filter(u => u.role === 'free');
+    const otherUsers = filtered.filter(u => u.role !== 'free');
+    listWrap.innerHTML = '';
+    listWrap.appendChild(buildUserGroup('Full-Access Users', otherUsers, 'full'));
+    listWrap.appendChild(buildUserGroup('Free Users (self-signup, view-only)', freeUsers, 'free'));
+  }
+
+  let adminUsersSearchQuery = '';
+  const searchRow = document.createElement('div');
+  searchRow.innerHTML = '<input id="admin-user-search" placeholder="🔍 Search by name, email, or user type..." style="width:100%;box-sizing:border-box;font-size:14px;padding:10px 12px"/>';
+  const listWrap = document.createElement('div');
+  listWrap.style.cssText = 'display:flex;flex-direction:column;gap:10px';
 
   usersSection.innerHTML = '';
   usersSection.appendChild(addRow);
-  usersSection.appendChild(buildUserGroup('Full-Access Users', otherUsers));
-  usersSection.appendChild(buildUserGroup('Free Users (self-signup, view-only)', freeUsers));
+  usersSection.appendChild(searchRow);
+  usersSection.appendChild(listWrap);
+  document.getElementById('admin-user-search').oninput = (e) => {
+    adminUsersSearchQuery = e.target.value.trim().toLowerCase();
+    // A search implies "show me what I'm looking for" — auto-open both
+    // groups while a query is active so matches aren't hidden behind a
+    // collapsed header the user would then have to also click.
+    if (adminUsersSearchQuery) { _adminUsersGroupOpen.full = true; _adminUsersGroupOpen.free = true; }
+    renderUserGroups();
+  };
+  renderUserGroups();
 
   // Build permissions section
   const permKeys = [
@@ -40519,7 +40711,9 @@ function loadAdminToolsSection(el) {
         'Profiles for the exact numbers) — the same combined K for both sides of every match, no separate boost for ' +
         'new players — and each ' +
         'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
-        '(never a full reset, never a full carry-through). Run this after any batch of replay imports/' +
+        '(never a full reset, never a full carry-through) — that blend itself grows the longer a player keeps ' +
+        'finishing seasons at or above 1500 back-to-back, so sustained good play carries forward more each year ' +
+        '(capped, and reset by any skipped or sub-1500 season). Run this after any batch of replay imports/' +
         're-tags you want reflected in ranks — nothing updates automatically. Loads the latest GFWL season/roster ' +
         'data and Format Library placement data first, so a team\'s playoff run or a tournament win is always ' +
         'reflected even if neither tab has been opened yet this session.' +
@@ -43915,7 +44109,8 @@ const PREP_MAIN_G1_PRESENCE_FLOOR = 0.05;
 
 let _prepDeck = { main: [], side: [], extra: [] };
 let _prepLastPool = [];          // the filtered _globalRecords used for the last generation
-let _prepLastCardPool = null;    // prepPoolCardsHybrid() output for that same filter
+let _prepLastCardPool = null;    // prepPoolCardsHybrid() output for that same filter (Main's candidate pool)
+let _prepLastSideCardPool = null; // prepBuildSideCardPool() output for that same filter (Side's OWN, separate candidate pool)
 let _prepCardDeckProfile = null; // cache: nameLower -> { [deckType]: {matches, qtySum} }, built once from ALL of _globalRecords
 let _prepPhaseStats = null;      // { match:{}, pre:{}, post:{} } tallies for the win-rate badge
 let _prepSideboardPlan = null;   // cached prepGetSideboardPlan() result; null = not computed yet, invalidated on any deck edit
@@ -44112,6 +44307,72 @@ async function prepPoolCardsHybrid(pool) {
     else merged[key] = { ...c };
   });
   return { pool: merged, decklistGroups: resolved.length, decklistMatches: coveredMatches.size, parsedMatches: parsedOnly.length };
+}
+
+// How many G2/3-only parsed sightings a card needs before it's trusted
+// enough to join the Side candidate pool on its own — "cards slowly being
+// seen g2/g3 only will be added into the card pool of possibilities," i.e.
+// earned in gradually as evidence accumulates, not admitted on one sighting.
+// Reuses the app's existing small-sample cutoff rather than inventing a
+// separate number.
+const PREP_SIDE_G23_MIN_SAMPLE = CARD_TIMING_SMALL_SAMPLE;
+
+// Side's OWN candidate pool — deliberately separate from Main's
+// prepPoolCardsHybrid pool above, per explicit correction: "it will look
+// specifically at side decks from known decklists as the main card pool,
+// but cards slowly being seen g2/g3 only will be added into the card pool
+// of possibilities." Two tiers:
+//   1. PRIMARY — real, submitted Side Deck contents from confirmed event
+//      decklists (ground truth: a player's actual side deck, whether or not
+//      every card in it ever got sided in during an observed game — a tech
+//      card that's IN the list but never drawn still belongs in the pool).
+//   2. SECONDARY — cards with no decklist confirmation at all, but observed
+//      specifically in Games 2/3 (the sideboard games) often enough to clear
+//      PREP_SIDE_G23_MIN_SAMPLE sightings — an emerging tech pick the data
+//      is starting to show, folded in rather than ignored just because no
+//      saved decklist has caught up to it yet. Never overrides a
+//      decklist-confirmed card — that tier is ground truth and always wins.
+async function prepBuildSideCardPool(pool) {
+  const sidePool = {};
+  let resolved = [];
+  try { resolved = await _resolveSideDecklistGroups(pool); } catch (e) { resolved = []; }
+  resolved.forEach(g => {
+    g.matches.forEach(r => {
+      Object.entries(g.counts).forEach(([name, qty]) => {
+        if (!qty) return;
+        const key = name.toLowerCase().trim();
+        if (!sidePool[key]) sidePool[key] = { name, qtySum: 0, matches: 0, wins: 0, source: 'decklist' };
+        sidePool[key].qtySum += qty;
+        sidePool[key].matches += 1;
+        if (r.matchWon) sidePool[key].wins += 1;
+      });
+    });
+  });
+
+  const g23Tally = {};
+  pool.forEach(r => {
+    (r.games || []).forEach(g => {
+      if (!(g.gameNum === 2 || g.gameNum === 3) || !g.winner) return;
+      const seen = new Set(g.myCards || []);
+      seen.forEach(key => {
+        if (!key || !_looksLikeRealCardName(key)) return;
+        if (!g23Tally[key]) g23Tally[key] = { w: 0, l: 0, matchSet: new Set() };
+        if (g.myWon) g23Tally[key].w++; else g23Tally[key].l++;
+        g23Tally[key].matchSet.add(r);
+      });
+    });
+  });
+  Object.entries(g23Tally).forEach(([key, t]) => {
+    if (sidePool[key]) return; // already confirmed via a real decklist — decklist tier wins
+    const n = t.w + t.l;
+    if (n < PREP_SIDE_G23_MIN_SAMPLE) return; // not enough repeated sightings yet to trust this as real tech
+    sidePool[key] = {
+      name: key.replace(/\b\w/g, ch => ch.toUpperCase()),
+      qtySum: n, matches: t.matchSet.size, wins: t.w, source: 'g23-observed',
+    };
+  });
+
+  return { pool: sidePool, decklistGroups: resolved.length };
 }
 
 // System-wide (ALL of _globalRecords, independent of whatever Target/
@@ -44448,9 +44709,12 @@ function prepRemoveOmitCard(name) {
 }
 // Finds the next-best candidate for `section` that isn't already anywhere in
 // the current deck and isn't itself omitted, using the same ranking the
-// generator itself used (prepRankCards over _prepLastCardPool).
+// generator itself used — Main's own candidate pool for Main, Side's own
+// (decklist-confirmed + earned-in G2/3-observed) pool for Side, since the
+// two are no longer the same data source (see prepBuildSideCardPool).
 async function prepFindReplacementCard(section) {
-  if (!_prepLastCardPool) return null;
+  const sourcePool = section === 'side' ? _prepLastSideCardPool : _prepLastCardPool;
+  if (!sourcePool) return null;
   const exclude = {};
   _prepDeck.main.forEach(c => { exclude[c.name.toLowerCase()] = true; });
   _prepDeck.side.forEach(c => { exclude[c.name.toLowerCase()] = true; });
@@ -44458,7 +44722,7 @@ async function prepFindReplacementCard(section) {
   const deckTypeSel = document.getElementById('prep-decktype');
   const deckType = deckTypeSel ? deckTypeSel.value : null;
   const preTally = _prepPhaseStats ? _prepPhaseStats.pre : null;
-  const { ranked } = prepRankCards(_prepLastCardPool, (_prepLastPool || []).length, exclude, deckType, _prepCardDeckProfile, preTally, section === 'side' ? 'side' : 'main');
+  const { ranked } = prepRankCards(sourcePool, (_prepLastPool || []).length, exclude, deckType, _prepCardDeckProfile, preTally, section === 'side' ? 'side' : 'main');
   const best = ranked.find(c => banLimit(c.name) > 0);
   if (!best) return null;
   let goatPool = [];
@@ -44909,11 +45173,15 @@ async function prepGenerateDeck() {
   const main = mainResult.cards;
   const usedNames = {}; main.forEach(c => { usedNames[c.name.toLowerCase()] = true; });
 
-  // Side: matchup-aware (what's actually brought in G2/3 against each
-  // specific opponent type this deck faces, not just "played a lot
-  // overall") — see prepBuildMatchupAwareSideScores.
+  // Side: its own candidate pool — confirmed decklists' real Side section
+  // first, G2/3-only observed tech folded in as it earns enough sample (see
+  // prepBuildSideCardPool) — ranked by matchup-aware brought-in scores (what's
+  // actually sided in against each specific opponent type this deck faces,
+  // not just "played a lot overall") — see prepBuildMatchupAwareSideScores.
+  const { pool: sideCardPool, decklistGroups: sideDecklistGroups } = await prepBuildSideCardPool(pool);
+  _prepOmitCards.forEach(name => { delete sideCardPool[name.toLowerCase().trim()]; });
   const matchupScores = prepBuildMatchupAwareSideScores(pool);
-  let side = prepFillSide(cardPool, pool.length, usedNames, deckType, profile, matchupScores);
+  let side = prepFillSide(sideCardPool, pool.length, usedNames, deckType, profile, matchupScores);
   let mainFinal = main;
 
   // _prepLastPool/_prepCardDeckProfile/_prepPhaseStats/_prepLastMatchupScores
@@ -44921,6 +45189,7 @@ async function prepGenerateDeck() {
   // all of them to cross-check a note's claim against this generation's data.
   _prepLastPool = pool;
   _prepLastCardPool = cardPool;
+  _prepLastSideCardPool = sideCardPool;
   _prepLastOppDeckTypeFilter = oppMode === 'deckType' ? oppDeckTypeFilter : null;
   _prepLastMatchupScores = matchupScores;
   _prepPhaseStats = {
@@ -44980,6 +45249,13 @@ async function prepGenerateDeck() {
     if (noteOverrides.applied.length) {
       note += `  ${noteOverrides.applied.length} manual override(s) applied from Reasoning Notes.`;
     }
+    // Side pool is sourced differently from Main's (see prepBuildSideCardPool):
+    // confirmed Side decklists first, then cards only seen G2/3 so far, folded
+    // in once they clear the small-sample floor. Surface that split here too,
+    // same spirit as Main's decklist-vs-parsed line above.
+    const sideFromDecklist = side.filter(c => sideCardPool[c.name.toLowerCase()] && sideCardPool[c.name.toLowerCase()].source === 'decklist').length;
+    const sideFromG23 = side.filter(c => sideCardPool[c.name.toLowerCase()] && sideCardPool[c.name.toLowerCase()].source === 'g23-observed').length;
+    note += `  Side: ${sideDecklistGroups} confirmed side decklist(s) used — ${sideFromDecklist} card(s) from those, ${sideFromG23} from emerging G2/3-only tech.`;
     noteEl.textContent = note;
   }
 
