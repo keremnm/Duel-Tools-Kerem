@@ -86,14 +86,27 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Courie
   0%{background-position:0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
   100%{background-position:0 0, 0 0, 0 0, 0 0, -220px -220px, 260px -260px, -190px -190px, 240px -240px, -210px -210px, 210px -210px}
 }
-@media (prefers-reduced-motion: reduce){ .bg-fx-frame{animation:none} .page{animation:none} }
+/* Re-skin phase 4 (2026-12-22, "finish the reskin") — a slow, subtle glow
+   pulse reused on the logo and the active nav tab. Only ever animates
+   text-shadow/box-shadow intensity, never opacity/position/color of the
+   actual text or border itself, so it reads as a gentle ambient "breathing"
+   accent rather than anything distracting or readability-affecting. */
+@keyframes logoGlowPulse{
+  0%,100%{text-shadow:0 0 10px rgba(0,255,160,.45)}
+  50%{text-shadow:0 0 18px rgba(0,255,160,.75)}
+}
+@keyframes navGlowPulse{
+  0%,100%{box-shadow:inset 0 -2px 0 var(--green);text-shadow:0 0 8px rgba(0,255,160,.4)}
+  50%{box-shadow:inset 0 -2px 0 var(--green),0 2px 10px -2px rgba(0,255,160,.5);text-shadow:0 0 13px rgba(0,255,160,.65)}
+}
+@media (prefers-reduced-motion: reduce){ .bg-fx-frame{animation:none} .page{animation:none} .logo{animation:none} .ntab.on{animation:none} }
 
 /* ── App shell ── */
 .app{display:grid;grid-template-columns:260px 1fr;grid-template-rows:52px 1fr;height:100vh;width:100vw}
 
 /* ── Top bar ── */
 .topbar{grid-column:1/-1;border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 18px;gap:14px;z-index:20;flex-wrap:nowrap}
-.logo{color:var(--green);font-weight:bold;font-size:16px;letter-spacing:.12em;display:flex;align-items:center;gap:8px;flex-shrink:0;text-shadow:0 0 10px rgba(0,255,160,.45)}
+.logo{color:var(--green);font-weight:bold;font-size:16px;letter-spacing:.12em;display:flex;align-items:center;gap:8px;flex-shrink:0;text-shadow:0 0 10px rgba(0,255,160,.45);animation:logoGlowPulse 4s ease-in-out infinite}
 .logo-icon{font-size:20px}
 .logo-img{height:28px;width:28px;object-fit:contain;flex-shrink:0}
 /* Nav tabs stay a single row no matter how many there are — once the full
@@ -107,7 +120,7 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Courie
 .nav-tabs::-webkit-scrollbar{display:none}
 .ntab{background:none;border:none;color:var(--muted);font-family:monospace;font-size:13px;padding:7px 16px;cursor:pointer;border-radius:6px;letter-spacing:.05em;transition:all .15s;flex-shrink:0;white-space:nowrap}
 .ntab:hover{color:var(--text);background:var(--card)}
-.ntab.on{color:var(--green);background:var(--card);box-shadow:inset 0 -2px 0 var(--green);text-shadow:0 0 8px rgba(0,255,160,.4)}
+.ntab.on{color:var(--green);background:var(--card);box-shadow:inset 0 -2px 0 var(--green);text-shadow:0 0 8px rgba(0,255,160,.4);animation:navGlowPulse 3s ease-in-out infinite}
 /* Hover dropdown for a nav tab with sub-pages (currently just Format Data ->
    Top Cards). Pure CSS hover reveal, same visual language as .ntab itself. */
 .ntab-dropdown{position:relative;display:inline-flex;flex-shrink:0}
@@ -125,12 +138,19 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Courie
 .sb-section{padding:12px;border-bottom:1px solid var(--border);flex-shrink:0}
 .sb-label{font-size:11px;color:var(--muted);letter-spacing:.15em;text-transform:uppercase;margin-bottom:8px}
 input,textarea,select{width:100%;background:var(--card);border:1px solid var(--border);border-radius:6px;color:var(--text);font-family:monospace;font-size:13px;padding:8px 10px;outline:none;resize:none;line-height:1.5;transition:border-color .15s}
-input:focus,textarea:focus,select:focus{border-color:var(--green)}
+input:focus,textarea:focus,select:focus{border-color:var(--green);box-shadow:0 0 0 3px rgba(0,255,160,.12)}
 select{cursor:pointer}
 .sb-btns{display:flex;gap:6px;margin-top:8px}
-.btn-go{flex:1;background:var(--green);color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px;cursor:pointer;box-shadow:0 0 14px rgba(0,255,160,.25);transition:box-shadow .15s}
+.btn-go{position:relative;overflow:hidden;flex:1;background:var(--green);color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px;cursor:pointer;box-shadow:0 0 14px rgba(0,255,160,.25);transition:box-shadow .15s}
 .btn-go:hover{box-shadow:0 0 20px rgba(0,255,160,.45)}
 .btn-go:disabled{opacity:.35;cursor:not-allowed;box-shadow:none}
+/* One-shot shimmer sweep on hover (not a looping animation — it only plays
+   when you actually hover) — a light diagonal highlight passing across the
+   button, same idea as a "polished metal" hover effect. Pure transform/
+   position, never touches the button's own opacity or text. */
+.btn-go::after{content:'';position:absolute;top:0;left:-60%;width:40%;height:100%;background:linear-gradient(120deg,transparent,rgba(255,255,255,.4),transparent);transform:skewX(-20deg);transition:left .5s ease;pointer-events:none}
+.btn-go:hover::after{left:120%}
+@media (prefers-reduced-motion: reduce){ .btn-go::after{display:none} }
 .btn-stop{background:var(--red);color:#fff;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:12px;padding:8px 12px;cursor:pointer;display:none}
 .btn-sec{background:var(--card);color:var(--muted);border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:12px;padding:8px 10px;cursor:pointer}
 .btn-sec:hover{color:var(--text)}
@@ -335,8 +355,8 @@ select{cursor:pointer}
 #pg-formatdata,#pg-topcards,#pg-leaderboard,#pg-powerrankings{flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:18px 20px;scrollbar-width:thin;scrollbar-color:var(--border) var(--bg)}
 #pg-profiles{flex-direction:column;overflow:hidden}
 .dd-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px}
-.dd-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;transition:border-color .15s}
-.dd-card:hover{border-color:var(--border2)}
+.dd-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;transition:border-color .15s,transform .15s,box-shadow .15s}
+.dd-card:hover{border-color:var(--border2);transform:translateY(-2px);box-shadow:0 6px 18px -8px rgba(0,0,0,.5)}
 .dd-card-title{font-size:11px;color:var(--muted);letter-spacing:.15em;text-transform:uppercase;margin-bottom:12px;position:relative;padding-left:10px}
 .dd-card-title::before{content:'';position:absolute;left:0;top:1px;bottom:1px;width:3px;background:var(--green);border-radius:2px;box-shadow:0 0 6px rgba(0,255,160,.5)}
 .dd-input-row{display:flex;gap:8px;margin-bottom:10px;align-items:flex-end}
@@ -442,14 +462,22 @@ select{cursor:pointer}
   /* ── Nav tabs ─────────────────────────────────────────────────── */
   /* Hide desktop tab row, show mobile dropdown */
   #nav-tabs-desktop { display: none !important; }
-  /* Row 1, alongside the logo — now that topbar-right moved to its own
-     row below, this gets whatever's left of row 1's width (typically
-     150-220px), plenty for the select to actually display its label. */
+  /* Own full row, below the logo (2026-12-22 fix: sharing row 1 with the
+     logo — even a shrunk 12px one — left the select fighting over
+     "typically 150-220px" of leftover width, and the global iOS
+     auto-zoom-prevention rule above forces every <select> to 16px on
+     mobile regardless, which doesn't reliably fit even the shortest
+     "🏠 Home" label in that little room on every real device/zoom level —
+     some phones were visibly truncating it rather than just shrinking the
+     text. Giving it the entire row removes the squeeze entirely, and a
+     taller box (44px vs 36px) gives the now-larger 16px text proper
+     breathing room instead of being vertically cramped against the
+     select's own native arrow icon. */
   #nav-mobile-wrap {
-    display: flex !important; flex: 1 1 auto; min-width: 100px; order: 2;
+    display: flex !important; flex: 1 1 100%; order: 2;
     height: auto !important; padding: 0 !important; border-bottom: none !important; background: transparent !important;
   }
-  #nav-mobile-sel { min-width: 0; height: 36px !important; }
+  #nav-mobile-sel { min-width: 0; height: 44px !important; }
 
   /* ── Pages ────────────────────────────────────────────────────── */
   .page { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
@@ -33684,6 +33712,13 @@ function eloRankForRating(rating) {
   return 'Novice';
 }
 const ELO_RANK_NAMES = ELO_RANKS.map(r => r.name); // best to worst — populates rank filter/sub-tab UI
+// Re-skin phase 4 — a rank-appropriate glow color for badges, so a
+// Grandmaster badge actually reads as more prestigious at a glance than an
+// Apprentice one, not just a different word in the same flat amber.
+const ELO_RANK_GLOW = {
+  Grandmaster: '#ffd54a', Master: '#ffb84a', Expert: '#f5a623',
+  Adept: '#00ffa0', Amateur: '#4ad8ff', Apprentice: '#8888bb', Novice: '#666688',
+};
 
 // ── Win-rate "status" multiplier (2026-12-21 request) ───────────────────────
 // A player's full-season win rate (over every ELO-counted match that year,
@@ -33712,6 +33747,61 @@ const ELO_WINRATE_TIERS = [
 function eloWinRateTier(winRate) {
   for (const t of ELO_WINRATE_TIERS) if (winRate >= t.min) return t;
   return ELO_WINRATE_TIERS[ELO_WINRATE_TIERS.length - 1];
+}
+
+// ── Season dominance bonus (2026-12-22 request) ─────────────────────────────
+// Explicit complaint: a 62% win rate over a real sample is an elite, top-20
+// level performance, but plain ELO's own math doesn't actually get a player
+// there on win rate alone. This isn't a bug in the per-match simulation —
+// it's the well-known property of the logistic ELO curve that a FLAT win
+// rate against an average (~1500) field has a mathematical ceiling (a true
+// 62% win rate vs. a 1500-average field converges toward roughly 1585, full
+// stop, no matter how many games are played) — the ELO_WINRATE_TIERS block
+// above already gives a high-win-rate player's MATCHES more swing, but that
+// only changes how fast ratings move, not that underlying ceiling.
+//
+// This adds a direct, SEASON-END bonus on top of the simulated rating, built
+// from the player's own full-season win rate — separate from (and stacked
+// on top of) the per-match opponent-quality multiplier above, which only
+// ever rewards winning against a highER-win-rate opponent, not simply
+// having a high win rate yourself. Two deliberate design choices:
+//
+// 1. Sample-size-aware via the same Wilson lower bound used everywhere else
+//    in this app for exactly this purpose (see wilsonCI) — a 62% win rate
+//    over 20 games and a 62% over 400 games are NOT treated the same; the
+//    bonus only fully materializes once the sample is big enough to trust
+//    it, which is precisely "doesn't get inflated by a lucky streak" while
+//    still crediting "many players don't get over 59% especially with the
+//    sample size [they have]."
+// 2. Uses the SAME log-odds shape as chess's own "performance rating" idea
+//    (400 * log10(wins/losses) is the standard tournament performance-
+//    rating formula) rather than a linear bonus — a linear scale either
+//    does nothing for a modest 55% or sends a 90%+ win rate to an absurd
+//    number; the logistic shape stays well-behaved at both ends. The scale
+//    constant here (3000) is well above chess's standard 400, since the
+//    explicit follow-up was even more direct: "anything over 60% with a
+//    good amount of matches played is the signs of a good player and
+//    possibly top performing player of the format" — so a real, large
+//    sample at 60%+ should be able to reach the top of the rank ladder, not
+//    just nudge up one band. Wilson intervals shrink slowly (even 1000
+//    games doesn't fully converge to the raw win rate), which is exactly
+//    why the curve needed to be this steep to still mean something at
+//    realistic season sample sizes — easy to turn up or down further once
+//    this runs against real season data.
+// A hard cap (ELO_DOMINANCE_MAX_BONUS) keeps even a flawless small-field
+// win rate from single-handedly rocketing someone to an absurd number; only
+// win rates ABOVE the 50% breakeven get anything — a losing record is
+// already punished by the normal per-match zero-sum math, so this never
+// also penalizes one on top of that.
+const ELO_DOMINANCE_SCALE = 3000;
+const ELO_DOMINANCE_MAX_BONUS = 450;
+function eloDominanceBonus(wins, losses) {
+  const total = wins + losses;
+  if (!total) return 0;
+  const pLB = wilsonCI(wins, total).low / 100;  // Wilson lower bound, as a 0-1 fraction
+  if (pLB <= 0.5) return 0;
+  const odds = pLB / (1 - pLB);
+  return Math.min(ELO_DOMINANCE_MAX_BONUS, ELO_DOMINANCE_SCALE * Math.log10(odds));
 }
 
 // ── Placement-achievement multiplier (2026-12-21 request; scaled down the
@@ -34024,12 +34114,20 @@ function eloComputeAllSeasons(matches) {
     });
     const seasonResult = {};
     Object.entries(state).forEach(([key, s]) => {
-      const finalRating = Math.round(s.rating);
+      // Season dominance bonus (see eloDominanceBonus above) — applied once,
+      // season-end, on top of the simulated rating, from this exact same
+      // per-season win/loss tally already built for the per-match
+      // opponent-quality multiplier above (so "this season's win rate" means
+      // the identical thing in both places).
+      const dominanceBonus = eloDominanceBonus(wins[key] || 0, losses[key] || 0);
+      const adjustedRating = s.rating + dominanceBonus;
+      const finalRating = Math.round(adjustedRating);
       seasonResult[key] = {
         name: s.name, rating: finalRating, startRating: Math.round(s.startRating),
         matches: s.matchesCounted, rank: eloRankForRating(finalRating),
+        dominanceBonus: Math.round(dominanceBonus),
       };
-      lastKnownFinal[key] = s.rating;
+      lastKnownFinal[key] = adjustedRating;
       consecutiveGoodSeasons[key] = (finalRating >= ELO_CARRYOVER_GOOD_SEASON_BAR) ? (consecutiveGoodSeasons[key] || 0) + 1 : 0;
       lastPlayedYear[key] = Number(year);
     });
@@ -34212,10 +34310,13 @@ async function renderProfileEloBadges(player) {
     const latestYear = years[years.length - 1];
     entries.forEach(({ y, e }, i) => {
       const isCurrent = y === latestYear;
+      const glow = ELO_RANK_GLOW[e.rank] || '#f5a623';
       const badge = document.createElement('span');
-      badge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-family:monospace;color:var(--amber);border:1px solid var(--amber);border-radius:12px;cursor:pointer;white-space:nowrap' +
-        (isCurrent ? ';font-size:11px;padding:2px 8px' : ';font-size:9px;padding:1px 6px;opacity:0.75');
-      badge.title = `Click to see every ${e.rank} in ${y}`;
+      badge.style.cssText = `display:inline-flex;align-items:center;gap:4px;font-family:monospace;color:${glow};border:1px solid ${glow};border-radius:12px;cursor:pointer;white-space:nowrap;transition:box-shadow .15s` +
+        (isCurrent ? `;font-size:11px;padding:2px 8px;box-shadow:0 0 8px ${glow}55` : ';font-size:9px;padding:1px 6px;opacity:0.75');
+      badge.onmouseenter = () => { badge.style.boxShadow = `0 0 14px ${glow}88`; };
+      badge.onmouseleave = () => { badge.style.boxShadow = isCurrent ? `0 0 8px ${glow}55` : 'none'; };
+      badge.title = (e.dominanceBonus > 0 ? `Includes a +${e.dominanceBonus} season dominance bonus for a win rate well above 50% — see "How ELO Works". ` : '') + `Click to see every ${e.rank} in ${y}`;
       badge.innerHTML = `🏆 ${_escapeHtml(e.rank)} <span style="color:var(--muted)">${e.rating} · ${_escapeHtml(y)}</span>`;
       badge.onclick = () => openEloRankRoster(e.rank, [y]);
       el.appendChild(badge);
@@ -34337,7 +34438,10 @@ function showEloInfoModal() {
       <table style="margin-top:6px;border-collapse:collapse">${placementRows}</table>
     </div>
     <div style="color:var(--dim);font-size:11px">
-      These three multipliers (event tier × opponent quality × placement achievement) all stack together, and all apply EQUALLY to both players in a match — so however big a single result swings, the winner's gain and the loser's loss always match exactly. Nothing here is a flat bonus added after the fact; it only ever scales how much a real result is worth.
+      These three multipliers (event tier × opponent quality × placement achievement) all stack together, and all apply EQUALLY to both players in a match — so however big a single result swings, the winner's gain and the loser's loss always match exactly.
+    </div>
+    <div>
+      <b style="color:var(--text)">Season dominance bonus</b> — the one piece below that ISN'T a per-match multiplier: once a season ends, a player keeping a win rate meaningfully above 50% gets a direct bonus added to their final rating, on top of everything above. It only looks at YOUR OWN full-season win rate (not any one match or opponent), and it's sample-size aware — it uses the same statistical lower-bound method (Wilson interval) used everywhere else in this app, so a short hot streak barely moves it, while the same win rate over a real season's worth of games earns close to the full bonus. There's no penalty side to this — a losing record is already accounted for by the normal match-by-match math above, this only ever adds for a winning one. Capped at <b>+${ELO_DOMINANCE_MAX_BONUS}</b> so even a flawless small-field record can't send a rating to an absurd number on its own.
     </div>
   `;
   box.appendChild(body);
@@ -39699,6 +39803,11 @@ function applyRoleUI() {
       const opt = mobileSel.querySelector('option[value="scraper"]');
       if (opt) opt.remove();
     }
+    // Free accounts are view-only (server-enforced — see the FREE-tier write
+    // gate) so the top-bar Save button has nothing to actually do for them;
+    // hiding it avoids a confusing "nothing happened" click.
+    const saveBtn = document.getElementById('manual-save-btn');
+    if (saveBtn) saveBtn.style.display = 'none';
     // Land somewhere useful if Replay Scraper/Deck Viewer (which reads the
     // now-hidden sidebar's active batch) happens to be the default active
     // page for this session.
@@ -40713,7 +40822,11 @@ function loadAdminToolsSection(el) {
         'season after the first starts from a blend of 1500 and the player\'s final rating last season ' +
         '(never a full reset, never a full carry-through) — that blend itself grows the longer a player keeps ' +
         'finishing seasons at or above 1500 back-to-back, so sustained good play carries forward more each year ' +
-        '(capped, and reset by any skipped or sub-1500 season). Run this after any batch of replay imports/' +
+        '(capped, and reset by any skipped or sub-1500 season). A season-end dominance bonus also adds directly to a ' +
+        'player\'s final rating for keeping a win rate meaningfully above 50%, scaled by how large and reliable that ' +
+        'win rate is (Wilson lower bound, same method used elsewhere in the app) and capped so it can\'t run away ' +
+        '(see the popup for the exact numbers) — this is the one piece that isn\'t symmetric between both sides of a ' +
+        'match, by design. Run this after any batch of replay imports/' +
         're-tags you want reflected in ranks — nothing updates automatically. Loads the latest GFWL season/roster ' +
         'data and Format Library placement data first, so a team\'s playoff run or a tournament win is always ' +
         'reflected even if neither tab has been opened yet this session.' +
