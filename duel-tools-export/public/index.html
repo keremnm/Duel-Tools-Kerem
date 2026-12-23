@@ -39638,6 +39638,10 @@ async function initApp() {
       const q = (document.getElementById('player-search')||{value:''}).value || '';
       if (typeof _lastBatchListCache !== 'undefined' && _lastBatchListCache) renderBatchList(_lastBatchListCache, q);
     } catch(e) { console.warn('Could not load player registry:', e.message); }
+    // Set once the fetch above has settled (success or failure) -- lets
+    // callers like academyReviewSearchInput() skip their own "loading…"
+    // flash on every subsequent call once the registry is already warm.
+    window._playerRegistryLoaded = true;
   })();
   // Wire up URL textarea live extraction
   wireUrlsInput();
@@ -43109,6 +43113,17 @@ async function academyImportRun() {
   statusEl.style.color = 'var(--muted)';
   statusEl.textContent = 'Loading player registry and existing batches…';
 
+  // Explicitly wait for window._playerRegistryReady (initApp()'s background
+  // fetch of /api/players) before resolving any identity below. Without this,
+  // a fast first-ever import run right after a page load could race the
+  // registry fetch -- academyResolveIdentity()'s close-name-match fallback
+  // and alias lookups read window._playerRegistry directly, and would see it
+  // still empty/stale, silently skipping a real match it should have found.
+  // (The exact-name/alias match below uses getAllBatchesFull(true), a fresh
+  // forced-refresh fetch of its own, so it isn't affected by this race --
+  // only the registry-dependent alias/close-match paths are.)
+  if (window._playerRegistryReady) { try { await window._playerRegistryReady; } catch (e) {} }
+
   let allBatches = [];
   try {
     allBatches = await getAllBatchesFull(true);
@@ -43336,19 +43351,39 @@ function academyReviewConfirm(i) {
   renderAcademyReviewSection();
 }
 
-function academyReviewSearchInput(i) {
+async function academyReviewSearchInput(i) {
   const inputEl = document.getElementById('academy-review-search-' + i);
   const dropdown = document.getElementById('academy-review-dropdown-' + i);
   if (!inputEl || !dropdown) return;
   const q = inputEl.value.trim().toLowerCase();
   if (!q) { dropdown.style.display = 'none'; dropdown.innerHTML = ''; return; }
+  // Guard against the same registry-not-loaded-yet race academyImportRun()
+  // now guards against: if the page's background /api/players fetch
+  // (window._playerRegistryReady) hasn't resolved yet, searching the
+  // still-empty window._playerRegistry would silently show zero matches no
+  // matter what's typed, which reads as "the search is broken" rather than
+  // "still loading." Show a loading state and re-run once it resolves --
+  // only the FIRST time (window._playerRegistryLoaded flag below), so normal
+  // typing after the registry is already warm never flickers through this.
+  if (!window._playerRegistryLoaded && window._playerRegistryReady) {
+    dropdown.style.display = 'flex';
+    dropdown.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--muted)">Loading player list…</div>';
+    try { await window._playerRegistryReady; } catch (e) {}
+    window._playerRegistryLoaded = true;
+    // The user may have changed or cleared the box while we were waiting.
+    if (document.getElementById('academy-review-search-' + i) !== inputEl || inputEl.value.trim().toLowerCase() !== q) return;
+  }
   const items = _academyLoadReviewItems();
   const reviewItem = items[i];
   const matches = Object.values(window._playerRegistry || {})
     .filter(p => p && p.name && (!reviewItem || p.name.toLowerCase() !== reviewItem.createdName.toLowerCase()) &&
       (p.name.toLowerCase().includes(q) || (p.aliases || []).some(a => (a || '').toLowerCase().includes(q))))
     .slice(0, 8);
-  if (!matches.length) { dropdown.style.display = 'none'; dropdown.innerHTML = ''; return; }
+  if (!matches.length) {
+    dropdown.style.display = 'flex';
+    dropdown.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--muted)">No matching profiles found for "' + _escapeHtml(inputEl.value.trim()) + '".</div>';
+    return;
+  }
   dropdown.style.display = 'flex';
   dropdown.innerHTML = matches.map(p =>
     '<div onclick="academyReviewMergeInto(' + i + ',' + JSON.stringify(p.name).replace(/"/g, '&quot;') + ')" ' +
