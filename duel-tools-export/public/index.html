@@ -40946,6 +40946,50 @@ function loadAdminToolsSection(el) {
     '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
 
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>🎓 Academy Scraper</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'Imports replays posted in the dedicated Academy Discord server\'s ' +
+        '#ra-obelisk-report-loss channel (captured by the ygo_watcher script\'s Academy ' +
+        'watcher — a SEPARATE Discord server from goatworld.community\'s own ' +
+        '"Slifer, Ra &amp; Obelisk" category, which is still tagged UM-ACAD as before). ' +
+        'Unlike DB Ladder Scrape, <b>both</b> players in each replay are resolved ' +
+        'independently — matched against an existing profile\'s name or any of its ' +
+        'aliases by DuelingBook username (from the replay itself), Discord username, or ' +
+        'Discord nickname, in that priority order. Anyone who doesn\'t match an existing ' +
+        'profile is created as a new one right away — named by their Discord username ' +
+        '(falling back to nickname, then bare DB username), every other identifier saved ' +
+        'as an alias — rather than holding up the import; every profile created this way ' +
+        'is also added to the <b>Needs Review</b> list below so you can confirm it\'s ' +
+        'really a new player, view the replay to check, or merge it onto an existing ' +
+        'profile instead if it isn\'t. Each replay is tagged <b>ACADEMY-&lt;year&gt;</b> ' +
+        '(year = when the Discord message was actually posted); an already-saved replay ' +
+        'tagged DBLADDER or FL-Ladder gets upgraded to this tag, while a higher-priority ' +
+        'tag (GFWL, Uncle Mike, Format Library) is never overwritten.' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--dim);margin-top:8px;font-family:monospace">' +
+        'One replay per line: <b>replayId, discordNickname, discordUsername, eventCode, ' +
+        'year, month</b> (year/month optional, used only for recency sorting) — comma or ' +
+        'tab separated; a header row is fine and auto-skipped. Generated automatically by ' +
+        'the ygo_watcher script\'s Academy watcher from the AcademyReplays sheet — paste ' +
+        'its output here, or let the script drive this directly once a day by setting ' +
+        '"academy_import_enabled": true in its config.json.' +
+      '</div>' +
+    '</div>' +
+    '<textarea id="academy-import-input" placeholder="e.g.\n521132-88214256, Jack.98, .jack98real, ACADEMY-2026, 2026, 12\n1386360-88215105, powerdrip, .powertrip666, ACADEMY-2026, 2026, 12" ' +
+      'style="width:100%;min-height:100px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:8px;border-radius:6px;box-sizing:border-box;resize:vertical"></textarea>' +
+    '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
+      '<button id="academy-import-btn" class="btn-go" onclick="academyImportRun()" style="font-size:14px;padding:10px 18px">▶ Run Import</button>' +
+      '<label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" id="academy-import-dryrun"/> Dry run (resolve/log only, no writes)' +
+      '</label>' +
+    '</div>' +
+    '<div id="academy-import-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
+    '<div id="academy-import-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:360px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>' +
+    '<div id="academy-review-section" style="margin-top:14px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
       '<b>Bulk Relabel Replays by Event Label</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
         'Finds every replay in the database currently tagged with a given event label — e.g. a ' +
@@ -41065,6 +41109,7 @@ function loadAdminToolsSection(el) {
     '<div id="admin-unknown-results" style="display:flex;flex-direction:column;margin-top:4px;max-height:420px;overflow-y:auto"></div>' +
     '<datalist id="admin-unknown-playerlist"></datalist>';
   adminUnknownSetMode('player');
+  renderAcademyReviewSection();
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -42679,7 +42724,18 @@ function _eventTagPriorityRank(label) {
   if (!t) return 0; // untagged
   if (/^DBLADDER-/i.test(t) || eventGroupKey(t) === 'DB') return 1; // DBLadder — also catches the legacy "DB LADDER 07/2026" style (see isDbLadderRecord)
   if (/^FL-LADDER-/i.test(t)) return 2; // FL Ladder
-  if (/^UM-ACAD/i.test(t)) return 3; // Academy (RA or Obelisk) — goatworld's "Slifer, Ra & Obelisk" category specifically, split out from the general Uncle Mike tier below
+  // Academy (RA or Obelisk) tier — shared by TWO distinct source communities that
+  // both scrape real Ra/Obelisk Academy ladders: "UM-ACAD" (goatworld.community's
+  // "Slifer, Ra & Obelisk" category) and, added 2026-12-23, "ACADEMY-<year>" (a
+  // separate dedicated Discord server's #ra-obelisk-report-loss channel — see
+  // claude/academy-scrape-2026-12.md). Grouped at the same rank rather than given
+  // ACADEMY- its own new tier number: this session's own judgment call, reasoned
+  // from eloEventTier() already treating the literal "ACADEMY-" prefix as its own
+  // named group one step below Uncle Mike's general tier (same relative ordering
+  // this priority hierarchy already uses for UM-ACAD specifically) — not an
+  // explicit user instruction, and easy to split into two separate ranks later if
+  // the user wants one source protected from the other's retags.
+  if (/^UM-ACAD/i.test(t) || /^ACADEMY-/i.test(t)) return 3;
   if (isGFWLSeason(eventGroupKey(t))) return 4; // GFWL EventID (S#, S#:WK#)
   if (/^UM-/i.test(t)) return 5; // Uncle Mike EventID — every other goatworld category (see upsertEventDateFromGoatworld on the server)
   return 6; // FormatLibrary EventID — default/fallback tier, see comment above
@@ -42858,6 +42914,480 @@ async function dbLadderImportRun() {
   statusEl.style.color = errorCount ? 'var(--amber)' : 'var(--green)';
   statusEl.textContent = (dryRun ? '(Dry run) ' : '') + attached + ' attached, ' + created + ' new profile(s) created, ' + skippedDup + ' already-saved skipped' + (retagged ? ', ' + retagged + ' re-tagged' : '') + ', ' + errorCount + ' error(s).';
   if (!dryRun && (attached || created)) invalidateReplayDataCaches();
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// ACADEMY SCRAPER — Admin Tools import for a dedicated Academy Discord
+// server's #ra-obelisk-report-loss channel (confirmed 2026-12-23 to be a
+// SEPARATE server from goatworld.community's own "Slifer, Ra & Obelisk"
+// category, which stays tagged UM-ACAD as before — see
+// claude/academy-scrape-2026-12.md for the full design/reasoning).
+//
+// Kept as its own function rather than folded into dbLadderImportRun()
+// because the profile-resolution rules genuinely differ: BOTH sides of a
+// replay are resolved/created independently here (DB Ladder only ever
+// resolves one side, relying on server-side cross-linking for the other),
+// each matched against an existing profile's name OR any of its aliases by
+// DuelingBook username (from the replay itself), Discord username, or
+// Discord nickname — in that priority order, per the user's own explicit
+// spec (2026-12-23): "the discordusername of the account, the DuelingBook
+// usernames in the replay, or the discord nickname... the discord username
+// or duelingbook username are the best 2 options."
+//
+// Anyone who matches nothing is created as a new profile RIGHT AWAY (never
+// blocked on a live decision — also explicit, 2026-12-23: "anyone not in
+// the system should be entered as a new profile and asked after to
+// confirm"), named by Discord username when known (falling back to Discord
+// nickname, then the bare DB username for a side with no captured Discord
+// identity at all — true for most opponents), with every other known
+// identifier saved as an alias. Every such profile is pushed onto a
+// localStorage-persisted "Needs Review" list (rendered by
+// renderAcademyReviewSection(), below) so the admin can, per the user's own
+// spec: view the replay to verify who it is, search existing profiles and
+// merge the replay onto one instead if this isn't really a new player, or
+// just confirm it as a genuinely new player.
+// ══════════════════════════════════════════════════════════════════════
+
+// Parses the pasted/generated Academy Scraper list into row objects. Mirrors
+// dbLadderParseRows' header-tolerance convention (a header row's cells won't
+// match the shape a real data row's cells always do).
+function academyParseRows(text) {
+  const rows = [];
+  const errors = [];
+  const lines = (text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    const cells = raw.split(/\t|,/).map(s => s.trim());
+    // ygo_watcher always writes all 4 required columns (nickname/username may
+    // be individually blank strings, but the commas are always there) — a
+    // line with fewer than 4 cells at all is either a malformed row or a
+    // short/garbled header, same tolerance dbLadderParseRows gives its own
+    // 6-column minimum.
+    if (cells.length < 4) {
+      if (i === 0) continue;
+      errors.push({ line: i + 1, raw, reason: 'Expected at least 4 columns (replayId, discordNickname, discordUsername, eventCode), got ' + cells.length });
+      continue;
+    }
+    const [replayId, discordNicknameRaw, discordUsernameRaw, eventCodeRaw, yearRaw, monthRaw] = cells;
+    const eventCode = (eventCodeRaw || '').trim();
+    // A real row's eventCode always looks like "ACADEMY-<year>" when present
+    // (the ygo_watcher script always writes one); a header's own cell text
+    // ("eventCode", "EventCode", etc.) never will — same header-tolerance
+    // trick dbLadderParseRows uses on its Year column.
+    if (i === 0 && eventCode && !/^ACADEMY-\d{4}$/i.test(eventCode)) continue;
+    if (!replayId || /^replay\s*id$/i.test(replayId)) {
+      if (i === 0) continue;
+      errors.push({ line: i + 1, raw, reason: 'Missing replayId' });
+      continue;
+    }
+    const year = /^\d{4}$/.test(yearRaw) ? parseInt(yearRaw, 10) : null;
+    const month = (/^\d{1,2}$/.test(monthRaw) && +monthRaw >= 1 && +monthRaw <= 12) ? parseInt(monthRaw, 10) : null;
+    rows.push({
+      replayId,
+      discordNickname: (discordNicknameRaw || '').trim(),
+      discordUsername: (discordUsernameRaw || '').trim(),
+      eventCode: eventCode || ('ACADEMY-' + new Date().getFullYear()),
+      year, month,
+      lineNo: i + 1,
+    });
+  }
+  return { rows, errors };
+}
+
+// Resolves ONE side of an Academy replay (poster or opponent) to an existing
+// profile, or creates a new one. `identifiers` is given in priority order
+// (DB username / Discord username first, Discord nickname last, per the
+// user's own spec) and every one is checked against both a profile's name
+// AND its aliases (via the same window._playerRegistry / batchIdByRegKey
+// lookup every other importer here uses) before falling back to a close-name
+// match (flFindMatchingProfileKeys, same as dbLadderResolveTarget) on the
+// highest-priority identifier only — checking a close-name match against up
+// to 3 different identifier strings would risk a flood of ambiguous
+// candidates, so only the single best one is tried that way. `reviewItems`
+// is the caller's accumulating review-list array (not written to storage
+// here — the caller decides when a whole run's worth of items is ready to
+// persist, same as how dbLadderImportRun's own created/attached counters
+// only get finalized into the status line at the very end).
+async function academyResolveIdentity(identifiers, batchIdByRegKey, log, context) {
+  const candidates = (identifiers || []).map(s => (s || '').trim()).filter(Boolean);
+  for (const name of candidates) {
+    const key = name.toLowerCase();
+    if (batchIdByRegKey[key]) {
+      const reg = window._playerRegistry[key] || { name, aliases: [] };
+      return { batchId: batchIdByRegKey[key], playerName: reg.name || name, aliases: reg.aliases || [], created: false };
+    }
+  }
+  const primary = candidates[0];
+  if (primary) {
+    const closeKeys = flFindMatchingProfileKeys(primary);
+    if (closeKeys.length === 1) {
+      const matchKey = closeKeys[0];
+      const reg = (window._playerRegistry && window._playerRegistry[matchKey]) || { name: matchKey, aliases: [] };
+      const profileName = reg.name || matchKey;
+      const batchId = batchIdByRegKey[matchKey] || batchIdByRegKey[profileName.toLowerCase()];
+      if (batchId) {
+        const mergedAliases = [...new Set([...(reg.aliases || []), ...candidates])];
+        try {
+          await fetch(API + '/players/' + encodeURIComponent(profileName) + '/aliases', { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases }) });
+          await fetch(API + '/batches/' + batchId, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ aliases: mergedAliases }) });
+          if (!window._playerRegistry) window._playerRegistry = {};
+          window._playerRegistry[matchKey] = { ...reg, name: profileName, aliases: mergedAliases };
+          batchIdByRegKey[primary.toLowerCase()] = batchId;
+          log('<span style="color:var(--blue)">🔗 ' + _escapeHtml(primary) + ' (' + _escapeHtml(context) + ') looks like existing profile <b>' + _escapeHtml(profileName) + '</b> (close name match) — saved as alias(es).</span>');
+          return { batchId, playerName: profileName, aliases: mergedAliases, created: false };
+        } catch (e) {
+          log('<span style="color:var(--amber)">⚠ Found a close name match for ' + _escapeHtml(primary) + ' but failed to save the alias: ' + _escapeHtml(e.message) + '. Creating a separate new profile instead.</span>');
+        }
+      }
+    } else if (closeKeys.length > 1) {
+      const candidateNames = closeKeys.map(k => (window._playerRegistry[k] || {}).name || k);
+      log('<span style="color:var(--amber)">❓ ' + _escapeHtml(primary) + ' (' + _escapeHtml(context) + ') is a close name match to ' + closeKeys.length + ' existing profiles (' + candidateNames.map(_escapeHtml).join(', ') + ') — not sure which, if any, so creating a separate new profile rather than guessing.</span>');
+    }
+  }
+
+  // Genuinely no match — create a new profile right now (same POST
+  // /api/batches + POST /api/players pair dbLadderResolveTarget uses), named
+  // by the best available identity: Discord username > Discord nickname >
+  // bare DB username (only ever reached when neither Discord identifier is
+  // known — the normal case for an opponent side, which has no captured
+  // Discord identity at all).
+  const profileName = candidates[0] || context;
+  const aliases = [...new Set(candidates.slice(1))];
+  const cbRes = await fetch(API + '/batches', {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ name: profileName, player: profileName, aliases }),
+  });
+  if (!cbRes.ok) {
+    const errData = await cbRes.json().catch(() => ({}));
+    throw new Error('Could not create a profile for ' + profileName + ': ' + (errData.error || ('HTTP ' + cbRes.status)));
+  }
+  const newBatch = await cbRes.json();
+  try {
+    const prRes = await fetch(API + '/players', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ name: profileName, aliases }),
+    });
+    if (prRes.ok) {
+      const pEntry = await prRes.json();
+      if (!window._playerRegistry) window._playerRegistry = {};
+      window._playerRegistry[profileName.toLowerCase()] = pEntry;
+    } else {
+      log('<span style="color:var(--amber)">⚠ ' + _escapeHtml(profileName) + ': profile created, but saving them to the player registry failed (HTTP ' + prRes.status + ').</span>');
+      if (!window._playerRegistry) window._playerRegistry = {};
+      window._playerRegistry[profileName.toLowerCase()] = { name: profileName, aliases };
+    }
+  } catch (e) {
+    log('<span style="color:var(--amber)">⚠ ' + _escapeHtml(profileName) + ': profile created, but saving them to the player registry failed (' + _escapeHtml(e.message) + ').</span>');
+    if (!window._playerRegistry) window._playerRegistry = {};
+    window._playerRegistry[profileName.toLowerCase()] = { name: profileName, aliases };
+  }
+  candidates.forEach(c => { batchIdByRegKey[c.toLowerCase()] = newBatch.id; });
+  log('<span style="color:var(--blue)">＋ ' + _escapeHtml(profileName) + ' (' + _escapeHtml(context) + '): no existing profile — created a new one, flagged below for review.</span>');
+  return { batchId: newBatch.id, playerName: profileName, aliases, created: true };
+}
+
+async function academyImportRun() {
+  const inputEl = document.getElementById('academy-import-input');
+  const btn = document.getElementById('academy-import-btn');
+  const statusEl = document.getElementById('academy-import-status');
+  const logEl = document.getElementById('academy-import-log');
+  const dryRun = document.getElementById('academy-import-dryrun').checked;
+  const { rows, errors } = academyParseRows(inputEl.value);
+
+  logEl.style.display = 'flex'; logEl.innerHTML = '';
+  const log = (html) => { const d = document.createElement('div'); d.innerHTML = html; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; };
+
+  if (errors.length) {
+    for (const e of errors) log('<span style="color:var(--red)">⚠ Line ' + e.line + ': ' + _escapeHtml(e.reason) + ' — "' + _escapeHtml(e.raw) + '"</span>');
+  }
+  if (!rows.length) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = errors.length ? 'No valid rows parsed — see errors below.' : 'Paste a list of Academy replays first.';
+    return;
+  }
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
+  statusEl.style.color = 'var(--muted)';
+  statusEl.textContent = 'Loading player registry and existing batches…';
+
+  let allBatches = [];
+  try {
+    allBatches = await getAllBatchesFull(true);
+  } catch (e) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = 'Failed to load batches: ' + e.message;
+    if (btn) { btn.disabled = false; btn.textContent = '▶ Run Import'; }
+    return;
+  }
+  const batchIdByRegKey = {};
+  const existingReplayByCoreIdByBatch = {};
+  allBatches.forEach(b => {
+    const names = [(b.player || '').trim().toLowerCase(), ...((b.aliases || []).map(a => (a || '').trim().toLowerCase()))];
+    names.forEach(n => { if (n && !batchIdByRegKey[n]) batchIdByRegKey[n] = b.id; });
+    const byCoreId = {};
+    (b.replays || []).forEach(r => { const c = _replayCoreId(r.replayId); if (c && !byCoreId[c]) byCoreId[c] = r; });
+    existingReplayByCoreIdByBatch[b.id] = byCoreId;
+  });
+
+  const reviewItems = _academyLoadReviewItems();
+  let attached = 0, created = 0, skippedDup = 0, retagged = 0, errorCount = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    statusEl.textContent = 'Processing ' + (i + 1) + '/' + rows.length + ' — replay ' + row.replayId + '…';
+
+    let replayInfo;
+    try {
+      replayInfo = await loadReplay(row.replayId);
+    } catch (e) {
+      log('<span style="color:var(--red)">✗ ' + row.replayId + ': failed to load from DuelingBook (' + _escapeHtml(e.message) + ').</span>');
+      errorCount++;
+      continue;
+    }
+    if (replayInfo.timedOut || !replayInfo.player1 || !replayInfo.player2) {
+      log('<span style="color:var(--red)">✗ ' + row.replayId + ': could not read both players from this replay — skipped.</span>');
+      errorCount++;
+      continue;
+    }
+
+    const p1 = replayInfo.player1, p2 = replayInfo.player2;
+    // Which side is the Discord poster? Honest heuristic, not a guarantee:
+    // does either DB username case-insensitively equal the poster's own
+    // captured Discord username or nickname? Academy posters' DB and Discord
+    // handles are very often the same or close (e.g. "Jack.98" posting as
+    // Jack.98, per the user's own screenshot). If neither side matches, we
+    // genuinely can't tell which is the poster — both sides still resolve
+    // correctly by DB username alone in that case, just without the extra
+    // Discord-identity credit on either side.
+    const posterIds = [row.discordUsername, row.discordNickname].map(s => (s || '').toLowerCase()).filter(Boolean);
+    const p1IsPoster = posterIds.includes((p1 || '').toLowerCase());
+    const p2IsPoster = posterIds.includes((p2 || '').toLowerCase());
+    const posterSide = (p1IsPoster && !p2IsPoster) ? 'p1' : (p2IsPoster && !p1IsPoster) ? 'p2' : null;
+
+    const p1Identifiers = [p1, posterSide === 'p1' ? row.discordUsername : null, posterSide === 'p1' ? row.discordNickname : null].filter(Boolean);
+    const p2Identifiers = [p2, posterSide === 'p2' ? row.discordUsername : null, posterSide === 'p2' ? row.discordNickname : null].filter(Boolean);
+
+    let resolvedP1, resolvedP2;
+    try {
+      if (dryRun) {
+        resolvedP1 = { batchId: batchIdByRegKey[(p1 || '').toLowerCase()] || '(would create)', playerName: p1, aliases: [], created: !batchIdByRegKey[(p1 || '').toLowerCase()] };
+        resolvedP2 = { batchId: batchIdByRegKey[(p2 || '').toLowerCase()] || '(would create)', playerName: p2, aliases: [], created: !batchIdByRegKey[(p2 || '').toLowerCase()] };
+      } else {
+        resolvedP1 = await academyResolveIdentity(p1Identifiers, batchIdByRegKey, log, p1 + (posterSide === 'p1' ? ' — poster' : ''));
+        resolvedP2 = await academyResolveIdentity(p2Identifiers, batchIdByRegKey, log, p2 + (posterSide === 'p2' ? ' — poster' : ''));
+      }
+    } catch (e) {
+      log('<span style="color:var(--red)">✗ ' + row.replayId + ': ' + _escapeHtml(e.message) + '</span>');
+      errorCount++;
+      continue;
+    }
+
+    // Flag any side that needed a brand-new profile for post-hoc review — per
+    // the user's explicit spec, this never blocks the import itself.
+    if (!dryRun) {
+      [{ r: resolvedP1, other: p2 }, { r: resolvedP2, other: p1 }].forEach(({ r, other }) => {
+        if (r.created) {
+          reviewItems.push({
+            createdName: r.playerName, batchId: r.batchId, replayId: row.replayId,
+            replayUrl: 'https://www.duelingbook.com/replay?id=' + row.replayId, vs: other,
+            discordNickname: row.discordNickname, discordUsername: row.discordUsername,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      });
+    }
+    if (resolvedP1.created) created++;
+    if (resolvedP2.created) created++;
+
+    // Only ONE side actually needs the replay POSTed — the same cross-
+    // linking mechanism DB Ladder relies on (crossLinkReplay(), server-side)
+    // mirrors it onto the other side's profile automatically, and by this
+    // point both sides' profiles already exist (resolved/created just
+    // above), so the mirror succeeds even for a just-created opponent
+    // profile. Prefer the poster's side as primary when known.
+    const primary = posterSide === 'p2' ? resolvedP2 : resolvedP1;
+    const primaryName = posterSide === 'p2' ? p2 : p1;
+    const otherName = posterSide === 'p2' ? p1 : p2;
+    const eventLabel = row.eventCode;
+
+    const _existingByCoreId = (existingReplayByCoreIdByBatch[primary.batchId] || {})[_replayCoreId(row.replayId)];
+    if (!dryRun && _existingByCoreId) {
+      const existingReplay = _existingByCoreId;
+      const existingLabel = existingReplay ? (existingReplay.eventLabel || '') : '';
+      if (existingLabel !== eventLabel) {
+        const newRank = _eventTagPriorityRank(eventLabel);
+        const existingRank = _eventTagPriorityRank(existingLabel);
+        if (newRank > existingRank) {
+          try {
+            const _ownerId = resolveReplayOwnerBatchId(existingReplay) || primary.batchId;
+            const labelRes = await fetch(API + '/batches/' + _ownerId + '/replay/' + encodeURIComponent(existingReplay.replayId) + '/label', {
+              method: 'PATCH', headers: authHeaders(),
+              body: JSON.stringify({ eventLabel }),
+            });
+            if (!labelRes.ok) throw new Error('HTTP ' + labelRes.status);
+            existingReplay.eventLabel = eventLabel;
+            retagged++;
+            log('<span style="color:var(--blue)">🏷 ' + _escapeHtml(primaryName) + ': ' + row.replayId + ' already saved as ' + (existingLabel ? '"' + _escapeHtml(existingLabel) + '"' : '(no label)') + ' — re-tagged to <b>' + _escapeHtml(eventLabel) + '</b>.</span>');
+          } catch (e) {
+            log('<span style="color:var(--red)">✗ ' + _escapeHtml(primaryName) + ': ' + row.replayId + ' already saved, but re-tagging to ' + _escapeHtml(eventLabel) + ' failed: ' + _escapeHtml(e.message) + '</span>');
+            errorCount++;
+          }
+          continue;
+        }
+        log('<span style="color:var(--muted)">🛡 ' + _escapeHtml(primaryName) + ': ' + row.replayId + ' already saved as "' + _escapeHtml(existingLabel) + '" (equal-or-higher priority than ' + _escapeHtml(eventLabel) + ') — kept as-is, not overwritten.</span>');
+        skippedDup++;
+        continue;
+      }
+      log('<span style="color:var(--muted)">↷ ' + _escapeHtml(primaryName) + ': ' + row.replayId + ' already saved on this profile — skipped.</span>');
+      skippedDup++;
+      continue;
+    }
+    if (dryRun) {
+      log('<span style="color:var(--green)">(dry run) would attach ' + row.replayId + ' → <b>' + _escapeHtml(primaryName) + '</b> (vs ' + _escapeHtml(otherName) + ') as ' + eventLabel + ((resolvedP1.created || resolvedP2.created) ? ' — new profile(s)' : '') + '</span>');
+      continue;
+    }
+    try {
+      const r = await flFetchAndParseReplay(row.replayId, primary.playerName, primary.aliases, eventLabel, '');
+      if (r.timedOut) {
+        log('<span style="color:var(--red)">✗ ' + row.replayId + ': failed to load from DuelingBook.</span>');
+        errorCount++;
+        continue;
+      }
+      const saveBody = { ...r.data };
+      if (row.year && row.month) saveBody.yearOverride = row.year + '-' + String(row.month).padStart(2, '0') + '-01';
+      const saveRes = await fetch(API + '/batches/' + primary.batchId + '/replay', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify(saveBody),
+      });
+      if (!saveRes.ok) throw new Error('HTTP ' + saveRes.status);
+      if (!existingReplayByCoreIdByBatch[primary.batchId]) existingReplayByCoreIdByBatch[primary.batchId] = {};
+      existingReplayByCoreIdByBatch[primary.batchId][_replayCoreId(row.replayId)] = { ...r.data, replayId: row.replayId, eventLabel };
+      attached++;
+      log('<span style="color:var(--green)">✓ ' + row.replayId + ' → <b>' + _escapeHtml(primaryName) + '</b> (vs ' + _escapeHtml(otherName) + ') as ' + eventLabel + ((resolvedP1.created || resolvedP2.created) ? ' — new profile(s) created, see Needs Review below' : '') + '</span>');
+    } catch (e) {
+      log('<span style="color:var(--red)">✗ ' + row.replayId + ' (' + _escapeHtml(primaryName) + '): ' + _escapeHtml(e.message) + '</span>');
+      errorCount++;
+    }
+    if (i < rows.length - 1) await sleep(1200);
+  }
+
+  if (!dryRun) _academySaveReviewItems(reviewItems);
+  renderAcademyReviewSection();
+
+  if (btn) { btn.disabled = false; btn.textContent = '▶ Run Import'; }
+  statusEl.style.color = errorCount ? 'var(--amber)' : 'var(--green)';
+  statusEl.textContent = (dryRun ? '(Dry run) ' : '') + attached + ' attached, ' + created + ' new profile(s) created, ' + skippedDup + ' already-saved skipped' + (retagged ? ', ' + retagged + ' re-tagged' : '') + ', ' + errorCount + ' error(s).';
+  if (!dryRun && (attached || created)) invalidateReplayDataCaches();
+}
+
+// ── Academy "Needs Review" list — localStorage-persisted (survives a page
+// reload/tab close, unlike the plain in-session import log) so new profiles
+// created across multiple Academy import runs all stay reviewable until the
+// admin explicitly confirms or merges each one. Deliberately client-only
+// (not saved server-side) — this is a personal admin-review queue, not data
+// the app's actual users/profiles need to know about.
+const ACADEMY_REVIEW_STORAGE_KEY = 'academy_review_items_v1';
+
+function _academyLoadReviewItems() {
+  try {
+    const raw = localStorage.getItem(ACADEMY_REVIEW_STORAGE_KEY);
+    const items = raw ? JSON.parse(raw) : [];
+    return Array.isArray(items) ? items : [];
+  } catch (e) { return []; }
+}
+
+function _academySaveReviewItems(items) {
+  try { localStorage.setItem(ACADEMY_REVIEW_STORAGE_KEY, JSON.stringify(items)); } catch (e) {}
+}
+
+function renderAcademyReviewSection() {
+  const el = document.getElementById('academy-review-section');
+  if (!el) return;
+  const items = _academyLoadReviewItems();
+  if (!items.length) { el.innerHTML = ''; return; }
+  let html = '<div style="background:var(--card2);border:1px solid var(--amber);border-radius:8px;padding:12px">' +
+    '<div style="color:var(--amber);font-weight:bold;font-size:13px;margin-bottom:4px">🔍 Needs Review — ' + items.length + ' new profile(s) created by Academy imports</div>' +
+    '<div style="font-size:11.5px;color:var(--muted);margin-bottom:10px;line-height:1.5">' +
+      'Each of these was auto-created because nothing matched their DuelingBook/Discord identity. ' +
+      'View the replay to check who it really is, search for an existing profile to merge the replay ' +
+      'onto instead if this is a duplicate, or just confirm it\'s a genuinely new player.' +
+    '</div>';
+  items.forEach((it, i) => {
+    html += '<div id="academy-review-row-' + i + '" style="display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--card);border:1px solid var(--border);border-radius:6px;margin-bottom:8px;font-size:12px">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<b style="color:var(--text)">' + _escapeHtml(it.createdName) + '</b>' +
+        '<span style="color:var(--muted)">vs ' + _escapeHtml(it.vs || '?') + '</span>' +
+        (it.discordNickname ? '<span style="color:var(--dim)">Discord: ' + _escapeHtml(it.discordNickname) + (it.discordUsername ? ' (' + _escapeHtml(it.discordUsername) + ')' : '') + '</span>' : '') +
+        '<a href="' + _escapeHtml(it.replayUrl) + '" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">🔗 View Replay</a>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<input id="academy-review-search-' + i + '" placeholder="🔍 Merge into existing profile…" autocomplete="off" oninput="academyReviewSearchInput(' + i + ')" ' +
+          'style="flex:1;min-width:160px;font-size:11.5px;padding:5px 8px;background:var(--card2);border:1px solid var(--border);color:var(--text);border-radius:4px;box-sizing:border-box" />' +
+        '<button class="dd-btn-sec" style="font-size:11px;padding:5px 10px" onclick="academyReviewConfirm(' + i + ')">✓ Confirm as new player</button>' +
+      '</div>' +
+      '<div id="academy-review-dropdown-' + i + '" style="display:none;flex-direction:column;max-height:140px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:4px"></div>' +
+    '</div>';
+  });
+  html += '</div>';
+  el.innerHTML = html;
+}
+
+function academyReviewConfirm(i) {
+  const items = _academyLoadReviewItems();
+  items.splice(i, 1);
+  _academySaveReviewItems(items);
+  renderAcademyReviewSection();
+}
+
+function academyReviewSearchInput(i) {
+  const inputEl = document.getElementById('academy-review-search-' + i);
+  const dropdown = document.getElementById('academy-review-dropdown-' + i);
+  if (!inputEl || !dropdown) return;
+  const q = inputEl.value.trim().toLowerCase();
+  if (!q) { dropdown.style.display = 'none'; dropdown.innerHTML = ''; return; }
+  const items = _academyLoadReviewItems();
+  const reviewItem = items[i];
+  const matches = Object.values(window._playerRegistry || {})
+    .filter(p => p && p.name && (!reviewItem || p.name.toLowerCase() !== reviewItem.createdName.toLowerCase()) &&
+      (p.name.toLowerCase().includes(q) || (p.aliases || []).some(a => (a || '').toLowerCase().includes(q))))
+    .slice(0, 8);
+  if (!matches.length) { dropdown.style.display = 'none'; dropdown.innerHTML = ''; return; }
+  dropdown.style.display = 'flex';
+  dropdown.innerHTML = matches.map(p =>
+    '<div onclick="academyReviewMergeInto(' + i + ',' + JSON.stringify(p.name).replace(/"/g, '&quot;') + ')" ' +
+      'style="padding:6px 8px;cursor:pointer;font-size:11.5px;color:var(--text);border-bottom:1px solid var(--border)" ' +
+      'onmouseover="this.style.background=\'var(--card2-hover,rgba(255,255,255,.05))\'" onmouseout="this.style.background=\'\'">' + _escapeHtml(p.name) + '</div>'
+  ).join('');
+}
+
+async function academyReviewMergeInto(i, existingName) {
+  const items = _academyLoadReviewItems();
+  const it = items[i];
+  if (!it) return;
+  const row = document.getElementById('academy-review-row-' + i);
+  if (!confirm('Merge the newly-created profile "' + it.createdName + '" into "' + existingName + '"?\n\n' +
+    'The new profile will be PERMANENTLY DELETED and its replay folded into "' + existingName + '" instead. This cannot be undone.')) return;
+  try {
+    if (row) row.style.opacity = '.5';
+    const allBatches = await getAllBatchesFull(true);
+    const target = allBatches.find(b => (b.player || b.name || '').toLowerCase() === existingName.toLowerCase());
+    if (!target) { alert('Could not find "' + existingName + '" anymore — try searching again.'); if (row) row.style.opacity = '1'; return; }
+    const res = await fetch(API + '/batches/merge', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ keepId: target.id, mergeId: it.batchId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { alert('Merge failed: ' + (data.error || 'HTTP ' + res.status)); if (row) row.style.opacity = '1'; return; }
+    invalidateAllBatchesFullCache();
+    invalidateReplayDataCaches();
+    items.splice(i, 1);
+    _academySaveReviewItems(items);
+    renderAcademyReviewSection();
+  } catch (e) {
+    alert('Merge failed: ' + e.message);
+    if (row) row.style.opacity = '1';
+  }
 }
 
 // ── Registry Check — read-only scan for likely player-registry mess:
