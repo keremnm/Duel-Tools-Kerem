@@ -18,6 +18,40 @@ const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('he
 const BOOTSTRAP_EMAIL    = process.env.ADMIN_EMAIL    || 'admin@dueltools.com';
 const BOOTSTRAP_PASSWORD = process.env.ADMIN_PASSWORD || 'ilovesui';
 
+// Discord OAuth sign-in (2026-12-23) — "Sign in with Discord" alongside the
+// existing email/password form (never replacing it — see the write-gate
+// philosophy elsewhere in this file: login stays mandatory either way).
+// Both values come from a Discord Developer Portal application (Railway env
+// vars DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET — the secret is never sent
+// to the client, only used here, server-side, to exchange an auth code for a
+// token). If either is unset, the feature is simply absent: GET
+// /auth/discord returns a clear error instead of redirecting somewhere
+// broken, so an un-configured deployment doesn't show a dead/erroring button.
+const DISCORD_CLIENT_ID     = process.env.DISCORD_CLIENT_ID || null;
+const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || null;
+// The redirect URI Discord sends the browser back to after the user
+// approves — must be registered EXACTLY (scheme+host+path) in the Discord
+// app's OAuth2 settings. Derived from the same RAILWAY_PUBLIC_DOMAIN the
+// keep-alive ping already uses below, so there's nothing new to configure
+// beyond the two secrets above once the app itself is deployed.
+const DISCORD_FRONTEND_URL = process.env.RAILWAY_PUBLIC_DOMAIN
+  ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`
+  : `http://localhost:${PORT}`;
+const DISCORD_REDIRECT_URI = DISCORD_FRONTEND_URL + '/api/auth/discord/callback';
+// Short-lived CSRF state tokens for the OAuth redirect round-trip — this
+// process is the only thing that ever needs to recognize them, and the
+// round-trip is seconds long, so an in-memory Map (not persisted to db) is
+// the right amount of durability here. Swept on a timer so an abandoned
+// sign-in attempt (closed tab mid-flow) doesn't leak memory over a long
+// server uptime.
+const _discordOAuthStates = new Map(); // state -> createdAt (ms)
+setInterval(() => {
+  const cutoff = Date.now() - 10 * 60 * 1000; // 10 minutes is generous for a login redirect
+  for (const [state, createdAt] of _discordOAuthStates) {
+    if (createdAt < cutoff) _discordOAuthStates.delete(state);
+  }
+}, 5 * 60 * 1000);
+
 // Which origins may make cross-origin requests to this API. This app's own
 // frontend is same-origin and is never subject to this check at all (CORS is
 // a browser rule about *other* sites' pages talking to this API, not about
@@ -1308,6 +1342,14 @@ function json(res, status, data) {
     res.writeHead(status, headers);
     res.end(body);
   }
+}
+// Plain 302 redirect — used by the Discord OAuth routes below, which are
+// full browser navigations (the user's address bar actually goes to Discord
+// and back), not fetch() calls, so the response has to be a redirect rather
+// than JSON.
+function redirect(res, url) {
+  res.writeHead(302, { Location: url, 'Cache-Control': 'no-store' });
+  res.end();
 }
 function readBody(req, cb) {
   let raw = '';
@@ -3561,6 +3603,152 @@ const server = http.createServer(async (req, res) => {
       await saveDB();
       return json(res, 201, { ok: true, message: 'Account created — you have free (view-only) access.' });
     });
+  }
+
+  // ── GET /api/auth/discord — start the OAuth round-trip ──────────────────────
+  // A plain browser navigation (the gate's Discord button is a real <a href>,
+  // not a fetch) — this redirects the user's own address bar to Discord,
+  // which eventually redirects it back to the callback route below.
+  if (parts[0]==='auth' && parts[1]==='discord' && !parts[2] && method==='GET') {
+    if (!DISCORD_CLIENT_ID) {
+      return redirect(res, DISCORD_FRONTEND_URL + '/#discord_error=' + encodeURIComponent('Discord sign-in isn\'t configured on this server yet.'));
+    }
+    const state = crypto.randomUUID();
+    _discordOAuthStates.set(state, Date.now());
+    const authorizeUrl = 'https://discord.com/api/oauth2/authorize?' + new URLSearchParams({
+      client_id: DISCORD_CLIENT_ID,
+      redirect_uri: DISCORD_REDIRECT_URI,
+      response_type: 'code',
+      scope: 'identify email',
+      state,
+    }).toString();
+    return redirect(res, authorizeUrl);
+  }
+
+  // ── GET /api/auth/discord/callback — Discord sends the browser back here ────
+  // Exchanges the one-time code for an access token, fetches the Discord
+  // user's own identity with it, then either signs in an already-linked
+  // account, links Discord to a matching existing email, or creates a new
+  // free account — the same three cases a human admin would reason through,
+  // made explicit rather than left implicit. On any failure, redirects back
+  // to the app with #discord_error=... instead of showing a raw JSON error
+  // in the browser, since this whole flow is navigation, not an API call the
+  // client is prepared to parse.
+  if (parts[0]==='auth' && parts[1]==='discord' && parts[2]==='callback' && method==='GET') {
+    const fail = (msg) => redirect(res, DISCORD_FRONTEND_URL + '/#discord_error=' + encodeURIComponent(msg));
+    try {
+      if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET) return fail('Discord sign-in isn\'t configured on this server yet.');
+      const code = url.searchParams.get('code');
+      const state = url.searchParams.get('state');
+      const discordErr = url.searchParams.get('error');
+      if (discordErr) return fail(discordErr === 'access_denied' ? 'Discord sign-in was cancelled.' : 'Discord sign-in failed: ' + discordErr);
+      if (!code || !state || !_discordOAuthStates.has(state)) return fail('Discord sign-in link expired or was invalid — please try again.');
+      _discordOAuthStates.delete(state); // one-time use
+
+      const https = require('https');
+      // Minimal, self-contained request helpers — same raw `https.request`
+      // style already used elsewhere in this file (see e.g. the CapSolver/
+      // DuelingBook proxy routes), rather than pulling in a new dependency
+      // for two API calls.
+      function httpsRequest(options, body) {
+        return new Promise((resolve, reject) => {
+          const r = https.request(options, (resp) => {
+            let buf = '';
+            resp.on('data', d => buf += d);
+            resp.on('end', () => {
+              let parsed;
+              try { parsed = JSON.parse(buf); } catch(e) { return reject(new Error('Discord returned a non-JSON response (status ' + resp.statusCode + ')')); }
+              if (resp.statusCode >= 400) return reject(new Error(parsed.error_description || parsed.message || ('Discord API error ' + resp.statusCode)));
+              resolve(parsed);
+            });
+          });
+          r.on('error', reject);
+          r.setTimeout(15000, () => { r.destroy(); reject(new Error('Discord request timed out')); });
+          if (body) r.write(body);
+          r.end();
+        });
+      }
+
+      // Step 1: exchange the one-time code for an access token.
+      const tokenBody = new URLSearchParams({
+        client_id: DISCORD_CLIENT_ID,
+        client_secret: DISCORD_CLIENT_SECRET,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: DISCORD_REDIRECT_URI,
+      }).toString();
+      const tokenData = await httpsRequest({
+        hostname: 'discord.com', path: '/api/oauth2/token', method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(tokenBody) },
+      }, tokenBody);
+      if (!tokenData.access_token) return fail('Discord did not return an access token.');
+
+      // Step 2: fetch the Discord account's own identity with that token.
+      const discordUser = await httpsRequest({
+        hostname: 'discord.com', path: '/api/users/@me', method: 'GET',
+        headers: { 'Authorization': 'Bearer ' + tokenData.access_token },
+      });
+      if (!discordUser.id) return fail('Discord did not return a user id.');
+      const discordEmail = (discordUser.email || '').toLowerCase().trim();
+
+      // Step 3: find or create the Duel Tools account.
+      let user = Object.values(db.users).find(u => u.discordId === discordUser.id);
+      if (!user && discordEmail && discordUser.verified) {
+        // Link to an existing email/password account with the SAME verified
+        // email — deliberately gated on Discord's own `verified` flag so an
+        // unverified email on the Discord side can never be used to claim
+        // somebody else's existing Duel Tools account.
+        user = Object.values(db.users).find(u => u.email === discordEmail);
+        if (user) { user.discordId = discordUser.id; console.log('[Auth] Linked Discord to existing account:', user.email); }
+      }
+      if (!user) {
+        const id = crypto.randomUUID();
+        // No real email at all (possible if the Discord account has none
+        // verified) falls back to a synthetic, clearly-non-real address —
+        // every other call site that does user.email.split('@')[0] for a
+        // display name needs SOME string here, and this can never collide
+        // with a real signup's address.
+        const email = discordEmail || (discordUser.id + '@discord.user');
+        user = {
+          id, email, name: discordUser.global_name || discordUser.username || email.split('@')[0],
+          password: hashPassword(crypto.randomBytes(16).toString('hex')), // unguessable — this account only ever signs in via Discord unless an admin sets a password later
+          role: 'free', approved: true, createdAt: Date.now(),
+          discordId: discordUser.id, discordUsername: discordUser.username, discordAvatar: discordUser.avatar || null,
+        };
+        db.users[id] = user;
+        console.log('[Auth] New Discord account:', user.email, '(' + discordUser.username + ')');
+      } else {
+        // Keep the cached Discord profile fields fresh for an existing link.
+        user.discordUsername = discordUser.username;
+        user.discordAvatar = discordUser.avatar || null;
+      }
+
+      // Step 4: sign in exactly like the normal email/password login does —
+      // same session bookkeeping, same token shape, same single-session
+      // supersede behavior.
+      const sessionId = crypto.randomUUID();
+      const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+      const ua = (req.headers['user-agent']||'').slice(0,120);
+      const prevSession = user.activeSessionId;
+      user.activeSessionId = sessionId;
+      if (!user.sessionLog) user.sessionLog = [];
+      user.sessionLog.push({ sessionId, ip, ua, loginAt: Date.now(), active: true, via: 'discord' });
+      if (user.sessionLog.length > 20) user.sessionLog = user.sessionLog.slice(-20);
+      if (prevSession) {
+        const prev = user.sessionLog.find(s => s.sessionId === prevSession);
+        if (prev) { prev.active = false; prev.kickedAt = Date.now(); }
+      }
+      await saveDB('users');
+      const token = makeToken(user.id, sessionId);
+      console.log('[Auth] Discord login:', user.email, '(' + user.role + ')', 'from', ip);
+      // The token travels in the URL FRAGMENT, never the query string — a
+      // fragment is never sent to any server (this one included, on the next
+      // request) and never appears in access logs or a Referer header.
+      return redirect(res, DISCORD_FRONTEND_URL + '/#discord_token=' + encodeURIComponent(token));
+    } catch(e) {
+      console.error('[Auth] Discord OAuth error:', e.message);
+      return fail('Discord sign-in failed: ' + e.message);
+    }
   }
 
   // ── GET /api/auth/me ────────────────────────────────────────────────────────

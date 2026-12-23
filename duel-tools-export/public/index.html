@@ -503,7 +503,7 @@ select{cursor:pointer}
     padding-top: 4px; border-top: 1px solid var(--border);
   }
   /* Shrink topbar buttons on mobile */
-  #manual-save-btn, #admin-panel-btn, #error-log-btn {
+  #manual-save-btn, #admin-panel-btn, #error-log-btn, .topbar-right a {
     font-size: 9px !important; padding: 4px 8px !important;
   }
   #dt-user-info { font-size: 10px; gap: 4px; }
@@ -1042,43 +1042,59 @@ select{cursor:pointer}
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 </head>
 <body>
-<div id="auth-gate" style="position:fixed;inset:0;background:#06060c;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;font-family:monospace">
-  <div style="background:#0e0e1a;border:1px solid #252538;border-radius:12px;padding:32px 36px;width:340px;max-width:95vw;display:flex;flex-direction:column;gap:14px">
+<!-- Re-skin (2026-12-23): the gate used to be a fully opaque solid-color
+     overlay with its own separate hardcoded palette (#0e0e1a/#252538/etc.) —
+     now a translucent, blurred glass pane over the real app shell (which is
+     always in the DOM and rendering behind it regardless of auth state — see
+     .page/.app below), using the shared CSS vars/animations everywhere the
+     old gate had one-off colors, so the login screen finally looks like it
+     belongs to the same app rather than a bolted-on splash screen. -->
+<div id="auth-gate" style="position:fixed;inset:0;background:rgba(5,8,6,.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;font-family:monospace">
+  <div class="bg-fx-frame" style="border:1px solid var(--border2);border-radius:12px;padding:32px 36px;width:340px;max-width:95vw;display:flex;flex-direction:column;gap:14px;box-shadow:0 0 40px rgba(0,255,160,.12),0 24px 60px -10px rgba(0,0,0,.65)">
     <div style="text-align:center;margin-bottom:6px">
       <img src="/logo.gif" alt="Kerem's Duel Tools" style="height:64px;width:64px;object-fit:contain;margin-bottom:6px"/>
-      <div style="font-size:24px;font-weight:bold;color:#00e596;letter-spacing:.1em">KEREM'S DUEL TOOLS</div>
-      <div style="font-size:12px;color:#8888bb;margin-top:4px">Goat Format Analytics</div>
+      <div class="logo" style="justify-content:center;font-size:22px;letter-spacing:.08em">KEREM'S DUEL TOOLS</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px">Goat Format Analytics</div>
     </div>
     <!-- Tabs -->
-    <div style="display:flex;border-bottom:1px solid #252538;margin-bottom:4px">
-      <button id="gate-tab-login" onclick="gateShowTab('login')" style="flex:1;background:none;border:none;color:#00e596;font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid #00e596">Sign In</button>
-      <button id="gate-tab-signup" onclick="gateShowTab('signup')" style="flex:1;background:none;border:none;color:#8888bb;font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid transparent">Sign Up</button>
+    <div style="display:flex;border-bottom:1px solid var(--border);margin-bottom:4px">
+      <button id="gate-tab-login" onclick="gateShowTab('login')" style="flex:1;background:none;border:none;color:var(--green);font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid var(--green);text-shadow:0 0 8px rgba(0,255,160,.4)">Sign In</button>
+      <button id="gate-tab-signup" onclick="gateShowTab('signup')" style="flex:1;background:none;border:none;color:var(--muted);font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid transparent">Sign Up</button>
     </div>
     <!-- Login form -->
     <div id="gate-login-form">
       <div style="display:flex;flex-direction:column;gap:10px">
         <input id="gate-email" type="email" placeholder="Email address" autocomplete="email"
-          style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
+          style="font-size:14px;padding:10px 12px"/>
         <input id="gate-pass" type="password" placeholder="Password" autocomplete="current-password"
-          style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
-        <button id="gate-login-btn" onclick="gateLogin()" style="background:#00e596;color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:14px;padding:11px;cursor:pointer;width:100%">Sign In</button>
-        <div style="text-align:center;font-size:11px;color:#55557a">Forgot your password? Contact your admin to have it reset.</div>
+          style="font-size:14px;padding:10px 12px"/>
+        <button id="gate-login-btn" class="btn-go" onclick="gateLogin()" style="flex:none;width:100%;font-size:14px;padding:11px">Sign In</button>
+        <div style="text-align:center;font-size:11px;color:var(--dim)">Forgot your password? Contact your admin to have it reset.</div>
       </div>
     </div>
     <!-- Signup form -->
     <div id="gate-signup-form" style="display:none">
       <div style="display:flex;flex-direction:column;gap:10px">
         <input id="gate-su-name" type="text" placeholder="Your name" autocomplete="name"
-          style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
+          style="font-size:14px;padding:10px 12px"/>
         <input id="gate-su-email" type="email" placeholder="Email address" autocomplete="email"
-          style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
+          style="font-size:14px;padding:10px 12px"/>
         <input id="gate-su-pass" type="password" placeholder="Password (min 6 chars)" autocomplete="new-password"
-          style="background:#131320;border:1px solid #252538;border-radius:6px;color:#fff;font-family:monospace;font-size:14px;padding:10px 12px;outline:none;width:100%;box-sizing:border-box"/>
-        <button id="gate-signup-btn" onclick="gateSignup()" style="background:#00e596;color:#050508;border:none;border-radius:6px;font-family:monospace;font-weight:bold;font-size:14px;padding:11px;cursor:pointer;width:100%">Create Free Account</button>
-        <div style="text-align:center;font-size:11px;color:#55557a">Free accounts can browse everything and use In-Game Tools/Prepare, but can't add or edit data. Ask an admin for full access.</div>
+          style="font-size:14px;padding:10px 12px"/>
+        <button id="gate-signup-btn" class="btn-go" onclick="gateSignup()" style="flex:none;width:100%;font-size:14px;padding:11px">Create Free Account</button>
+        <div style="text-align:center;font-size:11px;color:var(--dim)">Free accounts can browse everything and use In-Game Tools/Prepare, but can't add or edit data. Ask an admin for full access.</div>
       </div>
     </div>
-    <div id="gate-msg" style="font-size:12px;text-align:center;min-height:18px;color:#ff5555"></div>
+    <!-- Discord OAuth (2026-12-23) — shared under both tabs since it covers
+         sign-in AND sign-up in one flow (a first-time Discord login creates
+         a free account automatically server-side, same as the email signup
+         form above). A plain full-page navigation to GET /api/auth/discord,
+         not a fetch — the server redirects to Discord, then back here. -->
+    <div style="display:flex;align-items:center;gap:8px;margin:2px 0;color:var(--dim);font-size:10px">
+      <div style="flex:1;height:1px;background:var(--border)"></div>OR<div style="flex:1;height:1px;background:var(--border)"></div>
+    </div>
+    <a href="/api/auth/discord" style="display:flex;align-items:center;justify-content:center;gap:8px;width:100%;box-sizing:border-box;background:#5865F2;color:#fff;border-radius:6px;font-family:monospace;font-weight:bold;font-size:13px;padding:10px;cursor:pointer;text-decoration:none">🎮 Sign in with Discord</a>
+    <div id="gate-msg" style="font-size:12px;text-align:center;min-height:18px;color:var(--red)"></div>
   </div>
 </div>
 <div class="app">
@@ -1139,6 +1155,12 @@ select{cursor:pointer}
     </div>
     <div class="topbar-right">
       <button id="manual-save-btn" onclick="manualSave()" title="Force save all data to Postgres now" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-size:10px;padding:2px 10px;border-radius:4px;cursor:pointer">💾 Save</button>
+      <!-- Persistent, unobtrusive community link (2026-12-23) — lives in the
+           topbar so it's visible on every tab without competing for space in
+           any one page's own content. Discord's own brand color (blurple),
+           not the app's green, so it reads unmistakably as "leave to
+           Discord" rather than another in-app action. -->
+      <a href="https://discord.gg/kcr28h75se" target="_blank" rel="noopener" title="Join the KDT Discord server" style="background:none;border:1px solid #5865F2;color:#5865F2;font-family:monospace;font-size:10px;padding:2px 10px;border-radius:4px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:4px;white-space:nowrap">💬 Discord</a>
       <!-- "⚙ Users" (admin-panel-btn) and "⚠ Errors" (error-log-btn) removed
            from here per explicit instruction — redundant with the "⚙ Admin"
            nav tab (Users is that page's own default tab) and relocated into
@@ -39654,14 +39676,14 @@ function gateShowTab(tab) {
   const isLogin = tab === 'login';
   document.getElementById('gate-login-form').style.display  = isLogin ? 'block' : 'none';
   document.getElementById('gate-signup-form').style.display = isLogin ? 'none'  : 'block';
-  document.getElementById('gate-tab-login').style.cssText  = 'flex:1;background:none;border:none;font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid '+(isLogin?'#00e596':'transparent')+';color:'+(isLogin?'#00e596':'#8888bb');
-  document.getElementById('gate-tab-signup').style.cssText = 'flex:1;background:none;border:none;font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid '+(!isLogin?'#00e596':'transparent')+';color:'+(!isLogin?'#00e596':'#8888bb');
+  document.getElementById('gate-tab-login').style.cssText  = 'flex:1;background:none;border:none;font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid '+(isLogin?'var(--green)':'transparent')+';color:'+(isLogin?'var(--green)':'var(--muted)')+';text-shadow:'+(isLogin?'0 0 8px rgba(0,255,160,.4)':'none');
+  document.getElementById('gate-tab-signup').style.cssText = 'flex:1;background:none;border:none;font-family:monospace;font-size:13px;padding:8px;cursor:pointer;border-bottom:2px solid '+(!isLogin?'var(--green)':'transparent')+';color:'+(!isLogin?'var(--green)':'var(--muted)')+';text-shadow:'+(!isLogin?'0 0 8px rgba(0,255,160,.4)':'none');
   document.getElementById('gate-msg').textContent = '';
 }
 
 function gateMsg(msg, color) {
   const el = document.getElementById('gate-msg');
-  if (el) { el.textContent = msg; el.style.color = color || '#ff5555'; }
+  if (el) { el.textContent = msg; el.style.color = color || 'var(--red)'; }
 }
 
 async function gateLogin() {
@@ -39731,7 +39753,7 @@ async function gateSignup() {
     if (!loginRes.ok) {
       // Account was created fine — only the auto-login hiccuped. Send them
       // to the Sign In tab instead of leaving them stuck on a failed state.
-      gateMsg('Account created — sign in below to continue.', '#00e596');
+      gateMsg('Account created — sign in below to continue.', 'var(--green)');
       btn.textContent = 'Create Free Account'; btn.disabled = false;
       gateShowTab('login');
       return;
@@ -44293,7 +44315,33 @@ async function adminDeleteUser(id) {
 }
 
 // ── Init auth ─────────────────────────────────────────────────────────────────
+// Discord OAuth (2026-12-23) redirects the browser all the way back here
+// after the server-side exchange completes, with the result in the URL
+// FRAGMENT (never the query string or a server log) as #discord_token=... on
+// success or #discord_error=... on failure — see GET /api/auth/discord/callback
+// in server.js. Handled once, right at the top of initAuth() (the one place
+// every page load already funnels through before deciding whether to show
+// the gate), so a fresh Discord sign-in is indistinguishable from a normal
+// stored-token session by the time the rest of this function runs.
+function _consumeDiscordAuthHash() {
+  if (!location.hash) return;
+  const m = /discord_token=([^&]+)/.exec(location.hash);
+  const errM = /discord_error=([^&]+)/.exec(location.hash);
+  if (m) {
+    _authToken = decodeURIComponent(m[1]);
+    localStorage.setItem('dt_token', _authToken);
+  }
+  history.replaceState(null, '', location.pathname + location.search);
+  if (errM) {
+    // The gate is still in the DOM at this point (initAuth hasn't removed
+    // it — a failed OAuth attempt never produces a valid token), so this
+    // reaches the user instead of silently failing.
+    setTimeout(() => gateMsg(decodeURIComponent(errM[1]), 'var(--red)'), 0);
+  }
+}
+
 async function initAuth() {
+  _consumeDiscordAuthHash();
   if (_authToken) {
     try {
       const res  = await fetch(API+'/auth/me', { headers: authHeaders() });
