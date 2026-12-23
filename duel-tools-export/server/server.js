@@ -52,6 +52,49 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000);
 
+// ── Rate limiting for heavy, whole-dataset data endpoints (2026-12-23) ──────
+// The read-auth gate above (see the big comment near the main request
+// handler) closes "no account needed at all" — but a single valid account
+// (free or paid, and a free one costs nothing to create) could still sweep
+// the ENTIRE dataset in one sitting just by calling the few routes that
+// intentionally return everything at once. This is a simple fixed-window
+// counter, keyed per logged-in user (falling back to IP for the handful of
+// exempt unauthenticated routes), scoped per named route so browsing
+// normally elsewhere in the app never counts against it. In-memory and
+// per-process is the right amount of durability here — restarting the dyno
+// resetting everyone's counters is a non-issue for what this exists to
+// prevent (an in-progress bulk sweep).
+const _rateLimitHits = new Map(); // "route:key" -> [timestamp, ...]
+function _rateLimited(key, maxHits, windowMs) {
+  const now = Date.now();
+  let hits = _rateLimitHits.get(key);
+  if (!hits) { hits = []; _rateLimitHits.set(key, hits); }
+  while (hits.length && hits[0] < now - windowMs) hits.shift();
+  if (hits.length >= maxHits) return true;
+  hits.push(now);
+  return false;
+}
+setInterval(() => {
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  for (const [key, hits] of _rateLimitHits) {
+    while (hits.length && hits[0] < cutoff) hits.shift();
+    if (!hits.length) _rateLimitHits.delete(key);
+  }
+}, 5 * 60 * 1000);
+// Call at the top of a route handler; returns true (and already responded
+// with 429) if this request should be blocked — the caller just needs
+// `if (rateLimitGate(...)) return;` before doing any real work.
+function rateLimitGate(req, res, routeName, maxHits, windowMs) {
+  const user = getUser(req);
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+  const key = routeName + ':' + (user ? 'u:' + user.id : 'ip:' + ip);
+  if (_rateLimited(key, maxHits, windowMs)) {
+    json(res, 429, { error: 'Too many requests to this endpoint — please slow down and try again in a minute.' });
+    return true;
+  }
+  return false;
+}
+
 // Which origins may make cross-origin requests to this API. This app's own
 // frontend is same-origin and is never subject to this check at all (CORS is
 // a browser rule about *other* sites' pages talking to this API, not about
@@ -1293,8 +1336,36 @@ function isFree(req) {
 
 function getUser(req) {
   const auth = req.headers['authorization'] || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  let token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  if (!token) {
+    // Fallback for the many existing client-side fetch() calls that were
+    // written back when no route required auth at all and never attach an
+    // Authorization header (see the 2026-12-23 read-auth gate comment below)
+    // — a same-origin fetch() sends cookies automatically with no special
+    // option needed, so this cookie (set alongside the bearer token at
+    // login/Discord-callback — see setAuthCookie) lets those existing calls
+    // keep working unmodified instead of requiring an audit of ~100+ call
+    // sites across index.html. The Authorization header, when present, is
+    // still checked first and is what the client's own code actually relies
+    // on for everything it explicitly reads the response of.
+    const cookieHeader = req.headers['cookie'] || '';
+    const m = /(?:^|;\s*)dt_token=([^;]+)/.exec(cookieHeader);
+    if (m) token = decodeURIComponent(m[1]);
+  }
   return verifyToken(token);
+}
+const _COOKIE_SECURE = !!process.env.RAILWAY_PUBLIC_DOMAIN;
+function setAuthCookie(res, token) {
+  // HttpOnly: page JS can never read this cookie — the real client-side
+  // session state is still the Authorization header + localStorage exactly
+  // as before. This cookie exists purely as a transport fallback so a
+  // same-origin request that forgot to attach the header still carries
+  // credentials, per the getUser() comment above.
+  const maxAge = 60 * 60 * 24 * 365; // tokens don't expire by design; session supersede is what actually invalidates an old one
+  res.setHeader('Set-Cookie', `dt_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}` + (_COOKIE_SECURE ? '; Secure' : ''));
+}
+function clearAuthCookie(res) {
+  res.setHeader('Set-Cookie', 'dt_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' + (_COOKIE_SECURE ? '; Secure' : ''));
 }
 
 // ── MIME / helpers ────────────────────────────────────────────────────────────
@@ -2973,6 +3044,30 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ── Global read-auth gate (2026-12-23) ───────────────────────────────────────
+  // Every route below this point relied on its OWN role check (isLimited,
+  // isFree, isAdmin, isMiner, etc.) to restrict who could use it — but a role
+  // check only matches a SPECIFIC role string, and an unauthenticated request
+  // (no token, no valid session at all) has no role: getRole(req) returns
+  // null for it, so e.g. `isLimited(req)` (null !== 'limited') is false and
+  // the check simply passes. In practice that meant literally none of these
+  // per-route checks ever actually required a logged-in session in the first
+  // place — the login screen was a client-side wall only, never enforced
+  // here, so the entire dataset (every match, player, GFWL season, ELO
+  // history, etc.) was readable by anyone who knew the URL, with no account
+  // at all. This single gate closes that: any /api/* request without a
+  // valid, currently-active session is rejected before it reaches ANY route
+  // below, except the handful that must work before a session can exist —
+  // signing up, logging in, the Discord OAuth round-trip (all under auth/*),
+  // the health check Railway/uptime monitors ping, and the Live Tracker
+  // relay (live/*), whose whole point is that the Tampermonkey script
+  // running on DuelingBook's own page pushes to it with no Duel Tools
+  // session at all (see the LIVE TRACKER RELAY comment below).
+  const PUBLIC_API_PREFIXES = ['auth', 'health', 'live'];
+  if (!PUBLIC_API_PREFIXES.includes(parts[0]) && !isAuthenticated(req)) {
+    return json(res, 401, { error: 'Sign in required.' });
+  }
+
   // ── FREE-tier write gate (2026-12-21) ────────────────────────────────────────
   // A free account (see POST /api/auth/signup and isFree() above) can read
   // everything a full 'user' can, but must never be able to create, edit, or
@@ -3516,6 +3611,7 @@ const server = http.createServer(async (req, res) => {
       }
       saveDB('users').catch(e => console.error('[Auth] Session save error:', e.message));
       const token = makeToken(user.id, sessionId);
+      setAuthCookie(res, token);
       console.log('[Auth] Login:', user.email, '('+user.role+')', 'from', ip);
       return json(res, 200, { token, role: user.role, email: user.email, name: user.name||email.split('@')[0] });
       } catch(e) {
@@ -3537,6 +3633,7 @@ const server = http.createServer(async (req, res) => {
       user.activeSessionId = null;
       await saveDB('users');
     }
+    clearAuthCookie(res);
     return json(res, 200, { ok: true });
   }
 
@@ -3740,6 +3837,7 @@ const server = http.createServer(async (req, res) => {
       }
       await saveDB('users');
       const token = makeToken(user.id, sessionId);
+      setAuthCookie(res, token);
       console.log('[Auth] Discord login:', user.email, '(' + user.role + ')', 'from', ip);
       // The token travels in the URL FRAGMENT, never the query string — a
       // fragment is never sent to any server (this one included, on the next
@@ -3755,6 +3853,16 @@ const server = http.createServer(async (req, res) => {
   if (parts[0]==='auth' && parts[1]==='me' && method==='GET') {
     const user = getUser(req);
     if (!user) return json(res, 401, { error: 'Not authenticated' });
+    // initAuth() calls this route (with the Authorization header, from the
+    // token already in localStorage) on every single app load — which makes
+    // it the ideal place to also (re-)issue the fallback auth cookie (see
+    // setAuthCookie/getUser above) for anyone who logged in BEFORE the
+    // 2026-12-23 read-auth gate shipped and so never got one at login. Without
+    // this, those existing sessions would see exactly the handful of
+    // fetch() calls that don't attach the Authorization header start failing
+    // until they happened to log out and back in. With it, the very next
+    // page load silently fixes that for them — no re-login required.
+    setAuthCookie(res, makeToken(user.id, user.activeSessionId));
     return json(res, 200, { id: user.id, email: user.email, name: user.name||user.email.split('@')[0], role: user.role, approved: user.approved });
   }
 
@@ -3848,6 +3956,7 @@ const server = http.createServer(async (req, res) => {
   // GET /api/players/:name/decklist/:code below.
   if (parts[0]==='players' && !parts[1] && method==='GET') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view player profiles' });
+    if (rateLimitGate(req, res, 'players-list', 20, 60*1000)) return;
     const all = Object.values(db.players);
     if (url.searchParams.get('full') === '1') return json(res, 200, all);
     const trimmed = all.map(p => {
@@ -4056,6 +4165,7 @@ const server = http.createServer(async (req, res) => {
   // client passing it doesn't break.
   if (parts[0]==='batches' && !parts[1] && method==='GET') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot browse saved batches' });
+    if (rateLimitGate(req, res, 'batches-list', 20, 60*1000)) return;
     const list = Object.values(db.batches)
       // aliases included so client-side name matching (e.g. findOrPromptPlayer
       // during event CSV import) can actually see a profile's known aliases —
@@ -4120,6 +4230,11 @@ const server = http.createServer(async (req, res) => {
   // is the same data, pre-joined, in a single pass.
   if (parts[0]==='batches' && parts[1]==='all-full' && !parts[2] && method==='GET') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot browse saved batches' });
+    // This is the single heaviest route in the app by far (see the comment
+    // just below — several hundred MB, the complete system-wide dataset with
+    // full play-by-play) and basically the entire point of "sweep everything
+    // in one shot" scraping, so it gets the tightest limit of any route here.
+    if (rateLimitGate(req, res, 'batches-all-full', 4, 60*1000)) return;
     // STREAMED response. This used to build ONE combined JSON.stringify()
     // of every batch system-wide, then zlib.gzipSync() that whole buffer,
     // in one synchronous pass — fine when this was a few MB, but at
@@ -4208,6 +4323,11 @@ const server = http.createServer(async (req, res) => {
   // the id-scoped version of that same fix.
   if (parts[0]==='batches' && parts[1]==='bulk' && !parts[2] && method==='POST') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot browse saved batches' });
+    // Normally id-scoped to a handful of batches at a time (see the comment
+    // above), so this can afford a more generous budget than the true
+    // whole-dataset routes above — this just catches someone scripting
+    // repeated large `ids` arrays to reconstruct the full dataset piecemeal.
+    if (rateLimitGate(req, res, 'batches-bulk', 30, 60*1000)) return;
     return readBody(req, data => {
       const ids = Array.isArray(data.ids) ? data.ids.filter(Boolean) : [];
       const list = ids.map(id => db.batches[id]).filter(Boolean);
@@ -5683,6 +5803,7 @@ const server = http.createServer(async (req, res) => {
   // ── GET /api/gfwl — get all GFWL season data ─────────────────────────────────
   if (parts[0]==='gfwl' && !parts[1] && method==='GET') {
     if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view the GFWL Archive' });
+    if (rateLimitGate(req, res, 'gfwl-list', 20, 60*1000)) return;
     return json(res, 200, db.gfwl);
   }
 
@@ -7766,7 +7887,11 @@ const APP_URL = process.env.RAILWAY_PUBLIC_DOMAIN
 if (APP_URL) {
   setInterval(() => {
     const https = require('https');
-    https.get(APP_URL + '/api/batches', res => {
+    // Pings /api/health specifically — it's the one route built for exactly
+    // this (cheap, always public, no auth needed) — rather than /api/batches,
+    // which now requires a session (see the 2026-12-23 read-auth gate) and
+    // would otherwise just log a 401 here every 4 minutes for no reason.
+    https.get(APP_URL + '/api/health', res => {
       console.log('[keepalive] ping', res.statusCode);
     }).on('error', e => {
       console.warn('[keepalive] ping failed:', e.message);
