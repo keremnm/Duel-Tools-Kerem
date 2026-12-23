@@ -40966,16 +40966,16 @@ function loadAdminToolsSection(el) {
         'tag (GFWL, Uncle Mike, Format Library) is never overwritten.' +
       '</div>' +
       '<div style="font-size:12px;color:var(--dim);margin-top:8px;font-family:monospace">' +
-        'One replay per line: <b>replayId, player1, player2, eventCode, year, month</b> ' +
-        '(player1/player2 optional — leave blank to resolve them from the replay itself; ' +
-        'year/month optional, used only for recency sorting) — comma or tab separated; a ' +
-        'header row is fine and auto-skipped. Generated automatically by the ygo_watcher ' +
-        'script\'s Academy watcher from the AcademyReplays sheet — paste its output here, ' +
-        'or let the script drive this directly once a day by setting ' +
+        'One replay per line: <b>replayId, eventCode, year, month</b> ' +
+        '(year/month optional, used only for recency sorting) — comma or tab separated; a ' +
+        'header row is fine and auto-skipped. No player names needed — both sides are ' +
+        'resolved straight from the replay when this tool loads it. Generated automatically ' +
+        'by the ygo_watcher script\'s Academy watcher from the AcademyReplays sheet — paste ' +
+        'its output here, or let the script drive this directly once a day by setting ' +
         '"academy_import_enabled": true in its config.json.' +
       '</div>' +
     '</div>' +
-    '<textarea id="academy-import-input" placeholder="e.g.\n521132-88214256, , , ACADEMY-2026, 2026, 12\n1386360-88215105, , , ACADEMY-2026, 2026, 12" ' +
+    '<textarea id="academy-import-input" placeholder="e.g.\n88214256, ACADEMY-2026, 2026, 12\n88215105, ACADEMY-2026, 2026, 12" ' +
       'style="width:100%;min-height:100px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:8px;border-radius:6px;box-sizing:border-box;resize:vertical"></textarea>' +
     '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
       '<button id="academy-import-btn" class="btn-go" onclick="academyImportRun()" style="font-size:14px;padding:10px 18px">▶ Run Import</button>' +
@@ -42959,18 +42959,19 @@ function academyParseRows(text) {
     const raw = lines[i].trim();
     if (!raw) continue;
     const cells = raw.split(/\t|,/).map(s => s.trim());
-    // ygo_watcher always writes all 4 required columns — a line with fewer
-    // than 4 cells at all is either a malformed row or a short/garbled
-    // header, same tolerance dbLadderParseRows gives its own 6-column
-    // minimum. player1/player2 are the real DuelingBook usernames, already
-    // resolved from the replay by ygo_watcher's academy.py (2026-12-23
-    // redesign — this used to be discordNickname/discordUsername).
-    if (cells.length < 4) {
+    // 2026-12-23 reformat: player1/player2 were dropped entirely, both from the
+    // AcademyReplays sheet and from this format — they served no purpose here
+    // once the importer started resolving both real DuelingBook usernames
+    // itself (see academyImportRun() below), so ygo_watcher now only ever
+    // writes replayId, eventCode, year, month. Minimum 2 cells (replayId,
+    // eventCode); year/month are optional trailing cells, same tolerance
+    // dbLadderParseRows gives its own optional columns.
+    if (cells.length < 2) {
       if (i === 0) continue;
-      errors.push({ line: i + 1, raw, reason: 'Expected at least 4 columns (replayId, player1, player2, eventCode), got ' + cells.length });
+      errors.push({ line: i + 1, raw, reason: 'Expected at least 2 columns (replayId, eventCode), got ' + cells.length });
       continue;
     }
-    const [replayId, player1Raw, player2Raw, eventCodeRaw, yearRaw, monthRaw] = cells;
+    const [replayId, eventCodeRaw, yearRaw, monthRaw] = cells;
     const eventCode = (eventCodeRaw || '').trim();
     // A real row's eventCode always looks like "ACADEMY-<year>" when present
     // (the ygo_watcher script always writes one); a header's own cell text
@@ -42986,8 +42987,6 @@ function academyParseRows(text) {
     const month = (/^\d{1,2}$/.test(monthRaw) && +monthRaw >= 1 && +monthRaw <= 12) ? parseInt(monthRaw, 10) : null;
     rows.push({
       replayId,
-      player1: (player1Raw || '').trim(),
-      player2: (player2Raw || '').trim(),
       eventCode: eventCode || ('ACADEMY-' + new Date().getFullYear()),
       year, month,
       lineNo: i + 1,
@@ -43136,17 +43135,16 @@ async function academyImportRun() {
     const row = rows[i];
     statusEl.textContent = 'Processing ' + (i + 1) + '/' + rows.length + ' — replay ' + row.replayId + '…';
 
-    // 2026-12-23: the ygo_watcher scraper no longer resolves Player1/Player2
-    // itself (that round-trip was the single biggest source of bugs in this
-    // feature) — it only ever captures the bare replay id + metadata now, so
-    // these normally arrive blank. When blank, load the replay right here to
-    // read both real DuelingBook usernames directly — the same loadReplay()
-    // call flFetchAndParseReplay() makes a moment later anyway for the full
-    // play-by-play save (DuelingBook proxy caches successful results, so the
-    // second fetch below is effectively free). A non-blank player1/player2 is
-    // still honored as-is, so a manual one-off paste can skip this fetch.
-    let p1 = row.player1, p2 = row.player2;
-    if (!p1 || !p2) {
+    // 2026-12-23 reformat: player1/player2 no longer exist anywhere in this
+    // pipeline (not in the sheet, not in this pasted format) — the ygo_watcher
+    // scraper only ever captures the bare replay id + metadata, which was the
+    // single biggest source of bugs in this whole feature. Every row resolves
+    // both real DuelingBook usernames by loading the replay right here — the
+    // same loadReplay() call flFetchAndParseReplay() makes a moment later
+    // anyway for the full play-by-play save (DuelingBook proxy caches
+    // successful results, so the second fetch below is effectively free).
+    let p1, p2;
+    {
       let _idReplay;
       try {
         _idReplay = await loadReplay(row.replayId);
