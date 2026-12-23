@@ -40953,13 +40953,12 @@ function loadAdminToolsSection(el) {
         'watcher — a SEPARATE Discord server from goatworld.community\'s own ' +
         '"Slifer, Ra &amp; Obelisk" category, which is still tagged UM-ACAD as before). ' +
         'Unlike DB Ladder Scrape, <b>both</b> players in each replay are resolved ' +
-        'independently — matched against an existing profile\'s name or any of its ' +
-        'aliases by DuelingBook username (from the replay itself), Discord username, or ' +
-        'Discord nickname, in that priority order. Anyone who doesn\'t match an existing ' +
-        'profile is created as a new one right away — named by their Discord username ' +
-        '(falling back to nickname, then bare DB username), every other identifier saved ' +
-        'as an alias — rather than holding up the import; every profile created this way ' +
-        'is also added to the <b>Needs Review</b> list below so you can confirm it\'s ' +
+        'independently by their real DuelingBook username — read straight off the ' +
+        'replay itself when this tool loads it (ygo_watcher only captures the replay ' +
+        'id, not usernames) — matched against an existing profile\'s name or ' +
+        'any of its aliases. Anyone who doesn\'t match an existing profile is created as a ' +
+        'new one right away rather than holding up the import; every profile created this ' +
+        'way is also added to the <b>Needs Review</b> list below so you can confirm it\'s ' +
         'really a new player, view the replay to check, or merge it onto an existing ' +
         'profile instead if it isn\'t. Each replay is tagged <b>ACADEMY-&lt;year&gt;</b> ' +
         '(year = when the Discord message was actually posted); an already-saved replay ' +
@@ -40967,15 +40966,16 @@ function loadAdminToolsSection(el) {
         'tag (GFWL, Uncle Mike, Format Library) is never overwritten.' +
       '</div>' +
       '<div style="font-size:12px;color:var(--dim);margin-top:8px;font-family:monospace">' +
-        'One replay per line: <b>replayId, discordNickname, discordUsername, eventCode, ' +
-        'year, month</b> (year/month optional, used only for recency sorting) — comma or ' +
-        'tab separated; a header row is fine and auto-skipped. Generated automatically by ' +
-        'the ygo_watcher script\'s Academy watcher from the AcademyReplays sheet — paste ' +
-        'its output here, or let the script drive this directly once a day by setting ' +
+        'One replay per line: <b>replayId, player1, player2, eventCode, year, month</b> ' +
+        '(player1/player2 optional — leave blank to resolve them from the replay itself; ' +
+        'year/month optional, used only for recency sorting) — comma or tab separated; a ' +
+        'header row is fine and auto-skipped. Generated automatically by the ygo_watcher ' +
+        'script\'s Academy watcher from the AcademyReplays sheet — paste its output here, ' +
+        'or let the script drive this directly once a day by setting ' +
         '"academy_import_enabled": true in its config.json.' +
       '</div>' +
     '</div>' +
-    '<textarea id="academy-import-input" placeholder="e.g.\n521132-88214256, Jack.98, .jack98real, ACADEMY-2026, 2026, 12\n1386360-88215105, powerdrip, .powertrip666, ACADEMY-2026, 2026, 12" ' +
+    '<textarea id="academy-import-input" placeholder="e.g.\n521132-88214256, , , ACADEMY-2026, 2026, 12\n1386360-88215105, , , ACADEMY-2026, 2026, 12" ' +
       'style="width:100%;min-height:100px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:8px;border-radius:6px;box-sizing:border-box;resize:vertical"></textarea>' +
     '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
       '<button id="academy-import-btn" class="btn-go" onclick="academyImportRun()" style="font-size:14px;padding:10px 18px">▶ Run Import</button>' +
@@ -42959,17 +42959,18 @@ function academyParseRows(text) {
     const raw = lines[i].trim();
     if (!raw) continue;
     const cells = raw.split(/\t|,/).map(s => s.trim());
-    // ygo_watcher always writes all 4 required columns (nickname/username may
-    // be individually blank strings, but the commas are always there) — a
-    // line with fewer than 4 cells at all is either a malformed row or a
-    // short/garbled header, same tolerance dbLadderParseRows gives its own
-    // 6-column minimum.
+    // ygo_watcher always writes all 4 required columns — a line with fewer
+    // than 4 cells at all is either a malformed row or a short/garbled
+    // header, same tolerance dbLadderParseRows gives its own 6-column
+    // minimum. player1/player2 are the real DuelingBook usernames, already
+    // resolved from the replay by ygo_watcher's academy.py (2026-12-23
+    // redesign — this used to be discordNickname/discordUsername).
     if (cells.length < 4) {
       if (i === 0) continue;
-      errors.push({ line: i + 1, raw, reason: 'Expected at least 4 columns (replayId, discordNickname, discordUsername, eventCode), got ' + cells.length });
+      errors.push({ line: i + 1, raw, reason: 'Expected at least 4 columns (replayId, player1, player2, eventCode), got ' + cells.length });
       continue;
     }
-    const [replayId, discordNicknameRaw, discordUsernameRaw, eventCodeRaw, yearRaw, monthRaw] = cells;
+    const [replayId, player1Raw, player2Raw, eventCodeRaw, yearRaw, monthRaw] = cells;
     const eventCode = (eventCodeRaw || '').trim();
     // A real row's eventCode always looks like "ACADEMY-<year>" when present
     // (the ygo_watcher script always writes one); a header's own cell text
@@ -42985,8 +42986,8 @@ function academyParseRows(text) {
     const month = (/^\d{1,2}$/.test(monthRaw) && +monthRaw >= 1 && +monthRaw <= 12) ? parseInt(monthRaw, 10) : null;
     rows.push({
       replayId,
-      discordNickname: (discordNicknameRaw || '').trim(),
-      discordUsername: (discordUsernameRaw || '').trim(),
+      player1: (player1Raw || '').trim(),
+      player2: (player2Raw || '').trim(),
       eventCode: eventCode || ('ACADEMY-' + new Date().getFullYear()),
       year, month,
       lineNo: i + 1,
@@ -42995,20 +42996,18 @@ function academyParseRows(text) {
   return { rows, errors };
 }
 
-// Resolves ONE side of an Academy replay (poster or opponent) to an existing
-// profile, or creates a new one. `identifiers` is given in priority order
-// (DB username / Discord username first, Discord nickname last, per the
-// user's own spec) and every one is checked against both a profile's name
+// Resolves ONE side of an Academy replay to an existing profile, or creates a
+// new one. `identifiers` is a single-item array holding that side's real
+// DuelingBook username (2026-12-23 redesign: this used to carry a
+// DB-username/Discord-username/Discord-nickname priority chain, back when
+// Discord identity was the only thing available per side — now that
+// ygo_watcher resolves both real DB usernames up front via
+// fetch_replay_players(), there's only ever one identifier per side, but the
+// array shape is kept so this still composes the same way dbLadderResolveTarget's
+// own helpers do). The identifier is checked against both a profile's name
 // AND its aliases (via the same window._playerRegistry / batchIdByRegKey
 // lookup every other importer here uses) before falling back to a close-name
-// match (flFindMatchingProfileKeys, same as dbLadderResolveTarget) on the
-// highest-priority identifier only — checking a close-name match against up
-// to 3 different identifier strings would risk a flood of ambiguous
-// candidates, so only the single best one is tried that way. `reviewItems`
-// is the caller's accumulating review-list array (not written to storage
-// here — the caller decides when a whole run's worth of items is ready to
-// persist, same as how dbLadderImportRun's own created/attached counters
-// only get finalized into the status line at the very end).
+// match (flFindMatchingProfileKeys, same as dbLadderResolveTarget).
 async function academyResolveIdentity(identifiers, batchIdByRegKey, log, context) {
   const candidates = (identifiers || []).map(s => (s || '').trim()).filter(Boolean);
   for (const name of candidates) {
@@ -43137,45 +43136,44 @@ async function academyImportRun() {
     const row = rows[i];
     statusEl.textContent = 'Processing ' + (i + 1) + '/' + rows.length + ' — replay ' + row.replayId + '…';
 
-    let replayInfo;
-    try {
-      replayInfo = await loadReplay(row.replayId);
-    } catch (e) {
-      log('<span style="color:var(--red)">✗ ' + row.replayId + ': failed to load from DuelingBook (' + _escapeHtml(e.message) + ').</span>');
-      errorCount++;
-      continue;
+    // 2026-12-23: the ygo_watcher scraper no longer resolves Player1/Player2
+    // itself (that round-trip was the single biggest source of bugs in this
+    // feature) — it only ever captures the bare replay id + metadata now, so
+    // these normally arrive blank. When blank, load the replay right here to
+    // read both real DuelingBook usernames directly — the same loadReplay()
+    // call flFetchAndParseReplay() makes a moment later anyway for the full
+    // play-by-play save (DuelingBook proxy caches successful results, so the
+    // second fetch below is effectively free). A non-blank player1/player2 is
+    // still honored as-is, so a manual one-off paste can skip this fetch.
+    let p1 = row.player1, p2 = row.player2;
+    if (!p1 || !p2) {
+      let _idReplay;
+      try {
+        _idReplay = await loadReplay(row.replayId);
+      } catch (e) {
+        log('<span style="color:var(--red)">✗ ' + row.replayId + ': failed to load from DuelingBook (' + _escapeHtml(e.message) + ').</span>');
+        errorCount++;
+        continue;
+      }
+      if (_idReplay.timedOut || !_idReplay.player1 || !_idReplay.player2) {
+        log('<span style="color:var(--red)">✗ ' + row.replayId + ': could not read both players from this replay — skipped.</span>');
+        errorCount++;
+        continue;
+      }
+      p1 = _idReplay.player1;
+      p2 = _idReplay.player2;
     }
-    if (replayInfo.timedOut || !replayInfo.player1 || !replayInfo.player2) {
-      log('<span style="color:var(--red)">✗ ' + row.replayId + ': could not read both players from this replay — skipped.</span>');
-      errorCount++;
-      continue;
-    }
 
-    const p1 = replayInfo.player1, p2 = replayInfo.player2;
-    // Which side is the Discord poster? Honest heuristic, not a guarantee:
-    // does either DB username case-insensitively equal the poster's own
-    // captured Discord username or nickname? Academy posters' DB and Discord
-    // handles are very often the same or close (e.g. "Jack.98" posting as
-    // Jack.98, per the user's own screenshot). If neither side matches, we
-    // genuinely can't tell which is the poster — both sides still resolve
-    // correctly by DB username alone in that case, just without the extra
-    // Discord-identity credit on either side.
-    const posterIds = [row.discordUsername, row.discordNickname].map(s => (s || '').toLowerCase()).filter(Boolean);
-    const p1IsPoster = posterIds.includes((p1 || '').toLowerCase());
-    const p2IsPoster = posterIds.includes((p2 || '').toLowerCase());
-    const posterSide = (p1IsPoster && !p2IsPoster) ? 'p1' : (p2IsPoster && !p1IsPoster) ? 'p2' : null;
-
-    const p1Identifiers = [p1, posterSide === 'p1' ? row.discordUsername : null, posterSide === 'p1' ? row.discordNickname : null].filter(Boolean);
-    const p2Identifiers = [p2, posterSide === 'p2' ? row.discordUsername : null, posterSide === 'p2' ? row.discordNickname : null].filter(Boolean);
-
+    // Each side is resolved by its own real DB username directly — no "who
+    // posted it" guessing needed, since the replay itself names both sides.
     let resolvedP1, resolvedP2;
     try {
       if (dryRun) {
         resolvedP1 = { batchId: batchIdByRegKey[(p1 || '').toLowerCase()] || '(would create)', playerName: p1, aliases: [], created: !batchIdByRegKey[(p1 || '').toLowerCase()] };
         resolvedP2 = { batchId: batchIdByRegKey[(p2 || '').toLowerCase()] || '(would create)', playerName: p2, aliases: [], created: !batchIdByRegKey[(p2 || '').toLowerCase()] };
       } else {
-        resolvedP1 = await academyResolveIdentity(p1Identifiers, batchIdByRegKey, log, p1 + (posterSide === 'p1' ? ' — poster' : ''));
-        resolvedP2 = await academyResolveIdentity(p2Identifiers, batchIdByRegKey, log, p2 + (posterSide === 'p2' ? ' — poster' : ''));
+        resolvedP1 = await academyResolveIdentity([p1], batchIdByRegKey, log, p1);
+        resolvedP2 = await academyResolveIdentity([p2], batchIdByRegKey, log, p2);
       }
     } catch (e) {
       log('<span style="color:var(--red)">✗ ' + row.replayId + ': ' + _escapeHtml(e.message) + '</span>');
@@ -43191,7 +43189,6 @@ async function academyImportRun() {
           reviewItems.push({
             createdName: r.playerName, batchId: r.batchId, replayId: row.replayId,
             replayUrl: 'https://www.duelingbook.com/replay?id=' + row.replayId, vs: other,
-            discordNickname: row.discordNickname, discordUsername: row.discordUsername,
             createdAt: new Date().toISOString(),
           });
         }
@@ -43205,10 +43202,12 @@ async function academyImportRun() {
     // mirrors it onto the other side's profile automatically, and by this
     // point both sides' profiles already exist (resolved/created just
     // above), so the mirror succeeds even for a just-created opponent
-    // profile. Prefer the poster's side as primary when known.
-    const primary = posterSide === 'p2' ? resolvedP2 : resolvedP1;
-    const primaryName = posterSide === 'p2' ? p2 : p1;
-    const otherName = posterSide === 'p2' ? p1 : p2;
+    // profile. Player1 is always primary (arbitrary but consistent — there's
+    // no "poster side" distinction anymore now that both names come straight
+    // from the replay).
+    const primary = resolvedP1;
+    const primaryName = p1;
+    const otherName = p2;
     const eventLabel = row.eventCode;
 
     const _existingByCoreId = (existingReplayByCoreIdByBatch[primary.batchId] || {})[_replayCoreId(row.replayId)];
@@ -43318,7 +43317,6 @@ function renderAcademyReviewSection() {
       '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
         '<b style="color:var(--text)">' + _escapeHtml(it.createdName) + '</b>' +
         '<span style="color:var(--muted)">vs ' + _escapeHtml(it.vs || '?') + '</span>' +
-        (it.discordNickname ? '<span style="color:var(--dim)">Discord: ' + _escapeHtml(it.discordNickname) + (it.discordUsername ? ' (' + _escapeHtml(it.discordUsername) + ')' : '') + '</span>' : '') +
         '<a href="' + _escapeHtml(it.replayUrl) + '" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">🔗 View Replay</a>' +
       '</div>' +
       '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
