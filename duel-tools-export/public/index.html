@@ -7471,6 +7471,71 @@ function gfwlSeasonPlayerTeamMap(season) {
   return map;
 }
 
+// 2026-12-24, explicit bug report ("GFWL Teams not loading" — turned out to
+// be a real player, 563 matches/626 replays, whose Profile page's Teams
+// panel showed "No teams recorded" despite clearly being on a real roster):
+// root cause is that the Profile page's "GFWL Teams" panel has ALWAYS read
+// exclusively from the player registry's own gfwlTeams field — a field only
+// ever written at the moment someone is added to a roster through ONE
+// specific UI path (gfwlShowRosterEditModal's gfwlEnsurePlayerTeamTag). Any
+// other way a player ends up on a roster — bulk roster import/paste,
+// gfwlSyncRosters' own "auto-fill FROM profiles" direction (which can't fix
+// this either, since it reads the very same empty field), a season-wide
+// schedule/roster CSV, or a roster edited directly in the data — never
+// touches that field at all, so it silently drifts out of sync with the
+// REAL roster data forever, with nothing to ever re-sync it. Rather than
+// trying to plug every possible write path (there will always be another
+// one), this derives the authoritative answer the same way
+// gfwlInferRoundOpponent/Home's S10 coverage already do: scan every team's
+// ACTUAL roster, every season, via the same alias-aware
+// gfwlSeasonPlayerTeamMap this file already trusts elsewhere. Returns
+// [{season, team}] — same shape as the manually-tracked gfwlTeams array, so
+// it merges straight into the same renderProfileTeams() this feeds.
+function gfwlAllRosterTeamsForPlayer(player) {
+  const names = new Set([(player||'').toLowerCase()]);
+  const entry = gfwlRegistryEntryFor(player);
+  if (entry) {
+    if (entry.name) names.add(entry.name.toLowerCase());
+    (entry.aliases||[]).forEach(a => { if (a) names.add(a.toLowerCase()); });
+  }
+  const results = [];
+  Object.keys(_gfwlData||{}).forEach(season => {
+    const map = gfwlSeasonPlayerTeamMap(season);
+    for (const n of names) {
+      if (map[n]) { results.push({ season, team: map[n] }); return; }
+    }
+  });
+  return results;
+}
+
+// Merges the roster-derived (live, authoritative) team list with whatever's
+// manually recorded on the player's own profile (gfwlTeams) — roster data
+// wins when both exist for the same season (it reflects reality right now),
+// but a manual entry for a season with no roster data on file at all (an
+// older/archived season, or one whose roster was never digitized) is still
+// kept rather than silently dropped.
+function gfwlMergedProfileTeams(player, manualTeams) {
+  // 2026-12-24 defensive crash isolation: this is brand new code running
+  // against real-world roster data shapes it hasn't all been exercised
+  // against yet. It's called directly inline inside renderProfileTeams(...)
+  // calls in openProfile(), with no surrounding try/catch — if it threw for
+  // some unanticipated roster shape, that would kill not just the Teams
+  // render but EVERYTHING openProfile does after that point (matches,
+  // decklists, ELO, aliases...), which would look exactly like "even more
+  // isn't loading now." Never let a derivation failure here cost more than
+  // the Teams panel falling back to just the manually-recorded list.
+  try {
+    const rosterTeams = gfwlAllRosterTeamsForPlayer(player);
+    const bySeasonKey = s => (typeof gfwlNormalizeSeason === 'function' ? gfwlNormalizeSeason(s) : (s||'').toUpperCase());
+    const covered = new Set(rosterTeams.map(t => bySeasonKey(t.season)));
+    const manualOnly = (manualTeams||[]).filter(t => !covered.has(bySeasonKey(t.season)));
+    return [...rosterTeams, ...manualOnly];
+  } catch (e) {
+    console.warn('[gfwlMergedProfileTeams] roster derivation failed, falling back to manual list only:', e && e.message);
+    return manualTeams || [];
+  }
+}
+
 // Figures out which OTHER team a set of round-tagged replays for `teamName`
 // were actually played against, so stray/mistagged replays (a scrimmage, a
 // copy-pasted label, cross-season leftovers) can be told apart from a real
@@ -17496,8 +17561,14 @@ function _rpsAnalysisByMatchupHtml(playerName) {
     .filter(x => x.stats && x.stats.rpsTotal > 0)
     .sort((a,b) => b.stats.rpsTotal - a.stats.rpsTotal);
   if (!rows.length) return '';
-  let html = '<div style="font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px">RPS Win% by Matchup</div>';
-  html += '<table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:11px">';
+  // 2026-12-24, explicit request ("this should also be collapseable and
+  // collapsed by default"): this table can run to dozens of opponent-deck
+  // rows for a veteran player, so it's now behind a native <details> —
+  // same pattern already used elsewhere in this file for exactly this kind
+  // of "long list, collapsed by default" case — rather than always-expanded.
+  let html = '<details>';
+  html += '<summary style="font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;cursor:pointer;margin-bottom:6px">RPS Win% by Matchup <span style="color:var(--muted);text-transform:none;letter-spacing:normal">(' + rows.length + ' opponent deck' + (rows.length===1?'':'s') + ')</span></summary>';
+  html += '<table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:11px;margin-top:6px">';
   html += '<thead><tr style="color:var(--muted);text-align:right">' +
     '<th style="text-align:left;padding:3px 6px;font-weight:normal">Opponent Deck</th>' +
     '<th style="padding:3px 6px;font-weight:normal" title="Won the Game 1 RPS sequence">RPS W%</th>' +
@@ -17513,6 +17584,7 @@ function _rpsAnalysisByMatchupHtml(playerName) {
       `</tr>`;
   });
   html += '</tbody></table>';
+  html += '</details>';
   return html;
 }
 
@@ -36732,7 +36804,7 @@ async function saveTeamEntry() {
     document.getElementById('team-season-inp').value = '';
     document.getElementById('team-name-inp').value   = '';
     document.getElementById('add-team-form').style.display = 'none';
-    renderProfileTeams(player, window._playerRegistry[key].gfwlTeams);
+    renderProfileTeams(player, gfwlMergedProfileTeams(player, window._playerRegistry[key].gfwlTeams));
     st('Team saved', 'var(--green)');
   } catch(e) {
     console.error('[saveTeamEntry] Failed:', e.message);
@@ -36878,7 +36950,7 @@ async function deleteTeamEntry(player, entry) {
     });
     if (!r.ok) { const body = await r.json().catch(()=>({})); throw new Error(body.error || `HTTP ${r.status}`); }
     if (reg) reg.gfwlTeams = teams;
-    renderProfileTeams(player, teams);
+    renderProfileTeams(player, gfwlMergedProfileTeams(player, teams));
     st('Team removed', 'var(--green)');
   } catch(e) {
     console.error('[deleteTeamEntry] Failed:', e.message);
@@ -37334,9 +37406,21 @@ async function openProfile(player, batches, records, skipPushState) {
   // cheap, idempotent re-render (covers the rare case where something
   // mutates the registry's gfwlTeams during the batch-resolution gap); it
   // is no longer what was causing the delay.
+  //
+  // 2026-12-24, follow-up report ("teams still not loading" — a real veteran
+  // player, 563 matches, showing "No teams recorded"): the manually-tracked
+  // gfwlTeams field above only ever gets written by ONE specific roster-add
+  // UI path (see gfwlAllRosterTeamsForPlayer's own comment for the full
+  // explanation) and silently drifts out of sync with the real roster data
+  // for anyone added any other way. Loading GFWL data here and merging in
+  // the live, roster-derived teams (gfwlMergedProfileTeams) fixes this at
+  // the actual source instead of the manual field alone.
+  if (!Object.keys(_gfwlData).length) { try { await gfwlEnsureDataLoaded(); } catch (e) {} }
+  if (_myProfileGen !== _profileOpenGen) return; // superseded while awaiting GFWL data
   renderProfileTeams(player, (() => {
     const _early = gfwlRegistryEntryFor(player);
-    return _early ? (_early.gfwlTeams || _early.teams || []) : [];
+    const _manual = _early ? (_early.gfwlTeams || _early.teams || []) : [];
+    return gfwlMergedProfileTeams(player, _manual);
   })());
 
   // Resolve full batch data for exactly THIS player's batches — ALWAYS,
@@ -37638,9 +37722,11 @@ async function openProfile(player, batches, records, skipPushState) {
   renderProfileTags(player, _profileEntry ? (_profileEntry.tags||[]) : []);
   renderProfileEloBadges(player);
 
-  // Teams — check gfwlTeams (server key) and teams (legacy)
+  // Teams — check gfwlTeams (server key) and teams (legacy), merged with the
+  // live roster-derived list (see gfwlMergedProfileTeams's own comment on
+  // the hoisted render above for why the manual field alone isn't enough).
   const _teamList = _profileEntry ? (_profileEntry.gfwlTeams || _profileEntry.teams || []) : [];
-  renderProfileTeams(player, _teamList);
+  renderProfileTeams(player, gfwlMergedProfileTeams(player, _teamList));
   // Sync eventDecklists from registry into _playerRegistry for getEventDecks to find
   if (_profileEntry && Array.isArray(_profileEntry.eventDecklists) && _profileEntry.eventDecklists.length) {
     if (!window._playerRegistry) window._playerRegistry = {};
