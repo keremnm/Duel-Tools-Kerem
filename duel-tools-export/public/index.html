@@ -429,6 +429,17 @@ select{cursor:pointer}
    always stays at 10 columns. */
 .card-grid.sm .cth{max-width:60px;margin:0 auto}
 .card-grid.lg .cth{max-width:130px;margin:0 auto}
+/* 2026-12-24, explicit request ("cards are just slightly too big, make them
+   smaller so there never is a need to scroll here... adjust card size to
+   avoid scrolling if there is more cards. remember always show rows of 10
+   max") — Deck Viewer's own auto-fit mode, applied on top of whichever S/M/D
+   size is active, via a per-render computed CSS var rather than a fixed
+   class like .sm/.lg (the cap has to vary by how many rows this specific
+   match needs, not be one fixed number for every match). Columns stay fixed
+   at 10 either way (.card-grid's own base rule) — this only ever caps each
+   card SMALLER than that, never larger, so it can't make a big-count match
+   row-wrap wider than 10. See fitDeckViewerGrid.*/
+.card-grid.dv-fit .cth{max-width:var(--dv-fit-w);margin:0 auto}
 
 /* Study page tile grids — scoped override, doesn't touch the shared rule
    above. The Study page's own container has no sidebar/max-width (it needs
@@ -1907,15 +1918,27 @@ select{cursor:pointer}
                quick toggles (labels match that page's wording per the
                user's "for academy- or ladder-" clarification). This whole
                group carries the single margin-left:auto now instead of the
-               Export button, so it's what gets pushed to the right edge. -->
-          <div id="profile-filter-quick-row" style="margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <label title="Include ACADEMY- events in this player's stats. On by default." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--green);font-family:monospace;cursor:pointer;white-space:nowrap">
+               Export button, so it's what gets pushed to the right edge.
+
+               2026-12-24 follow-up ("make datafilter button more EASIER To
+               see, it should draw my eyes to it"): a plain muted-outline
+               pill the same size as everything else around it was exactly
+               the problem -- the button got circled in a screenshot because
+               it blended in. Wrapped the whole cluster in a lightly tinted/
+               bordered pocket so it reads as one unit, and restyled the
+               Data Filter control itself as a solid amber button (same
+               solid-fill/bold-text treatment "Load into Analyzer" already
+               uses to read as the important action it is) instead of a thin
+               outlined label, with a persistent glow so it doesn't need a
+               hover to stand out. -->
+          <div id="profile-filter-quick-row" style="margin-left:auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:rgba(255,194,77,0.08);border:1px solid var(--amber);border-radius:9px;padding:6px 10px 6px 14px">
+            <label title="Include ACADEMY- events in this player's stats. On by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--green);font-family:monospace;cursor:pointer;white-space:nowrap">
               <input type="checkbox" id="profile-quick-academy-cb" onchange="setProfileIncludeAcademy(this.checked)"/> Academy-
             </label>
-            <label title="Include DB Ladder (casual DuelingBook ladder) matches in this player's stats. Off by default." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--blue);font-family:monospace;cursor:pointer;white-space:nowrap">
+            <label title="Include DB Ladder (casual DuelingBook ladder) matches in this player's stats. Off by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--blue);font-family:monospace;cursor:pointer;white-space:nowrap">
               <input type="checkbox" id="profile-quick-ladder-cb" onchange="setProfileIncludeDbLadder(this.checked)"/> Ladder-
             </label>
-            <span id="deckdata-filter-label" style="font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap;padding:6px 12px;border:1px solid var(--border);border-radius:6px" onclick="openProfileFilterModal()">&#9660; Data Filter</span>
+            <span id="deckdata-filter-label" style="font-size:13px;font-weight:bold;letter-spacing:.03em;color:#050508;background:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap;padding:8px 18px;border-radius:7px;box-shadow:0 0 10px rgba(255,194,77,0.55);transition:box-shadow .15s,transform .15s" onclick="openProfileFilterModal()" onmouseenter="this.style.transform='translateY(-1px)'" onmouseleave="this.style.transform='none'">&#9660; DATA FILTER</span>
           </div>
           <button onclick="exportPlayerXLSX(_activeProfile?.player)" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:6px 12px;border-radius:6px;cursor:pointer" title="Export to Excel">⬇ Export</button>
           <button onclick="deleteProfileFromServer()" id="profile-delete-btn" style="display:none;background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:6px 12px;border-radius:6px;cursor:pointer" title="Admin only: permanently deletes this player's registry entry and every batch/replay of theirs from the server">🗑 Delete Profile</button>
@@ -3616,13 +3639,28 @@ async function loadEventDates() {
 // user — a 404 (event not on FL), 401 (token expired) or network hiccup
 // here just means the date stays unlearned for now, exactly as before this
 // existed.
+// 2026-12-24 follow-up ("like we should know when these events occurred, we
+// have saved the dates of eventIDs to storage"): this function already IS
+// the mechanism that learns an event's date from Format Library and writes
+// it into the shared server-side eventDates catalog -- but it was only ever
+// wired into the replay-import flows below (New Batch / Add to Existing
+// Batch / bulk import), never into the Profile "Event Decklists" panel's own
+// manual "+ Add row"/renderEventDecks path. A decklist added there for an
+// event code Format Library knows about (GFWC2026, TGFC08, ...) that never
+// happened to also come in through a batch import never got its date
+// learned, so it sat in the "Other" bucket forever even though the date was
+// genuinely just a lookup away. Now returns the inner promise (previously
+// discarded) so a caller that cares when the learn attempt actually finishes
+// -- renderEventDecks, to re-render once a real date lands -- can chain off
+// it; every existing fire-and-forget caller is unaffected by also getting a
+// promise back that it never looks at.
 function learnUnknownEventDates(codes, playerHint) {
   if (!isMinerRole(_userRole)) return; // endpoint is miner-gated; skip the doomed calls
   const unknown = [...new Set((codes||[]).filter(Boolean).map(c => String(c).toUpperCase().trim()))]
     .filter(c => c && !/^S\d+$/i.test(c) && c !== 'LADDER' && c !== 'ACAD' && !getEventDate(c));
   if (!unknown.length) return;
   const player = playerHint || '';
-  (async () => {
+  return (async () => {
     let any = false;
     for (const code of unknown) {
       try {
@@ -3631,7 +3669,8 @@ function learnUnknownEventDates(codes, playerHint) {
       } catch(e) {}
       await new Promise(res => setTimeout(res, 300)); // same polite pacing as the existing FL import loops
     }
-    if (any) loadEventDates();
+    if (any) await loadEventDates();
+    return any;
   })();
 }
 
@@ -18251,6 +18290,45 @@ async function buildGrid(container, cards, cardSize, showOpp, gameLabelFn) {
   container.appendChild(grid);
 }
 
+// 2026-12-24, explicit request ("cards are just slightly too big, make them
+// smaller so there never is a need to scroll here. it should adjust card
+// size to avoid scrolling if there is more cards. remember always show rows
+// of 10 max") — scoped to Deck Viewer's own renderMatchDisplay/refreshCards
+// (the two call sites that pass `scrollEl`), not every buildGrid() consumer.
+// Shrinks a just-built `.card-grid`'s cards, via the --dv-fit-w CSS var +
+// .dv-fit class (see that class's own CSS comment), just enough that the
+// grid's full height fits inside `scrollEl`'s visible area without needing
+// to scroll. The column count itself never changes — still the fixed 10 from
+// .card-grid's base rule — so "always show rows of 10 max" holds regardless
+// of how small the cards get. Only ever shrinks, never grows a card past
+// whatever the active S/M/D size already gives it, and never shrinks below a
+// sane legibility floor -- a match big enough to blow through even that
+// floor is left scrollable rather than reduced to illegible postage stamps.
+// `grid` must already be attached to the live DOM (see both call sites'
+// comments) -- getBoundingClientRect() on a detached element is all zeros.
+function fitDeckViewerGrid(scrollEl, grid, tileCount) {
+  if (!tileCount || !grid || !scrollEl) return;
+  const firstTile = grid.querySelector('.cth');
+  if (!firstTile) return;
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const gridRect = grid.getBoundingClientRect();
+  const tileRect = firstTile.getBoundingClientRect();
+  if (!tileRect.width || !gridRect.height) return;
+  const availableBelow = scrollRect.bottom - gridRect.top;
+  if (gridRect.height <= availableBelow + 1) return; // already fits -- nothing to shrink
+  const rows = Math.ceil(tileCount / 10);
+  const gap = 6; // .card-grid{gap:6px}
+  const naturalCardHeight = (gridRect.height - (rows - 1) * gap) / rows;
+  if (naturalCardHeight <= 0) return;
+  const targetCardHeight = (availableBelow - (rows - 1) * gap) / rows;
+  const MIN_CARD_HEIGHT = 46; // below this a card's art/text stops being useful at all
+  const clampedTargetHeight = Math.max(MIN_CARD_HEIGHT, targetCardHeight);
+  const scale = clampedTargetHeight / naturalCardHeight;
+  if (scale >= 0.98) return; // not worth a near-1.0 "shrink"
+  grid.style.setProperty('--dv-fit-w', (tileRect.width * scale) + 'px');
+  grid.classList.add('dv-fit');
+}
+
 // ── Deck type classify helper ─────────────────────────────────────────────────
 function classifyFromCards(cards) {
   if (!cards||!cards.length) return null;
@@ -19949,8 +20027,13 @@ async function renderMatchDisplay(m) {
       entBlock.appendChild(entHdr);
       const entBody=document.createElement('div'); entBody.className='game-body';
       const entGrid=document.createElement('div');
-      await buildGrid(entGrid, showCards, _currentCardSize, _showOpp, c => cardGameSeenLabel(c.name, m.games, _showOpp));
+      // Attach to the live DOM BEFORE buildGrid populates it (and before
+      // measuring) -- fitDeckViewerGrid below needs real layout/getBoundingClientRect
+      // numbers, which a detached element can't give.
       entBody.appendChild(entGrid); entBlock.appendChild(entBody); content.appendChild(entBlock);
+      await buildGrid(entGrid, showCards, _currentCardSize, _showOpp, c => cardGameSeenLabel(c.name, m.games, _showOpp));
+      const entCardGrid = entGrid.querySelector('.card-grid');
+      if (entCardGrid) fitDeckViewerGrid(content, entCardGrid, showCards.reduce((s,c)=>s+(c.displayCount||1),0));
     }
 
     // Per-game sections — only the one matching the active Game N toggle,
@@ -19984,10 +20067,14 @@ async function renderMatchDisplay(m) {
       const plbl=document.createElement('div'); plbl.className='player-lbl';
       plbl.innerHTML=`<span class="pname">${_showOpp?(m.oppName||'Opponent'):player}</span><span class="pcnt">${gameCards.length} unique cards</span>`;
       const gGrid=document.createElement('div');
-      await buildGrid(gGrid, gameCards, _currentCardSize, _showOpp);
       gBody.appendChild(plbl); gBody.appendChild(gGrid);
       gBlock.appendChild(gHdr); gBlock.appendChild(gBody);
+      // Attach before building/measuring -- see the matching comment on the
+      // Entire Match grid above.
       content.appendChild(gBlock);
+      await buildGrid(gGrid, gameCards, _currentCardSize, _showOpp);
+      const gCardGrid = gGrid.querySelector('.card-grid');
+      if (gCardGrid) fitDeckViewerGrid(content, gCardGrid, gameCards.reduce((s,c)=>s+(c.displayCount||1),0));
     }
   }
 
@@ -35895,6 +35982,21 @@ async function openProfile(player, batches, records, skipPushState) {
   if (_pvMatchupEarly) _pvMatchupEarly.style.opacity = '0.35';
   await new Promise(res => requestAnimationFrame(res));
 
+  // 2026-12-24, explicit bug report ("teams not loading"): everything below
+  // (GFWL Teams, aliases, tags) reads window._playerRegistry[player] DIRECTLY
+  // without ever waiting for the background registry fetch
+  // (initApp()'s window._playerRegistryReady) to finish. A profile opened
+  // before that fetch resolves -- most likely right after login/page load,
+  // or a direct deep link into /profile/<name> -- silently saw an empty/
+  // undefined registry entry and rendered "No teams recorded." (and no
+  // aliases/tags) for a player who actually has that data, with nothing
+  // re-rendering once the registry arrived a moment later. Awaiting it here
+  // (same pattern academyReviewSearchInput already uses) costs nothing once
+  // the registry has already loaded -- the normal case, since initApp kicks
+  // this off immediately on login -- and only actually waits in the genuine
+  // race.
+  if (window._playerRegistryReady) { try { await window._playerRegistryReady; } catch (e) {} }
+
   // Resolve full batch data for exactly THIS player's batches — ALWAYS,
   // freshly, every time a profile is opened. This used to branch into a
   // "fast path" that reused whatever _matches/_activeBatch were already in
@@ -36700,8 +36802,16 @@ function updateFilterLabel(allKeys) {
   // so there's still a quick visual "something is filtered" signal.
   const isDefault = (_profileFilterSelected === null || _profileFilterSelected.size === allKeys.length)
     && _profileIncludeAcademy && !_profileIncludeDbLadder;
-  label.textContent = '\u25bc Data Filter';
-  label.style.color = isDefault ? 'var(--muted)' : 'var(--green)';
+  label.textContent = '\u25bc DATA FILTER';
+  // 2026-12-24 follow-up ("make datafilter button more EASIER to see, it
+  // should draw my eyes to it"): this is now a solid-fill button (matching
+  // "Load into Analyzer"'s treatment) instead of a thin muted-outline label,
+  // so the "something is filtered" signal below switches the FILL/glow color
+  // (amber=default, green=a non-default filter or either source toggle is
+  // actually active) rather than just text color -- plain colored text on
+  // its own solid background wouldn't read at all.
+  label.style.background  = isDefault ? 'var(--amber)' : 'var(--green)';
+  label.style.boxShadow   = isDefault ? '0 0 10px rgba(255,194,77,0.55)' : '0 0 10px rgba(0,255,160,0.55)';
   // Keep the header's quick Academy-/Ladder- checkboxes in step with live
   // state every time this runs (profile open, Select All/Clear All, a year
   // checkbox, or either source toggle) -- this is the one choke point every
@@ -36783,7 +36893,23 @@ function refreshProfileStatChips() {
     totalReplays = batches.reduce((s,b)=>(s+(b.replays||[]).length),0);
     batchCount = batches.length;
   }
-  const label = _cActive ? ' (' + [..._profileFilterSelected].join(', ') + ')' : '';
+  // 2026-12-24, explicit request: this used to spell out literally every
+  // selected year/season key -- "Matches (2025, 2024, 2026, S7, S8, S9, S1,
+  // S2, S3, S4, S5, S10)" -- which is an unreadable wall of text the moment
+  // the default pre-2024 filter (or any custom one) is active. Reduce it to
+  // just the lowest calendar year actually selected (a GFWL season code
+  // resolves to a year via gfwlSeasonToYear, same mapping used everywhere
+  // else for this) plus a pointer to the modal for the real breakdown, e.g.
+  // "Matches (2025+ · click Data Filter to see more)".
+  let label = '';
+  if (_cActive) {
+    const selYears = [..._profileFilterSelected]
+      .map(k => isGFWLSeason(k) ? parseInt(gfwlSeasonToYear(k), 10) : parseInt(k, 10))
+      .filter(n => !isNaN(n));
+    label = selYears.length
+      ? ' (' + Math.min(...selYears) + '+ · click Data Filter to see more)'
+      : ' (Filtered · click Data Filter to see more)';
+  }
 
   chips.innerHTML = '';
   [
@@ -36792,10 +36918,14 @@ function refreshProfileStatChips() {
     [WR+'%', 'Win Rate', WR>=50?'var(--green)':'var(--red)'],
     [batchCount, 'Batches', 'var(--muted)'],
     [totalReplays, 'Replays', 'var(--muted)'],
-  ].forEach(([v,l,col]) => {
+  ].forEach(([v,l,col], i) => {
     const ch = document.createElement('div');
     ch.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:9px;padding:10px 16px;min-width:90px';
     ch.innerHTML = `<span style="font-size:20px;font-weight:bold;color:${col};display:block;line-height:1.2;margin-bottom:2px">${v}</span><span style="font-size:11px;color:var(--muted)">${l}</span>`;
+    // The Matches chip is the one that can carry the "click Data Filter to
+    // see more" hint -- make the whole chip clickable straight to the same
+    // modal the hint refers to when that hint is actually showing.
+    if (i === 0 && label) { ch.style.cursor = 'pointer'; ch.title = 'Click to open the Data Filter'; ch.onclick = () => openProfileFilterModal(); }
     chips.appendChild(ch);
   });
 }
@@ -37433,18 +37563,30 @@ async function propagateDecklistTypesToReplays(player, decklists) {
 function getEventDecks(player) {
   // Always return a copy to avoid stale reference mutations
   const key = player.toLowerCase();
+  // 2026-12-24: filter out any stray/corrupted entry with no real event code,
+  // right here at the one place every consumer of this data reads through --
+  // a screenshot showed a decklist row rendering as the literal text
+  // "undefined" (that exact string, not just a missing/falsy code -- some
+  // write path actually stored it; flImportYdkForProfile already had its own
+  // local `d.code && d.code !== 'undefined'` guard for exactly this, it just
+  // never got applied anywhere else that reads this same data). 0 replays,
+  // can't be searched/sorted/dated, nothing a user could do with it but
+  // delete it -- so every caller (renderEventDecks, the Format Library YDK
+  // sweep, the manual Save form's duplicate-code check) now sees a clean
+  // list with no need to each remember this guard separately.
+  const _clean = list => (list||[]).filter(d => d && d.code && d.code !== 'undefined');
   if (window._playerRegistry && window._playerRegistry[key] && Array.isArray(window._playerRegistry[key].eventDecklists) && window._playerRegistry[key].eventDecklists.length) {
-    return [...window._playerRegistry[key].eventDecklists];
+    return _clean(window._playerRegistry[key].eventDecklists);
   }
   if (_activeBatch && _activeBatch.player === player && Array.isArray(_activeBatch.eventDecklists) && _activeBatch.eventDecklists.length) {
-    return [..._activeBatch.eventDecklists];
+    return _clean(_activeBatch.eventDecklists);
   }
   if (_activeProfile && _activeProfile.player === player) {
     for (const b of (_activeProfile.batches||[])) {
-      if (Array.isArray(b.eventDecklists) && b.eventDecklists.length) return [...b.eventDecklists];
+      if (Array.isArray(b.eventDecklists) && b.eventDecklists.length) return _clean(b.eventDecklists);
     }
   }
-  try { return JSON.parse(localStorage.getItem('edl_' + player) || '[]'); } catch(e) { return []; }
+  try { return _clean(JSON.parse(localStorage.getItem('edl_' + player) || '[]')); } catch(e) { return []; }
 }
 async function saveEventDecks(player, list) {
   // CRITICAL: this does a full-array replace server-side (PATCH .../aliases
@@ -37535,7 +37677,18 @@ function renderEventDecks(player, batches, records) {
   const oldSel = document.getElementById('edl-year-filter');
   if (oldSel) oldSel.remove();
 
-  const decks = getEventDecks(player);
+  // 2026-12-24: defensively drop any decklist entry with no real event code
+  // -- a stray/corrupted row (0 replays, rendering as the literal text
+  // "undefined") spotted in a screenshot. flImportYdkForProfile already had
+  // to guard against this exact same thing (`d.code && d.code !== 'undefined'`
+  // -- that string check matters: some write path stored the literal text
+  // "undefined", not just a missing/falsy value, so a plain `d.code` truthy
+  // check alone wouldn't catch it), but this main render path never got the
+  // same guard, so the row still showed up here. It can't be searched,
+  // sorted, or dated, and there's nothing a user could do with it besides
+  // delete it, so it's filtered out of the list entirely rather than
+  // rendered as a dead row.
+  const decks = getEventDecks(player).filter(d => d && d.code && d.code !== 'undefined');
 
   // Search filter — 2026-12-24, explicit request: "you should be able to
   // search for event code, deck type, year" -- previously only matched
@@ -37564,15 +37717,71 @@ function renderEventDecks(player, batches, records) {
   // front, so both search matching and year-folder grouping share the same
   // values instead of re-deriving them twice (and possibly disagreeing).
   const deckMeta = new Map();
+  const _unresolvedCodes = [];
   sorted.forEach(deck => {
     const taggedReplays = records.filter(r => (r.eventLabel||'').toUpperCase() === deck.code);
     const deckTypes = taggedReplays.map(r => r.myDeck).filter(Boolean);
     const autoType = deckTypes.length ? deckTypes.sort((a,b)=>deckTypes.filter(x=>x===b).length-deckTypes.filter(x=>x===a).length)[0] : null;
     const effectiveType = deck.deckTypeOverride || autoType;
     const d = getEventDate(deck.code);
-    const year = d ? d.slice(0,4) : null;
+    let year = d ? d.slice(0,4) : null;
+    // 2026-12-24, explicit bug report ("GFC26, TGFC08, GFWC2026 are all from
+    // format library and the date can be found there... unsure why they
+    // would be labeled as undated"): getEventDate(deck.code) only checks the
+    // server-synced eventDates catalog + the static fallback table -- an
+    // event whose date was never actually LEARNED from Format Library yet
+    // (nothing had called learnUnknownEventDates for it -- see the new hook
+    // right after this loop) genuinely isn't in either one, so this came
+    // back null even though FL itself has always had the real date. Two
+    // fallbacks before giving up and bucketing it as "Other": (1) if any of
+    // this deck's own tagged replays already resolved a year some other way
+    // (getRecordYear also checks a manually-set yearOverride), trust that
+    // instead of leaving a perfectly dateable decklist undated; (2) if the
+    // event code itself literally contains a 4-digit year (GFWC2026 is
+    // exactly this case), use that directly. Neither of these replaces
+    // actually learning the real date below -- they're just so this
+    // decklist doesn't sit in "Other" in the meantime, and once the learn
+    // call lands a real date, getEventDate(deck.code) will start returning
+    // it directly and these fallbacks won't even be reached for it again.
+    if (!year && taggedReplays.length) {
+      const replayYears = taggedReplays.map(r => getRecordYear(r)).filter(Boolean);
+      if (replayYears.length) {
+        const counts = {};
+        replayYears.forEach(y => counts[y] = (counts[y]||0)+1);
+        year = Object.keys(counts).sort((a,b)=>counts[b]-counts[a])[0];
+      }
+    }
+    if (!year) {
+      // No \b word-boundary here on purpose -- "GFWC2026" is one unbroken
+      // alphanumeric run, so there's never a boundary between the letters
+      // and the digits for \b to match on. Anchored to the END of the code
+      // instead (event codes that embed a literal year put it last, same
+      // convention _STATIC_EVENT_DATES already keys off of) so a 2-digit
+      // tail like "TGFC08"/"GFC26" (a real, just-not-yet-learned FL event,
+      // not a literal year) is correctly left for the learn-date hook below
+      // rather than misread as the year 2008/2026.
+      const yearInCode = (deck.code||'').match(/(19|20)\d{2}$/);
+      if (yearInCode) year = yearInCode[0];
+    }
+    if (!d) _unresolvedCodes.push(deck.code);
     deckMeta.set(deck.code, { taggedReplays, deckType: autoType, effectiveType, year });
   });
+
+  // Ask Format Library for the real date of any event code above that the
+  // eventDates catalog doesn't already know, same mechanism (and same
+  // miner-role gate) the New Batch/Add to Existing Batch/bulk-import flows
+  // already use -- just not previously wired into this panel. _edlLearnAttempted
+  // dedupes across re-renders of this same panel (filter typing, deck-type
+  // edits, etc.) so an event FL genuinely doesn't have isn't re-requested on
+  // every single render.
+  const _learnCandidates = _unresolvedCodes.filter(c => !_edlLearnAttempted.has(c));
+  if (_learnCandidates.length) {
+    _learnCandidates.forEach(c => _edlLearnAttempted.add(c));
+    const learnPromise = learnUnknownEventDates(_learnCandidates, player);
+    if (learnPromise && typeof learnPromise.then === 'function') {
+      learnPromise.then(any => { if (any) renderEventDecks(player, batches, records); });
+    }
+  }
 
   el.innerHTML = '';
 
@@ -37652,6 +37861,13 @@ function renderEventDecks(player, batches, records) {
 // through (deck type edits, YDK imports, search input, etc).
 let _edlOpenYears = new Set();
 
+// 2026-12-24: dedupes Format Library "learn this event's date" attempts
+// (see the hook in renderEventDecks above) across re-renders of this same
+// panel, same not-reset-per-profile reasoning as _edlOpenYears above -- a
+// code FL genuinely has no record of (or that fails for a transient reason)
+// shouldn't get re-requested on every keystroke in the search box.
+let _edlLearnAttempted = new Set();
+
 // One EVENT DECKLISTS row's markup, extracted out of renderEventDecks so the
 // same row can be built for the "recent 10" flat list, inside a collapsed
 // year folder, or in a search-result list, without three copies of this
@@ -37670,6 +37886,22 @@ function buildEventDeckRow(deck, meta, player, batches, records) {
     codeSpan.style.cssText = 'font-weight:bold;color:var(--amber);font-family:monospace;font-size:12px;min-width:0;white-space:nowrap';
     codeSpan.textContent = '🏆 '+deck.code;
     row.appendChild(codeSpan);
+
+    // Year — 2026-12-24, explicit request ("it should display the year the
+    // decklist is also from"): this was computed into `meta.year` (via
+    // getEventDate) for the search/year-folder grouping above but never
+    // actually SHOWN on the row itself -- only the folder header showed a
+    // year, and the "recent 10" flat rows (and a row inside a folder, if you
+    // opened it) showed none at all. meta can be absent if this row is ever
+    // built without a precomputed meta (defensive only -- renderEventDecks
+    // always passes one), so fall back to resolving it directly.
+    const rowYear = (meta && meta.year) || (getEventDate(deck.code)||'').slice(0,4) || null;
+    if (rowYear) {
+      const yearSpan = document.createElement('span');
+      yearSpan.style.cssText = 'font-size:10px;color:var(--muted);font-family:monospace;white-space:nowrap';
+      yearSpan.textContent = rowYear;
+      row.appendChild(yearSpan);
+    }
 
     // Placement badge — pulled from deck.place, set at Format Library import
     // time and kept fresh by the admin "⚙ Backfill Placements" button (see
