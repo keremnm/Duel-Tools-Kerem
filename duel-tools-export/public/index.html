@@ -128,6 +128,57 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Courie
 }
 @media (prefers-reduced-motion: reduce){ .bg-fx-frame{animation:none} .page{animation:none} .logo{animation:none} .ntab.on{animation:none} }
 
+/* ── Login gate: amplified "science lab / glowing green goo" theme
+   (2026-12-24, explicit request: "can we improve the re-skin some more,
+   more science labratory/green liquid/goo i want it looking cool") — these
+   rules are scoped to #auth-gate / .gate-card-goo specifically rather than
+   touching .bg-fx-frame's own background-image stack above (that class is
+   shared with the topbar/sidebar everywhere else in the app, which this
+   request isn't about) — layered in as extra background/pseudo-element
+   effects instead, so the existing frame styling elsewhere is untouched. */
+#auth-gate{
+  background-image:
+    radial-gradient(ellipse 60% 50% at 18% 20%, rgba(0,255,160,.16), transparent 62%),
+    radial-gradient(ellipse 55% 45% at 85% 80%, rgba(0,255,160,.13), transparent 62%),
+    radial-gradient(circle 70px at 25% 75%, rgba(0,255,160,.14), transparent 70%),
+    radial-gradient(circle 100px at 78% 22%, rgba(0,255,160,.11), transparent 70%),
+    radial-gradient(circle 45px at 60% 55%, rgba(0,255,160,.12), transparent 70%);
+  background-repeat:no-repeat;
+  animation:gateGooDrift 16s ease-in-out infinite alternate;
+}
+@keyframes gateGooDrift{
+  0%{background-position:0 0, 0 0, 0 0, 0 0, 0 0}
+  100%{background-position:1.5% 2%, -2% -1.5%, 3% 4%, -3% -2%, 2% -3%}
+}
+/* The login card itself: oversized glow + a row of small glowing "goo bead"
+   droplets at the top edge, each falling and fading within its own small
+   repeating tile (same proven technique as .bg-fx-frame's own rising-bubble
+   layers above — explicit small background-size per lane + background-
+   position animated within that lane — rather than one gradient sized to
+   the whole element, which barely moves visibly when nudged a few px).
+   Evokes liquid beading off a beaker rim right above the card. */
+.gate-card-goo{position:relative;overflow:visible}
+.gate-card-goo::before{
+  content:'';
+  position:absolute;left:10%;right:10%;top:-2px;height:24px;
+  background-repeat:repeat-x;
+  background-image:
+    radial-gradient(circle 3px at 50% 0, rgba(0,255,160,.95), transparent 70%),
+    radial-gradient(circle 2.2px at 50% 0, rgba(0,255,160,.8), transparent 70%),
+    radial-gradient(circle 3.5px at 50% 0, rgba(0,255,160,.9), transparent 70%),
+    radial-gradient(circle 2.5px at 50% 0, rgba(0,255,160,.75), transparent 70%);
+  background-size: 54px 24px, 54px 24px, 54px 24px, 54px 24px;
+  background-position: 6px 0, 23px 0, 36px 0, 48px 0;
+  animation:gateDripFall 3.2s linear infinite;
+  pointer-events:none;
+}
+@keyframes gateDripFall{
+  0%{background-position: 6px 0, 23px 0, 36px 0, 48px 0; opacity:1}
+  70%{opacity:.5}
+  100%{background-position: 6px 20px, 23px 20px, 36px 20px, 48px 20px; opacity:0}
+}
+@media (prefers-reduced-motion: reduce){ #auth-gate{animation:none} .gate-card-goo::before{animation:none;opacity:.7;background-position:6px 8px,23px 8px,36px 8px,48px 8px} }
+
 /* ── App shell ── */
 .app{display:grid;grid-template-columns:260px 1fr;grid-template-rows:52px 1fr;height:100vh;width:100vw}
 
@@ -1050,7 +1101,7 @@ select{cursor:pointer}
      old gate had one-off colors, so the login screen finally looks like it
      belongs to the same app rather than a bolted-on splash screen. -->
 <div id="auth-gate" style="position:fixed;inset:0;background:rgba(5,8,6,.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;font-family:monospace">
-  <div class="bg-fx-frame" style="border:1px solid var(--border2);border-radius:12px;padding:32px 36px;width:340px;max-width:95vw;display:flex;flex-direction:column;gap:14px;box-shadow:0 0 40px rgba(0,255,160,.12),0 24px 60px -10px rgba(0,0,0,.65)">
+  <div class="bg-fx-frame gate-card-goo" style="border:1px solid var(--border2);border-radius:12px;padding:32px 36px;width:340px;max-width:95vw;display:flex;flex-direction:column;gap:14px;box-shadow:0 0 60px rgba(0,255,160,.22),0 0 120px rgba(0,255,160,.08),inset 0 1px 0 rgba(0,255,160,.2),0 24px 60px -10px rgba(0,0,0,.65)">
     <div style="text-align:center;margin-bottom:6px">
       <img src="/logo.gif" alt="Kerem's Duel Tools" style="height:64px;width:64px;object-fit:contain;margin-bottom:6px"/>
       <div class="logo" style="justify-content:center;font-size:22px;letter-spacing:.08em">KEREM'S DUEL TOOLS</div>
@@ -1063,10 +1114,25 @@ select{cursor:pointer}
     </div>
     <!-- Login form -->
     <div id="gate-login-form">
+      <!-- 2026-12-24, per explicit user request ("make google chrome
+           password autofill not work on the site, its annoying"): a hidden,
+           unfocusable decoy email+password pair placed right before the
+           real fields. Chrome's autofill heuristic scans the DOM for the
+           nearest email/password input pair and targets whichever it finds
+           first/most "login-form-shaped" -- giving it a decoy pair here (plus
+           autocomplete="off" on the real fields below) is the standard,
+           widely-used workaround, since Chrome deliberately ignores a bare
+           autocomplete="off" on fields it's already decided look like a real
+           login form. aria-hidden + tabindex="-1" + zero size keeps these
+           completely invisible and unreachable for an actual user. -->
+      <input type="email" name="email" autocomplete="username" tabindex="-1" aria-hidden="true"
+        style="position:absolute;width:0;height:0;opacity:0;pointer-events:none;border:none;padding:0;margin:0" />
+      <input type="password" name="password" autocomplete="current-password" tabindex="-1" aria-hidden="true"
+        style="position:absolute;width:0;height:0;opacity:0;pointer-events:none;border:none;padding:0;margin:0" />
       <div style="display:flex;flex-direction:column;gap:10px">
-        <input id="gate-email" type="email" placeholder="Email address" autocomplete="email"
+        <input id="gate-email" type="email" placeholder="Email address" autocomplete="off" name="not-email" data-lpignore="true" data-1p-ignore
           style="font-size:14px;padding:10px 12px"/>
-        <input id="gate-pass" type="password" placeholder="Password" autocomplete="current-password"
+        <input id="gate-pass" type="password" placeholder="Password" autocomplete="off" name="not-password" data-lpignore="true" data-1p-ignore
           style="font-size:14px;padding:10px 12px"/>
         <button id="gate-login-btn" class="btn-go" onclick="gateLogin()" style="flex:none;width:100%;font-size:14px;padding:11px">Sign In</button>
         <div style="text-align:center;font-size:11px;color:var(--dim)">Forgot your password? Contact your admin to have it reset.</div>
@@ -1881,23 +1947,24 @@ select{cursor:pointer}
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;display:flex;flex-direction:column">
                 <!-- Sub-tabs -->
-                <div style="display:flex;gap:2px;margin-bottom:12px;border-bottom:1px solid var(--border);padding-bottom:8px">
+                <div style="display:flex;align-items:center;gap:2px;margin-bottom:12px;border-bottom:1px solid var(--border);padding-bottom:8px;flex-wrap:wrap">
                   <button class="dd-tab on" id="profile-tab-matchups" onclick="profileSubTab('matchups',this)">Deck Matchups</button>
                   <button class="dd-tab" id="profile-tab-gfwl" onclick="profileSubTab('gfwl',this)">GFWL History</button>
                   <button class="dd-tab" id="profile-tab-topcards" onclick="profileSubTab('topcards',this)">Top Cards</button>
                   <button class="dd-tab" id="profile-tab-cardwr" onclick="profileSubTab('cardwr',this)" style="display:none">Card Win Rate</button>
+                  <!-- 2026-12-24: moved here (out of the Matchups-only panel below) so
+                       this filter is reachable from every sub-tab -- Top Cards now
+                       respects it too (see renderProfileTopCards), so it can no longer
+                       live somewhere that disappears the moment you leave Matchups. -->
+                  <span id="deckdata-filter-label" style="margin-left:auto;font-size:10px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap;padding:4px 8px;border:1px solid var(--border);border-radius:5px" onclick="openProfileFilterModal()">&#9660; Filter</span>
                 </div>
                 <!-- Matchup table -->
                 <div id="profile-matchup-panel">
-                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;position:relative">
+                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
                     <div class="slbl" style="margin:0;font-size:10px">WIN RATE VS OPPONENT DECK TYPE</div>
                     <select id="profile-mydeck-filter" onchange="ddRenderMatchups()" style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:2px 8px;border-radius:4px;outline:none" title="Filter by my deck type">
                       <option value="">My Deck: All</option>
                     </select>
-                    <div id="deckdata-filter-panel" style="margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-                      <span id="deckdata-filter-label" style="font-size:10px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap" onclick="toggleFilterPanel()">&#9660; Filter</span>
-                      <div id="deckdata-filter-dropdown" style="display:none;position:absolute;right:0;top:100%;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px;z-index:999;min-width:220px;max-height:300px;overflow-y:auto;box-shadow:0 4px 20px rgba(0,0,0,.5)"></div>
-                    </div>
                   </div>
                   <div id="profile-matchup-table"></div>
                 </div>
@@ -18414,12 +18481,41 @@ function classifyFromCards(cards) {
   }
   // ── Chaos Return guard: if strong Chaos Return signals present, suppress Monarch ──
   // Chaos Return runs Zaborg as a beater, not a tribute engine — don't let it lock Monarch
-  const isChaosReturn = has('return from the different dimension') &&
+  //
+  // 2026-12-24, per explicit user correction: "Return from the Different
+  // Dimension" is no longer a hard requirement for this archetype — "it
+  // obviously is likely Chaos Return when return is seen but it is not
+  // necessary to be in the [deck]." Chaos Return is really defined by its
+  // engine: real Chaos staples (Chaos Sorcerer, Gravekeeper's Spy, Dekoichi,
+  // etc.) run together with BOTH Mystic Tomato and Shining Angel — that
+  // combination alone is Chaos Return even with zero copies of the actual
+  // Return card. The literal card is kept as an additional (not required)
+  // signal below, since seeing it really is still strong evidence on its own.
+  const hasChaosReturnStaple = has('chaos sorcerer') || has("gravekeeper's spy") || has('dekoichi the battlechanted locomotive');
+  const hasChaosReturnPackage = has('mystic tomato') && has('shining angel') && hasChaosReturnStaple;
+  const hasChaosReturnCard = has('return from the different dimension') &&
     (has('shining angel') || has('dekoichi the battlechanted locomotive') || has('roulette barrel'));
+  const isChaosReturn = hasChaosReturnPackage || hasChaosReturnCard;
   if (isChaosReturn) {
     // Suppress Monarch heavily — Zaborg is just a beater here
     scores['Monarch'] = Math.max(0, scores['Monarch'] * 0.10);
     scores['Chaos Return'] += 0.60;
+    // Extra weight when the literal card IS actually present — not required,
+    // but still the clearest possible tell when it's there.
+    if (hasChaosReturnCard) scores['Chaos Return'] += 0.30;
+  }
+  if (hasChaosReturnPackage) {
+    // The Mystic Tomato + Shining Angel + a real Chaos staple combo is
+    // decisive on its own (per the user's own domain description of this
+    // archetype) — same treatment this function gives its other hard
+    // archetype "tells" elsewhere (Ben Kai OTK, Chaos Relinquished, above).
+    // Without this extra suppression, Chaos Control/Chaos Turbo (which carry
+    // their own TF-IDF weight from the exact same staples — Gravekeeper's
+    // Spy, Dekoichi) could still out-score Chaos Return on raw card overlap
+    // alone when there's no Return from the Different Dimension in the deck
+    // to add the extra weight above.
+    scores['Chaos Return'] += 1.50;
+    Object.keys(scores).filter(k => k !== 'Chaos Return').forEach(k => scores[k] *= 0.15);
   }
 
   // ── Monarch co-occurrence rules ─────────────────────────────────────────────
@@ -23265,6 +23361,26 @@ function isDbLadderRecord(r) {
   const label = (r.eventLabel || '').trim();
   return eventGroupKey(label) === 'DB' || /^DBLADDER-/i.test(label);
 }
+// Academy-sourced match, old or new tag convention alike -- UM-ACAD is
+// goatworld.community's own pre-existing "Slifer, Ra & Obelisk" tag,
+// ACADEMY-<year> is the Discord-replay-scraper pipeline's own tag (and, per
+// the 2026-12-24 unification, what every legacy OBELISK/RA/SLIFER label also
+// gets renamed to — see LEGACY_TIER_GROUPKEYS). _eventTagPriorityRank already
+// treats both prefixes as the same tier for exactly this reason.
+function isAcademyRecord(r) {
+  const label = (r.eventLabel || '').trim();
+  return /^UM-ACAD/i.test(label) || /^ACADEMY-/i.test(label);
+}
+// Player-profile-page source toggles (2026-12-24, explicit user request):
+// independent of the DB-Ladder toggle Format Data/Power Rankings share
+// (_includeDbLadderRecords above) -- a profile page viewer wants control over
+// whether casual DB-Ladder and/or Discord Academy matches count toward THIS
+// player's stats, same spirit but its own setting. Academy ON, DB-Ladder OFF
+// by default, matching the explicit "academy on by default, ladder off by
+// default" instruction. Session-persistent (not reset per profile view),
+// same convention _includeDbLadderRecords itself already uses.
+let _profileIncludeDbLadder = false;
+let _profileIncludeAcademy = true;
 // Toggle for whether DB Ladder matches (see isDbLadderRecord above) count
 // toward Format Data/Power Rankings at all — default OFF (excluded), same
 // default these two pages already had before this was made toggleable.
@@ -26538,30 +26654,136 @@ function studyAllEventKeysForPlayer(records) {
 }
 
 // Default selection when a player's Study page first opens. Per explicit
-// request (2026-12-19): "by default all these events should be checked off,
-// only recent events with data occurring in the last 3 months should be
-// clicked on by default" — this SUPERSEDES the earlier (2026-12-11)
-// "S10/9/8 + 2026 + 2027 + manual dated data" hardcoded-years default below,
-// which kept whole stale seasons/years checked on long after they'd actually
-// gone quiet (e.g. all of calendar 2026 stayed on even in December, and the
-// top-3-by-season-NUMBER rule had no way to notice a season had ended).
-// A key defaults ON now only when at least one of this player's records in
-// it falls within an actual rolling 3-month window — reusing
-// _recordMatchesYear(r, 'last3m') (Format Data's own "Last 3 Months" filter,
-// see its own comment) rather than inventing a second date-recency rule:
-// same GFWL-season-midpoint proxy (_approxGfwlSeasonDate) for season keys,
-// same Format Library catalog date for regular event keys, same "no
-// resolvable date = excluded, never guessed into recent" bias. A manual
-// yearOverride is already folded into getRecordSortDate/_recordMatchesYear
-// via that proxy where applicable; it no longer unconditionally forces a key
-// on by itself.
+// request (2026-12-24): "it should have relevant 2026 data on it enabled by
+// default along with s9 and s10" — this SUPERSEDES the previous (2026-12-19)
+// "only events with data in the rolling last-3-months window" default, which
+// in practice was defaulting to JUST S10 for most players (a rolling 3-month
+// window rarely catches much of a whole calendar year's worth of Academy/
+// other non-season events, even though the user considers all of 2026
+// "relevant" here, not just its most recent 90 days) — see the screenshot
+// that prompted this: only the S10 chip was lit by default, with 2026's
+// Academy events and S9 both unchecked despite being exactly what someone
+// studying this player's recent form wants to see.
+// A key defaults ON when either:
+//   - it's the current or immediately-prior GFWL season (S9/S10, hardcoded
+//     per explicit request rather than derived, since "current season + the
+//     one before it" is a judgment call, not something inferable from data
+//     alone — bump these by hand when a new season starts), or
+//   - at least one of this player's records in that key resolves (via
+//     getRecordYear, which already handles the catalog-date vs. yearOverride
+//     fallback the same way the Year filter dropdown does) to calendar 2026.
 function studyDefaultFilterKeysForPlayer(allKeys, records) {
-  const recentKeys = new Set();
+  const CURRENT_SEASONS = new Set(['S9', 'S10']);
+  const relevantKeys = new Set();
   (records || []).forEach(r => {
-    if (_recordMatchesYear(r, 'last3m')) recentKeys.add(eventGroupKey(r.eventLabel||'') || 'Untagged');
+    const key = eventGroupKey(r.eventLabel||'') || 'Untagged';
+    if (CURRENT_SEASONS.has(key)) { relevantKeys.add(key); return; }
+    if (getRecordYear(r) === '2026') relevantKeys.add(key);
   });
-  const picked = allKeys.filter(k => recentKeys.has(k));
+  const picked = allKeys.filter(k => relevantKeys.has(k));
   return picked.length ? picked : allKeys.slice(0, 1); // never start with nothing selected
+}
+
+// ── "Filter more" popup (2026-12-24) ────────────────────────────────────
+// Groups the same per-event-code filter keys the inline chip row uses into
+// GFWL Seasons / by-year / Other (undated) buckets, since the raw codes
+// (e.g. "ACADEMY-2024", "GER-LCQ", "DBLADDER-2026") don't sort or scan well
+// as a flat wall once a player has a few years of history. Each key is still
+// its own independent toggle, exactly like the inline row (studyRecordFilterKey
+// resolves to one of these per-event codes, never a bucketed year) — this is
+// purely a friendlier way to find and toggle them, same underlying
+// _studyState.filterKeys Set.
+function studyGroupedFilterKeys(allKeys, records) {
+  const seasons = [], byYear = {}, other = [];
+  allKeys.forEach(key => {
+    if (isGFWLSeason(key)) { seasons.push(key); return; }
+    const rep = (records||[]).find(r => (eventGroupKey(r.eventLabel||'')||'Untagged') === key);
+    const yr = rep ? getRecordYear(rep) : null;
+    if (yr) { (byYear[yr] = byYear[yr] || []).push(key); }
+    else other.push(key);
+  });
+  seasons.sort((a,b) => gfwlSeasonNum(b) - gfwlSeasonNum(a));
+  return { seasons, byYear, other };
+}
+
+function closeStudyFilterModal() {
+  const overlay = document.getElementById('study-filter-modal-overlay');
+  if (overlay) overlay.remove();
+}
+
+function openStudyFilterModal(records) {
+  closeStudyFilterModal();
+  const overlay = document.createElement('div');
+  overlay.id = 'study-filter-modal-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = (e) => { if (e.target === overlay) closeStudyFilterModal(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px 22px;max-width:640px;width:100%;max-height:80vh;overflow-y:auto;font-family:monospace;display:flex;flex-direction:column;gap:12px';
+  overlay.appendChild(box);
+
+  const headerRow = document.createElement('div');
+  headerRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between';
+  const title = document.createElement('div');
+  title.textContent = 'Filter Data';
+  title.style.cssText = 'font-size:15px;color:var(--text);font-weight:bold';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '\u2715';
+  closeBtn.style.cssText = 'background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;font-family:monospace;padding:0;line-height:1';
+  closeBtn.onclick = () => closeStudyFilterModal();
+  headerRow.appendChild(title); headerRow.appendChild(closeBtn);
+  box.appendChild(headerRow);
+
+  const allKeys = studyAllEventKeysForPlayer(records);
+
+  const btnRow = document.createElement('div');
+  btnRow.style.cssText = 'display:flex;gap:8px';
+  const selAllBtn = document.createElement('button');
+  selAllBtn.textContent = 'Select All';
+  selAllBtn.className = 'dd-btn-sec';
+  selAllBtn.style.cssText = 'font-size:11px;padding:5px 12px';
+  selAllBtn.onclick = () => { _studyState.filterKeys = new Set(allKeys); renderStudyPage(); openStudyFilterModal(records); };
+  const clrAllBtn = document.createElement('button');
+  clrAllBtn.textContent = 'Clear All';
+  clrAllBtn.className = 'dd-btn-sec';
+  clrAllBtn.style.cssText = 'font-size:11px;padding:5px 12px';
+  clrAllBtn.onclick = () => { _studyState.filterKeys = new Set(allKeys.slice(0, 1)); renderStudyPage(); openStudyFilterModal(records); };
+  btnRow.appendChild(selAllBtn); btnRow.appendChild(clrAllBtn);
+  box.appendChild(btnRow);
+
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:4px 10px;margin-top:4px';
+  box.appendChild(grid);
+
+  const addGroupLabel = (text, color) => {
+    const lbl = document.createElement('div');
+    lbl.style.cssText = 'grid-column:1/-1;font-size:9px;color:'+color+';letter-spacing:.1em;font-family:monospace;margin-bottom:2px;margin-top:10px';
+    lbl.textContent = text;
+    grid.appendChild(lbl);
+  };
+  const addKeyCheckbox = (key) => {
+    const row = document.createElement('label');
+    row.style.cssText = 'display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer;font-family:monospace;font-size:11px;color:var(--text)';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = _studyState.filterKeys.has(key);
+    cb.style.cssText = 'cursor:pointer;accent-color:var(--green)';
+    cb.onchange = () => {
+      if (!cb.checked && _studyState.filterKeys.size === 1 && _studyState.filterKeys.has(key)) { cb.checked = true; return; } // keep at least one
+      if (cb.checked) _studyState.filterKeys.add(key); else _studyState.filterKeys.delete(key);
+      renderStudyPage();
+    };
+    row.appendChild(cb);
+    row.appendChild(document.createTextNode(key));
+    grid.appendChild(row);
+  };
+
+  const { seasons, byYear, other } = studyGroupedFilterKeys(allKeys, records);
+  if (seasons.length) { addGroupLabel('GFWL SEASONS', 'var(--amber)'); seasons.forEach(addKeyCheckbox); }
+  Object.keys(byYear).sort((a,b) => b - a).forEach(yr => { addGroupLabel(yr, 'var(--muted)'); byYear[yr].forEach(addKeyCheckbox); });
+  if (other.length) { addGroupLabel('OTHER / UNDATED', 'var(--muted)'); other.forEach(addKeyCheckbox); }
+
+  document.body.appendChild(overlay);
 }
 
 let _studyState = {
@@ -26638,21 +26860,22 @@ function studyDeckCounts(records) {
   return Object.entries(counts).sort((a,b) => b[1]-a[1]);
 }
 
-// ── Recent saved decklists: last 6 events among the currently-checked
-// filter-key buckets (same pick-and-choose set as everywhere else on this
-// page now — previously a hardcoded "2026-2027" rule), backfilling from
-// outside that set if fewer than 6 match it. ─────────────────────────────
+// ── Recent saved decklists: up to 6 most-recent events among the
+// currently-checked filter-key buckets ONLY — no longer backfilled with
+// older, unchecked-bucket decklists just to pad the count up to 6. That
+// backfill (2026-12-19) is exactly what the user flagged on 2026-12-24
+// ("same goes for decklists, too many are here that are too old, and that
+// goes for all profiles"): the section is explicitly labeled "of the checked
+// seasons/years above," so a player with, say, only 2 recent decklists was
+// still having 4 stale ones from years back silently appended underneath —
+// the opposite of what narrowing the filter is supposed to do. Showing fewer
+// than 6 (or the existing "No saved decklists..." message) when that's all
+// the checked buckets actually have is correct now, not a bug to patch over.
 function studyPickRecentEventDecklists(evDecks, filterKeys) {
   const withDecks = (evDecks||[]).filter(d => d && d.code && (d.ydkData || d.hasYdk || d.deckUrl || d.deckId));
   const sorted = [...withDecks].sort((a,b) => compareRecordsRecentFirst({eventLabel:a.code}, {eventLabel:b.code}));
   const isRecent = d => { const k = studyRecordFilterKey({eventLabel:d.code||''}); return k && filterKeys && filterKeys.has(k); };
-  const recent = sorted.filter(isRecent);
-  let picked = recent.slice(0, 6);
-  if (picked.length < 6) {
-    const older = sorted.filter(d => !isRecent(d));
-    picked = picked.concat(older.slice(0, 6 - picked.length));
-  }
-  return picked;
+  return sorted.filter(isRecent).slice(0, 6);
 }
 
 // Distinct opponent deck types this player has faced in a given set of
@@ -27171,8 +27394,10 @@ async function renderStudyPage() {
   // anywhere near the full row width; recent-decklist pills now fill that
   // same space instead of getting their own card below).
   const filterSec = gfwlMakeSection('DATA FILTER');
+  const filterHeadRow = document.createElement('div');
+  filterHeadRow.style.cssText = 'display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap';
   const filterRow = document.createElement('div');
-  filterRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+  filterRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;flex:1';
   const _studyEventKeys = studyAllEventKeysForPlayer(records);
   _studyEventKeys.forEach(key => {
     const on = _studyState.filterKeys.has(key);
@@ -27186,7 +27411,19 @@ async function renderStudyPage() {
     };
     filterRow.appendChild(b);
   });
-  filterSec.appendChild(filterRow);
+  filterHeadRow.appendChild(filterRow);
+  // "Filter more" popup (2026-12-24, explicit request: "and then a filter
+  // more button where it has a popup ui tat allows you filter all the years
+  // and seasons etc etc etc") — the inline chip row above still works for
+  // quick one-click toggles, this popup groups the SAME keys by year /
+  // GFWL season so a player with many years of history is easier to scan
+  // than a long wrapped row of raw event codes.
+  const moreBtn = document.createElement('button');
+  moreBtn.textContent = '\u25bc Filter more';
+  moreBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 12px;border-radius:14px;cursor:pointer;white-space:nowrap';
+  moreBtn.onclick = () => openStudyFilterModal(records);
+  filterHeadRow.appendChild(moreBtn);
+  filterSec.appendChild(filterHeadRow);
 
   const evDecks = getEventDecks(player);
   const recentDecks = studyPickRecentEventDecklists(evDecks, _studyState.filterKeys);
@@ -28092,7 +28329,12 @@ function setProfileTopCardsMode(mode) {
   renderProfileTopCards();
 }
 function populateProfileTopCardsFilters() {
-  const records = (_profileRecords||[]).filter(r => !r.incomplete && !r.omitted);
+  // 2026-12-24: also runs through getProfileFilterPredicate() now, so the
+  // deck/year choices offered here (and what renderProfileTopCards computes
+  // from them, below) already reflect the main Years/GFWL Seasons filter and
+  // the new DB-Ladder/Academy source toggles, same as Deck Matchups and the
+  // stat chips -- this used to read _profileRecords directly, ignoring all of it.
+  const records = (_profileRecords||[]).filter(r => !r.incomplete && !r.omitted).filter(getProfileFilterPredicate());
   const deckSel = document.getElementById('profile-tc-deck-select');
   if (deckSel) {
     const counts = {};
@@ -28118,7 +28360,7 @@ function populateProfileTopCardsFilters() {
 function _populateProfileTcOpponentDropdown(deck) {
   const sel = document.getElementById('profile-tc-opponent-select');
   if (!sel) return;
-  const records = (_profileRecords||[]).filter(r => !r.incomplete && !r.omitted && (r.myDeck||'Unknown') === deck);
+  const records = (_profileRecords||[]).filter(r => !r.incomplete && !r.omitted && (r.myDeck||'Unknown') === deck).filter(getProfileFilterPredicate());
   const mirrorCount = records.filter(r => (r.oppDeck||'Unknown') === deck).length;
   const counts = {};
   records.forEach(r => {
@@ -28150,7 +28392,7 @@ async function renderProfileTopCards() {
   const yearSel = document.getElementById('profile-tc-year-select');
   const year = yearSel ? yearSel.value : '';
 
-  let records = (_profileRecords||[]).filter(r => !r.incomplete && !r.omitted && (r.myDeck||'Unknown') === deck);
+  let records = (_profileRecords||[]).filter(r => !r.incomplete && !r.omitted && (r.myDeck||'Unknown') === deck).filter(getProfileFilterPredicate());
   if (year) records = records.filter(r => _recordMatchesYear(r, year));
   if (oppFilter === '__MIRROR__') records = records.filter(r => (r.oppDeck||'Unknown') === deck);
   else if (oppFilter) records = records.filter(r => (r.oppDeck||'Unknown') === oppFilter);
@@ -35326,6 +35568,12 @@ async function openProfile(player, batches, records, skipPushState) {
   _profileFilterSelected = null;
   const _mdSel = document.getElementById('profile-mydeck-filter');
   if (_mdSel) _mdSel.value = '';
+  // 2026-12-24: lets rebuildProfileYearDropdown() apply its one-time
+  // "default to most-played deck" logic exactly once per fresh profile open
+  // — see that function's own comment for why this can't just check "is the
+  // select currently empty," since the user explicitly choosing "All" later
+  // also leaves it empty and must not be fought back to a default.
+  _profileMyDeckDefaultApplied = false;
   _activeProfile = { player, batches, records };
   document.getElementById('profile-browser').style.display = 'none';
   document.getElementById('profile-view').style.display = 'flex';
@@ -35741,32 +35989,86 @@ function ddRenderMatchups() {
   // Don't rebuild checkboxes — just update the data sections
   // Rebuilding would close the panel and lose state
   if (window._displayProfileMatches) window._displayProfileMatches();
-  buildProfileMatchupTable(_profileRecords);
-  refreshProfileDeckChart();
+  // 2026-12-24: now calls refreshActiveProfileDeckViews() (previously only
+  // used for the player-switch/profile-correction path) instead of always
+  // redrawing the Matchups-tab pie and matchup table directly -- Top Cards
+  // now also respects this same filter (see renderProfileTopCards), so
+  // whichever of the four profile sub-tabs (Matchups/GFWL History/Top
+  // Cards/Card WR) is actually on screen needs to re-render when the main
+  // Years/Seasons/source-toggle filter changes, not just Matchups. This
+  // still rebuilds the matchup table every time regardless of which tab is
+  // visible (refreshActiveProfileDeckViews does that unconditionally at its
+  // own end), so switching back to Matchups later shows current data.
+  refreshActiveProfileDeckViews();
   refreshProfileStatChips();
 }
 
 // ── Multi-select filter state ────────────────────────────────────────────────
 // null = all selected (default). Set = specific years/seasons selected.
 let _profileFilterSelected = null; // null means "all", Set means specific selection
+// See rebuildProfileYearDropdown()'s own comment -- tracks whether the
+// "default My Deck to this player's most-played deck type" one-time default
+// has already been applied for the CURRENTLY open profile, so it never
+// fights a later, deliberate "All" selection back to the default.
+let _profileMyDeckDefaultApplied = false;
 
-function toggleFilterPanel() {
-  const panel = document.getElementById('deckdata-filter-dropdown');
-  if (!panel) return;
-  panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+// ── Data Filter popup (2026-12-24 redesign) ─────────────────────────────────
+// Replaces the old small corner dropdown (220px wide, 300px max-height,
+// cramped single-column list that hid most years/seasons behind a scrollbar)
+// with a proper centered modal, same overlay pattern every other popup in
+// this file already uses (fixed inset:0 backdrop + a centered card) — "so we
+// can see all the possibilities" in a roomy multi-column grid instead of a
+// tiny scrolling strip. The "Include All Historical Data" checkbox is gone
+// per explicit request, replaced by Select All / Clear All buttons. Two new
+// source toggles (Academy / DB-Ladder) sit above the year/season grid.
+function closeProfileFilterModal() {
+  const overlay = document.getElementById('profile-filter-modal-overlay');
+  if (overlay) overlay.remove();
 }
-// No outside-click close — user must click X or the label to close
+
+function openProfileFilterModal() {
+  const overlay = document.createElement('div');
+  overlay.id = 'profile-filter-modal-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = (e) => { if (e.target === overlay) closeProfileFilterModal(); };
+
+  const box = document.createElement('div');
+  box.id = 'profile-filter-modal-box';
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px 22px;max-width:640px;width:100%;max-height:80vh;overflow-y:auto;font-family:monospace;display:flex;flex-direction:column;gap:12px';
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  rebuildProfileYearDropdown(_profileRecords);
+}
 
 function rebuildProfileYearDropdown(records) {
-  const panel = document.getElementById('deckdata-filter-dropdown');
-  const label = document.getElementById('deckdata-filter-label');
-  if (!panel) return;
+  const box = document.getElementById('profile-filter-modal-box');
+  // The modal only exists in the DOM while open (openProfileFilterModal
+  // creates it, closeProfileFilterModal removes it) -- when it's closed,
+  // this function still needs to run (called from openProfile/filter
+  // changes) to keep the My Deck dropdown and _profileFilterSelected's own
+  // validity in sync, it just has no modal body to render into.
+  const panel = box; // kept as `panel` below to minimize the diff against the old per-checkbox helpers
 
   // Populate my-deck filter dropdown
   const myDeckSel = document.getElementById('profile-mydeck-filter');
   if (myDeckSel) {
-    const cur = myDeckSel.value;
+    let cur = myDeckSel.value;
     const myDecks = [...new Set((records||[]).map(r => r.myDeck).filter(d => d && d !== 'Unknown'))].sort();
+    // 2026-12-24, per explicit user request: this dropdown should default to
+    // the player's own MOST-PLAYED deck type, not "All" -- but only on a
+    // genuinely fresh profile open (openProfile resets both this select's
+    // value AND _profileMyDeckDefaultApplied to '' / false together, right
+    // before calling this function). Once that one-time default has been
+    // applied, a later re-render (triggered by changing some OTHER filter)
+    // must never override it again -- including if the user deliberately
+    // picks "All" themselves afterward, which also leaves cur === ''.
+    if (!cur && !_profileMyDeckDefaultApplied && myDecks.length) {
+      const counts = {};
+      (records||[]).forEach(r => { if (r.myDeck && r.myDeck !== 'Unknown') counts[r.myDeck] = (counts[r.myDeck]||0)+1; });
+      const top = Object.entries(counts).sort((a,b)=>b[1]-a[1])[0];
+      if (top) cur = top[0];
+    }
+    _profileMyDeckDefaultApplied = true;
     myDeckSel.innerHTML = '<option value="">My Deck: All</option>' +
       myDecks.map(d => '<option value="'+d+'"'+(d===cur?' selected':'')+'>'+d+'</option>').join('');
     if (cur && myDeckSel.querySelector('option[value="'+cur+'"]')) myDeckSel.value = cur;
@@ -35789,7 +36091,6 @@ function rebuildProfileYearDropdown(records) {
   });
 
   const allKeys = [...years, ...gfwlSeasons];
-  if (!allKeys.length) { panel.innerHTML = '<div style="font-size:11px;color:var(--muted)">No data</div>'; return; }
 
   // If _profileFilterSelected has keys that don't exist for this player, reset
   if (_profileFilterSelected) {
@@ -35797,54 +36098,101 @@ function rebuildProfileYearDropdown(records) {
     _profileFilterSelected = valid.length ? new Set(valid) : null;
   }
 
+  updateFilterLabel(allKeys);
+  if (!panel) return; // modal isn't open right now -- nothing further to render
+
+  if (!allKeys.length) { panel.innerHTML = '<div style="font-size:12px;color:var(--muted)">No data</div>'; return; }
+
   panel.innerHTML = '';
 
-  // Close button
+  // Header: title + close button
+  const headerRow = document.createElement('div');
+  headerRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between';
+  const title = document.createElement('div');
+  title.textContent = 'Data Filter';
+  title.style.cssText = 'font-size:15px;color:var(--text);font-weight:bold';
   const _closeBtn = document.createElement('button');
-  _closeBtn.textContent = 'x';
-  _closeBtn.style.cssText = 'float:right;background:none;border:none;color:var(--muted);font-size:13px;cursor:pointer;font-family:monospace;padding:0;line-height:1;margin-bottom:4px';
-  _closeBtn.onclick = () => { panel.style.display = 'none'; };
-  panel.appendChild(_closeBtn);
+  _closeBtn.textContent = '✕';
+  _closeBtn.style.cssText = 'background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;font-family:monospace;padding:0;line-height:1';
+  _closeBtn.onclick = () => closeProfileFilterModal();
+  headerRow.appendChild(title); headerRow.appendChild(_closeBtn);
+  panel.appendChild(headerRow);
 
-  // "Select All" checkbox
-  const allRow = document.createElement('label');
-  allRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer;border-bottom:1px solid var(--border);margin-bottom:6px;font-family:monospace;font-size:11px;color:var(--text);font-weight:bold';
-  const allCb = document.createElement('input');
-  allCb.type = 'checkbox';
-  allCb.id = 'filter-cb-all';
-  allCb.checked = _profileFilterSelected === null;
-  allCb.style.cssText = 'cursor:pointer;accent-color:var(--green)';
-  allCb.onchange = () => {
-    if (allCb.checked) {
-      _profileFilterSelected = null;
-      panel.querySelectorAll('.filter-cb-item').forEach(cb => cb.checked = true);
-    }
+  // ── Source toggles: Academy (on by default) / DB-Ladder (off by default) ──
+  // 2026-12-24, explicit user request. Independent of the years/seasons
+  // selection below -- both apply together via getProfileFilterPredicate().
+  const srcRow = document.createElement('div');
+  srcRow.style.cssText = 'display:flex;gap:18px;padding:10px 0;border-bottom:1px solid var(--border2)';
+  const mkSourceToggle = (labelText, color, getVal, setVal) => {
+    const lbl = document.createElement('label');
+    lbl.style.cssText = 'display:flex;align-items:center;gap:8px;cursor:pointer;font-family:monospace;font-size:12.5px;color:'+color+';font-weight:bold';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = getVal();
+    cb.style.cssText = 'cursor:pointer;accent-color:'+color+';width:16px;height:16px';
+    cb.onchange = () => { setVal(cb.checked); ddRenderMatchups(); };
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(labelText));
+    return lbl;
+  };
+  srcRow.appendChild(mkSourceToggle('Academy data', 'var(--green)', () => _profileIncludeAcademy, v => _profileIncludeAcademy = v));
+  srcRow.appendChild(mkSourceToggle('DB-Ladder data', 'var(--blue)', () => _profileIncludeDbLadder, v => _profileIncludeDbLadder = v));
+  panel.appendChild(srcRow);
+
+  // ── Select All / Clear All — replaces the old "Include All Historical
+  // Data" checkbox with two explicit buttons, per the user's explicit
+  // request to remove that checkbox. Select All sets _profileFilterSelected
+  // back to null (its normal "everything" state); Clear All empties it to an
+  // empty Set (nothing selected) rather than null, so it reads unambiguously
+  // as "the user chose zero" instead of looking identical to the default.
+  const btnRow = document.createElement('div');
+  btnRow.style.cssText = 'display:flex;gap:8px;padding-top:10px';
+  const selAllBtn = document.createElement('button');
+  selAllBtn.textContent = 'Select All';
+  selAllBtn.className = 'dd-btn-sec';
+  selAllBtn.style.cssText = 'font-size:11px;padding:5px 12px';
+  selAllBtn.onclick = () => {
+    _profileFilterSelected = null;
+    panel.querySelectorAll('.filter-cb-item').forEach(cb => cb.checked = true);
     updateFilterLabel(allKeys);
     ddRenderMatchups();
   };
-  allRow.appendChild(allCb);
-  allRow.appendChild(document.createTextNode('Include All Historical Data'));
-  panel.appendChild(allRow);
+  const clrAllBtn = document.createElement('button');
+  clrAllBtn.textContent = 'Clear All';
+  clrAllBtn.className = 'dd-btn-sec';
+  clrAllBtn.style.cssText = 'font-size:11px;padding:5px 12px';
+  clrAllBtn.onclick = () => {
+    _profileFilterSelected = new Set();
+    panel.querySelectorAll('.filter-cb-item').forEach(cb => cb.checked = false);
+    updateFilterLabel(allKeys);
+    ddRenderMatchups();
+  };
+  btnRow.appendChild(selAllBtn); btnRow.appendChild(clrAllBtn);
+  panel.appendChild(btnRow);
 
-  // Year checkboxes
+  // Year checkboxes — roomy multi-column grid instead of the old single-
+  // column cramped list, so "we can see all the possibilities" without
+  // scrolling through most of them.
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:4px 10px;margin-top:6px';
+  panel.appendChild(grid);
+
   if (years.length) {
     const yLbl = document.createElement('div');
-    yLbl.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.1em;font-family:monospace;margin-bottom:4px;margin-top:2px';
+    yLbl.style.cssText = 'grid-column:1/-1;font-size:9px;color:var(--muted);letter-spacing:.1em;font-family:monospace;margin-bottom:2px;margin-top:4px';
     yLbl.textContent = 'YEARS';
-    panel.appendChild(yLbl);
+    grid.appendChild(yLbl);
   }
-  years.forEach(yr => addFilterCheckbox(panel, yr, yr, allKeys));
+  years.forEach(yr => addFilterCheckbox(grid, yr, yr, allKeys));
 
   // GFWL season checkboxes
   if (gfwlSeasons.length) {
     const sLbl = document.createElement('div');
-    sLbl.style.cssText = 'font-size:9px;color:var(--amber);letter-spacing:.1em;font-family:monospace;margin-bottom:4px;margin-top:8px';
+    sLbl.style.cssText = 'grid-column:1/-1;font-size:9px;color:var(--amber);letter-spacing:.1em;font-family:monospace;margin-bottom:2px;margin-top:10px';
     sLbl.textContent = 'GFWL SEASONS';
-    panel.appendChild(sLbl);
+    grid.appendChild(sLbl);
   }
-  gfwlSeasons.forEach(s => addFilterCheckbox(panel, s, s, allKeys));
-
-  updateFilterLabel(allKeys);
+  gfwlSeasons.forEach(s => addFilterCheckbox(grid, s, s, allKeys));
 }
 
 function addFilterCheckbox(panel, key, labelText, allKeys) {
@@ -35859,16 +36207,10 @@ function addFilterCheckbox(panel, key, labelText, allKeys) {
   cb.checked = isSelected;
   cb.style.cssText = 'cursor:pointer;accent-color:'+(isGFWL?'var(--amber)':'var(--blue)');
   cb.onchange = () => {
-    // Collect all checked item boxes
+    // Collect all checked item boxes (the old "Include All Historical Data"
+    // checkbox is gone -- Select All/Clear All buttons above cover that now)
     const checked = [...panel.querySelectorAll('.filter-cb-item')].filter(c=>c.checked).map(c=>c.dataset.key);
-    const allCb = document.getElementById('filter-cb-all');
-    if (checked.length === allKeys.length) {
-      _profileFilterSelected = null;
-      if (allCb) allCb.checked = true;
-    } else {
-      _profileFilterSelected = new Set(checked);
-      if (allCb) allCb.checked = false;
-    }
+    _profileFilterSelected = (checked.length === allKeys.length) ? null : new Set(checked);
     updateFilterLabel(allKeys);
     ddRenderMatchups();
   };
@@ -35891,14 +36233,24 @@ function updateFilterLabel(allKeys) {
 }
 
 function getProfileFilterPredicate() {
-  // Returns a function that tests a record against the current filter
-  if (_profileFilterSelected === null) return () => true;
-  return r => {
+  // Returns a function that tests a record against the current filter.
+  // 2026-12-24: now also folds in the DB-Ladder/Academy source toggles
+  // (_profileIncludeDbLadder/_profileIncludeAcademy) here, in one place, so
+  // every existing caller (stat chips, matchup table, and now Top Cards too
+  // — see renderProfileTopCards) picks up the new toggles automatically with
+  // no per-caller changes needed.
+  const yearSeasonOk = _profileFilterSelected === null ? null : r => {
     const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
     if (isGFWLSeason(code)) return _profileFilterSelected.has(code);
     const d = getEventDate(code);
     const yr = d ? d.slice(0,4) : null;
     return yr ? _profileFilterSelected.has(yr) : false;
+  };
+  return r => {
+    if (yearSeasonOk && !yearSeasonOk(r)) return false;
+    if (!_profileIncludeDbLadder && isDbLadderRecord(r)) return false;
+    if (!_profileIncludeAcademy && isAcademyRecord(r)) return false;
+    return true;
   };
 }
 
@@ -35923,12 +36275,15 @@ function refreshProfileStatChips() {
   const _chipsDk = _chipsDkSel ? _chipsDkSel.value : '';
   const _deckActive = !!_chipsDk;
   if (_chipsDk) recs = recs.filter(r => r.myDeck === _chipsDk);
-  // Casual DB Ladder games never count toward a player's win rate — hard
-  // exclusion (not a toggle), per explicit instruction. Only affects the
-  // W-L/Win Rate chips themselves; Matches/Batches/Replays counts above
-  // still reflect the full filtered set so this doesn't look like data went
-  // missing, just that it isn't being scored.
-  const wrRecs = recs.filter(r => !isDbLadderRecord(r));
+  // 2026-12-24: DB Ladder used to be hard-excluded from win rate here no
+  // matter what (even though Matches/Batches/Replays counted it) -- per the
+  // user's new explicit "DB-Ladder on/off" toggle request, that's no longer
+  // a separate hard rule. getProfileFilterPredicate() (which built `recs`
+  // above) already excludes DB-Ladder by default (_profileIncludeDbLadder
+  // starts false, same default this hard exclusion used to guarantee) and
+  // now includes it everywhere consistently — win rate included — once the
+  // user turns the toggle on, rather than only in the Matches/Batches count.
+  const wrRecs = recs;
   const W = wrRecs.filter(r=>r.matchWon).length;
   const L = wrRecs.filter(r=>r.matchLost).length;
   const WR = pct(W, wrRecs.length);
@@ -35974,7 +36329,10 @@ function buildProfileMatchupTable(records) {
   const _myDkSel = document.getElementById('profile-mydeck-filter');
   const _myDk = _myDkSel ? _myDkSel.value : '';
   if (_myDk) records = records.filter(r => r.myDeck === _myDk);
-  records = records.filter(r => !isDbLadderRecord(r)); // win rate table — DB Ladder never counts (hard exclusion)
+  // 2026-12-24: DB Ladder's old separate hard exclusion here is gone -- the
+  // getProfileFilterPredicate() call above already excludes it by default
+  // (_profileIncludeDbLadder starts false) and now includes it consistently
+  // once the user turns the new DB-Ladder toggle on, same as everywhere else.
   const byOpp = {};
   records.forEach(r => {
     const k = r.oppDeck||'Unknown';
@@ -41028,14 +41386,18 @@ function loadAdminToolsSection(el) {
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
         'DuelingBook\'s own rank-tier labels (<b>ACADEMY</b>/<b>ACAD</b>, <b>OBELISK</b>, <b>RA</b>, ' +
         '<b>SLIFER</b> — e.g. "OBELISK 18") carry no real calendar date, so they sort as very old ' +
-        'and can\'t be placed correctly among dated events. This renames every one of them to ' +
-        '<b>TIER-YEAR</b> (e.g. <b>OBELISK-2022</b>), dropping the rank number, using the best ' +
-        'year already on file for that replay (a known event date, or an existing manually-set ' +
-        'Year) — never a guess. A replay with NO resolvable year is listed separately below so you ' +
-        'can assign one first (grouped by player + old label, since that\'s the only grouping this ' +
-        'app can infer with no other date on record — split a group further afterward from that ' +
-        'player\'s own Deck Viewer "Set Year" control if it actually spans more than one year). ' +
-        'Nothing is written until you click Apply and confirm.' +
+        'and can\'t be placed correctly among dated events. Per the user\'s 2026-12-24 request ' +
+        '("Ra and obelisk no longer exist"), every one of these — ACAD/ACADEMY, OBELISK, RA, and ' +
+        'SLIFER alike — is renamed to the single unified <b>ACADEMY-YEAR</b> (e.g. ' +
+        '<b>ACADEMY-2022</b>), dropping the rank number, using the best year already on file for ' +
+        'that replay (a known event date, or an existing manually-set Year) — never a guess. This ' +
+        'also catches OBELISK-YYYY/RA-YYYY/SLIFER-YYYY labels produced by an earlier run of this ' +
+        'same tool (back when each tier still got its own label) and folds those onto ACADEMY-YYYY ' +
+        'too. A replay with NO resolvable year is listed separately below so you can assign one ' +
+        'first (grouped by player + old label, since that\'s the only grouping this app can infer ' +
+        'with no other date on record — split a group further afterward from that player\'s own ' +
+        'Deck Viewer "Set Year" control if it actually spans more than one year). Nothing is ' +
+        'written until you click Apply and confirm.' +
       '</div>' +
     '</div>' +
     '<button id="admin-tierclean-scan-btn" class="btn-go" onclick="adminScanLegacyTierLabels()" style="font-size:14px;padding:10px 18px">🔍 Scan for Legacy Tier Labels</button>' +
@@ -41721,7 +42083,12 @@ async function adminRelabelApply() {
 // is an exact (not substring) comparison against that reduced key — avoids
 // false positives like Uncle Mike's own "UM-ACAD..." convention, which is a
 // completely different, legitimately-dated label this must NOT touch.
-const LEGACY_TIER_GROUPKEYS = { ACAD:'ACADEMY', ACADEMY:'ACADEMY', OBELISK:'OBELISK', RA:'RA', SLIFER:'SLIFER' };
+// 2026-12-24: per explicit user request ("Ra and obelisk no longer exist"),
+// OBELISK/RA/SLIFER no longer get their own TIER-YEAR label each -- every one
+// of them now unifies onto the same ACADEMY-<year> label ACAD/ACADEMY
+// already used, since they're all the same underlying Academy/Ra/Obelisk
+// tier as far as this app is concerned.
+const LEGACY_TIER_GROUPKEYS = { ACAD:'ACADEMY', ACADEMY:'ACADEMY', OBELISK:'ACADEMY', RA:'ACADEMY', SLIFER:'ACADEMY' };
 let _adminTierCleanState = { ready: {}, needYear: {} };
 
 async function adminScanLegacyTierLabels() {
@@ -41747,12 +42114,28 @@ async function adminScanLegacyTierLabels() {
 
   const ready = {};   // "TIER-YEAR" -> { tier, year, newLabel, items:[{batchId,replayId,player,oldLabel}] }
   const needYear = {}; // "player|TIER|oldLabel" -> { player, tier, oldLabel, items:[{batchId,replayId}] }
-  const ALREADY_DONE_RE = /^(ACADEMY|OBELISK|RA|SLIFER)-\d{4}$/i;
+  // Only ACADEMY-YYYY counts as fully done now (see LEGACY_TIER_GROUPKEYS'
+  // own comment, 2026-12-24) -- OBELISK-YYYY/RA-YYYY/SLIFER-YYYY are labels
+  // THIS tool itself produced on an earlier run, before Ra/Obelisk/Slifer
+  // were unified onto ACADEMY, so they still need a second pass below.
+  const ALREADY_DONE_RE = /^ACADEMY-\d{4}$/i;
+  // Catches exactly those earlier-run outputs -- the year's already right
+  // there in the label, so these always go straight to "ready", never
+  // "needs a year".
+  const OLD_TIER_YEAR_RE = /^(OBELISK|RA|SLIFER)-(\d{4})$/i;
 
   for (const batch of batches) {
     for (const r of (batch.replays||[])) {
       const label = (r.eventLabel || '').trim();
       if (!label || ALREADY_DONE_RE.test(label)) continue;
+      const oldTierYear = label.match(OLD_TIER_YEAR_RE);
+      if (oldTierYear) {
+        const year = oldTierYear[2];
+        const key = 'ACADEMY-' + year;
+        if (!ready[key]) ready[key] = { tier: 'ACADEMY', year, newLabel: key, items: [] };
+        ready[key].items.push({ batchId: batch.id, replayId: r.replayId, player: batch.player || '(unknown)', oldLabel: label });
+        continue;
+      }
       const gk = eventGroupKey(label);
       const tier = gk ? LEGACY_TIER_GROUPKEYS[gk.toUpperCase()] : null;
       if (!tier) continue;
@@ -43351,33 +43734,47 @@ function academyReviewConfirm(i) {
   renderAcademyReviewSection();
 }
 
+// 2026-12-24: this used to search window._playerRegistry (the separate
+// db.players cache behind GET /api/players), which does NOT necessarily
+// contain every profile that actually exists — a batch/profile created
+// without ever going through the player-registry endpoint has no row there
+// at all, so a perfectly real, existing profile (with its own replays,
+// visible on the Profiles page) could search as zero matches here even
+// though it's right there. Per the user's own framing ("it should show the
+// profiles of players we have... populate [based on] player profiles that
+// exist"), this now searches the SAME source of truth the existing, already-
+// validated "Merge Profiles" admin tool uses (loadMergeProfilesSection,
+// GET /api/batches?includeHidden=1 via getAllBatchesFull) — i.e. actual
+// profiles, not the separate registry cache.
 async function academyReviewSearchInput(i) {
   const inputEl = document.getElementById('academy-review-search-' + i);
   const dropdown = document.getElementById('academy-review-dropdown-' + i);
   if (!inputEl || !dropdown) return;
   const q = inputEl.value.trim().toLowerCase();
   if (!q) { dropdown.style.display = 'none'; dropdown.innerHTML = ''; return; }
-  // Guard against the same registry-not-loaded-yet race academyImportRun()
-  // now guards against: if the page's background /api/players fetch
-  // (window._playerRegistryReady) hasn't resolved yet, searching the
-  // still-empty window._playerRegistry would silently show zero matches no
-  // matter what's typed, which reads as "the search is broken" rather than
-  // "still loading." Show a loading state and re-run once it resolves --
-  // only the FIRST time (window._playerRegistryLoaded flag below), so normal
-  // typing after the registry is already warm never flickers through this.
-  if (!window._playerRegistryLoaded && window._playerRegistryReady) {
-    dropdown.style.display = 'flex';
-    dropdown.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--muted)">Loading player list…</div>';
-    try { await window._playerRegistryReady; } catch (e) {}
-    window._playerRegistryLoaded = true;
-    // The user may have changed or cleared the box while we were waiting.
-    if (document.getElementById('academy-review-search-' + i) !== inputEl || inputEl.value.trim().toLowerCase() !== q) return;
+  dropdown.style.display = 'flex';
+  dropdown.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--muted)">Searching…</div>';
+  let allBatches;
+  try {
+    // Not forced -- getAllBatchesFull() re-diffs against a cheap live batch
+    // list on every call and only re-fetches full data for anything changed,
+    // so this is fast even when called on every keystroke.
+    allBatches = await getAllBatchesFull(false);
+  } catch (e) {
+    dropdown.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--red)">Failed to load profiles: ' + _escapeHtml(e.message) + '</div>';
+    return;
   }
+  // The user may have changed or cleared the box while that fetch ran.
+  if (document.getElementById('academy-review-search-' + i) !== inputEl || inputEl.value.trim().toLowerCase() !== q) return;
   const items = _academyLoadReviewItems();
   const reviewItem = items[i];
-  const matches = Object.values(window._playerRegistry || {})
-    .filter(p => p && p.name && (!reviewItem || p.name.toLowerCase() !== reviewItem.createdName.toLowerCase()) &&
-      (p.name.toLowerCase().includes(q) || (p.aliases || []).some(a => (a || '').toLowerCase().includes(q))))
+  const matches = (allBatches || [])
+    .filter(b => b && (b.player || b.name) &&
+      // Exclude the review item's own newly-created batch by id (not by
+      // name) -- precise even if some other, genuinely different profile
+      // happens to share the same display name.
+      (!reviewItem || b.id !== reviewItem.batchId) &&
+      ((b.player || b.name || '').toLowerCase().includes(q) || (b.aliases || []).some(a => (a || '').toLowerCase().includes(q))))
     .slice(0, 8);
   if (!matches.length) {
     dropdown.style.display = 'flex';
@@ -43385,14 +43782,15 @@ async function academyReviewSearchInput(i) {
     return;
   }
   dropdown.style.display = 'flex';
-  dropdown.innerHTML = matches.map(p =>
-    '<div onclick="academyReviewMergeInto(' + i + ',' + JSON.stringify(p.name).replace(/"/g, '&quot;') + ')" ' +
+  dropdown.innerHTML = matches.map(b => {
+    const name = b.player || b.name;
+    return '<div onclick="academyReviewMergeInto(' + i + ',' + JSON.stringify(b.id).replace(/"/g, '&quot;') + ',' + JSON.stringify(name).replace(/"/g, '&quot;') + ')" ' +
       'style="padding:6px 8px;cursor:pointer;font-size:11.5px;color:var(--text);border-bottom:1px solid var(--border)" ' +
-      'onmouseover="this.style.background=\'var(--card2-hover,rgba(255,255,255,.05))\'" onmouseout="this.style.background=\'\'">' + _escapeHtml(p.name) + '</div>'
-  ).join('');
+      'onmouseover="this.style.background=\'var(--card2-hover,rgba(255,255,255,.05))\'" onmouseout="this.style.background=\'\'">' + _escapeHtml(name) + '</div>';
+  }).join('');
 }
 
-async function academyReviewMergeInto(i, existingName) {
+async function academyReviewMergeInto(i, existingBatchId, existingName) {
   const items = _academyLoadReviewItems();
   const it = items[i];
   if (!it) return;
@@ -43401,12 +43799,13 @@ async function academyReviewMergeInto(i, existingName) {
     'The new profile will be PERMANENTLY DELETED and its replay folded into "' + existingName + '" instead. This cannot be undone.')) return;
   try {
     if (row) row.style.opacity = '.5';
-    const allBatches = await getAllBatchesFull(true);
-    const target = allBatches.find(b => (b.player || b.name || '').toLowerCase() === existingName.toLowerCase());
-    if (!target) { alert('Could not find "' + existingName + '" anymore — try searching again.'); if (row) row.style.opacity = '1'; return; }
+    // existingBatchId came straight from the search result the user clicked
+    // (academyReviewSearchInput), so no re-lookup-by-name is needed here —
+    // that re-lookup used to be the only place this code touched the batch
+    // list at merge time; searching now already resolves it up front.
     const res = await fetch(API + '/batches/merge', {
       method: 'POST', headers: authHeaders(),
-      body: JSON.stringify({ keepId: target.id, mergeId: it.batchId }),
+      body: JSON.stringify({ keepId: existingBatchId, mergeId: it.batchId }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { alert('Merge failed: ' + (data.error || 'HTTP ' + res.status)); if (row) row.style.opacity = '1'; return; }
