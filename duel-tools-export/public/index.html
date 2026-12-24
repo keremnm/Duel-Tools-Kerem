@@ -415,7 +415,15 @@ select{cursor:pointer}
    cards) uses the full width, so a short trailing row of leftover cards
    still lines up in the same 10-slot grid instead of floating small and
    left-aligned. */
-.card-grid{display:grid;grid-template-columns:repeat(10,1fr);gap:6px}
+/* 2026-12-24, explicit request ("it should never look like this, make the
+   cards be touching. they should always be touching, the size should just
+   adjust"): cards used to sit 6px apart no matter the size mode, which read
+   as a loose, gappy grid especially at the full-width "M" size shown in the
+   report. gap:0 makes every card edge-to-edge touching always; only the
+   card SIZE varies (via .sm/.lg's max-width cap, or dv-fit's computed one),
+   never the spacing between them. fitDeckViewerGrid's own gap constant
+   below is kept in sync with this value. */
+.card-grid{display:grid;grid-template-columns:repeat(10,1fr);gap:0}
 .cth{position:relative;cursor:pointer;border-radius:5px;overflow:hidden;transition:transform .15s,box-shadow .15s;width:100%;aspect-ratio:59/86;background:#0f0f1a}
 .cth:hover{transform:scale(1.08);z-index:10;box-shadow:0 8px 24px rgba(0,0,0,.8)}
 .cth img{display:block;width:100%;height:100%;object-fit:cover}
@@ -453,7 +461,7 @@ select{cursor:pointer}
    margin from .sm is cancelled out — so tiles sit flush with only a minimal
    gap, and MORE of them fit per row on a wide screen instead of 10 stretched
    ones. */
-#study-page-output .card-grid{grid-template-columns:repeat(auto-fill,60px);gap:3px}
+#study-page-output .card-grid{grid-template-columns:repeat(auto-fill,60px);gap:0}
 #study-page-output .card-grid.sm .cth{max-width:none;margin:0}
 
 /* ── Format Data tab ── */
@@ -7183,14 +7191,36 @@ function gfwlRosterAliasMap(roster) {
     const canon = (re.player||'').toLowerCase().trim();
     if (!canon) continue;
     map[canon] = re;
-    const reg = window._playerRegistry && window._playerRegistry[canon];
-    const aliases = reg ? (reg.aliases||[]) : [];
-    aliases.forEach(a => {
-      if (a && typeof a === 'string') {
-        const al = a.toLowerCase().trim();
-        if (al) map[al] = re;
-      }
-    });
+    // 2026-12-24 ("the two players missing for week 2 have the team on
+    // their profile and the replays"): resolve through the registry
+    // properly (gfwlRegistryEntryFor), not a raw keyed lookup — a roster
+    // can list a player under ANY of their known names, not necessarily
+    // their PRIMARY registered one (window._playerRegistry is keyed by
+    // primary name only), so `canon` here is sometimes itself an alias. The
+    // old raw `window._playerRegistry[canon]` lookup came up null in that
+    // case — same root cause as the profile-teams bug, just hitting the
+    // roster map instead of the registry directly — so this map ended up
+    // with ONLY the literal roster-typed name in it, missing even that
+    // player's own primary name. Any replay actually archived under their
+    // primary name (or a different alias than the one typed on the
+    // roster) then matched nothing here, which silently dropped them from
+    // collectWeekReplaysFor's/getWeekScore's results and from the batch
+    // names list sent to getBatchesByPlayer — despite their profile
+    // correctly showing the team (openProfile already went through
+    // gfwlRegistryEntryFor) and the replay genuinely existing. Now maps in
+    // the resolved entry's primary name AND every alias it lists, however
+    // `canon` itself was spelled.
+    const reg = gfwlRegistryEntryFor(canon);
+    if (reg) {
+      const primary = (reg.name||'').toLowerCase().trim();
+      if (primary) map[primary] = re;
+      (reg.aliases||[]).forEach(a => {
+        if (a && typeof a === 'string') {
+          const al = a.toLowerCase().trim();
+          if (al) map[al] = re;
+        }
+      });
+    }
   }
   return map;
 }
@@ -9908,7 +9938,26 @@ function gfwlNormalizeMatchRecord(player, r, archiveOwner, aliases) {
   archiveOwner = archiveOwner || player;
   aliases = aliases || [];
   const sameOwner = archiveOwner === player || matchesPlayerName(archiveOwner, player, aliases);
-  const rec = buildMatchRecord(r, archiveOwner, aliases);
+  // 2026-12-24 ("also this table should be here" — a Week 1 report that had
+  // already computed a real 1-4 scoreboard still showed no table at all
+  // underneath it): traced to buildMatchRecord throwing on a single
+  // malformed replay. Every caller here — the Week/Round Report scoreboards
+  // AND their match lists, the Schedule tab's getWeekScore, the Overview
+  // tab's week record — funnels through this one function for every replay
+  // it touches, so an uncaught throw from ONE bad replay anywhere in a
+  // roster's batch was enough to abort whichever report/table was being
+  // built mid-computation, often before anything below the header had even
+  // been appended yet. try/catching it here, once, at the root, protects
+  // every one of those callers at once instead of needing a try/catch
+  // sprinkled around each call site (which was tried first for the Week/
+  // Round Report match lists, but doesn't cover earlier score-tally passes
+  // that hit this same function before the list is ever built). Caught
+  // failures degrade to "no deck/score data for this one row" — same as
+  // buildMatchRecord returning nothing for an unparseable replay already
+  // does below — rather than taking the whole page down.
+  let rec;
+  try { rec = buildMatchRecord(r, archiveOwner, aliases); }
+  catch(e) { console.error('[gfwlNormalizeMatchRecord] buildMatchRecord failed for', (r&&r.replayId)||'?', e); rec = null; }
   const rawResult = gfwlEffResult(r);
   const rawScore = gfwlEffScore(r);
   if (sameOwner) {
@@ -10201,16 +10250,36 @@ async function gfwlOpenWeekReport(season, teamName, wk, oppTeamName, seasonRepla
   chartSec.innerHTML += '<canvas id="gfwl-week-chart" style="width:100%;max-height:180px"></canvas><div id="gfwl-week-legend" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px"></div>';
   topRow.appendChild(chartSec);
 
-  const deckCounts = {};
-  matchRows.forEach(x => {
-    const d = gfwlMatchRowMyDeck(x);
-    if (d && d !== 'Unknown') deckCounts[d] = (deckCounts[d]||0)+1;
-  });
-  const deckEntries = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
-  if (deckEntries.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries, teamName+' — Week '+wk+' Decks');
+  // 2026-12-24 ("also this table should be here" — the match list was
+  // reportedly missing under a Week 1 scoreboard that otherwise computed a
+  // real score, i.e. matchRows DID have data): the chart build below reads
+  // every row through gfwlMatchRowMyDeck/gfwlNormalizeMatchRecord, same as
+  // the match-list rows themselves do — if any single replay's data trips
+  // something unexpected there (a shape this code hasn't been tested
+  // against in production), an uncaught exception here would abort the
+  // rest of this function and the match list a few lines down would never
+  // get built or appended at all, even though the scoreboard above (which
+  // only reads .result, computed earlier) already rendered fine. Wrapping
+  // this in try/catch means a chart-only failure can never take the table
+  // down with it — worst case the chart is just missing, logged to the
+  // console, while the table underneath (the actually-requested content)
+  // still shows.
+  try {
+    const deckCounts = {};
+    matchRows.forEach(x => {
+      const d = gfwlMatchRowMyDeck(x);
+      if (d && d !== 'Unknown') deckCounts[d] = (deckCounts[d]||0)+1;
+    });
+    const deckEntries = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
+    if (deckEntries.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries, teamName+' — Week '+wk+' Decks');
+  } catch(e) {
+    console.error('[WeekReport] deck chart failed to build:', e);
+    chartSec.querySelector('#gfwl-week-legend').innerHTML = '<div style="color:var(--dim);font-size:11px">Chart unavailable</div>';
+  }
 
   // Single unified match list — "we only need 1 table of virtue for virtues
-  // overview" — below the scoreboard/chart row.
+  // overview" — below the scoreboard/chart row. Always built and appended
+  // regardless of whatever happened above (see the try/catch comment).
   const sec = gfwlMakeSection(teamName.toUpperCase()+' — WEEK '+wk+' MATCHES');
   main.appendChild(sec);
   if (unconfirmed) {
@@ -10224,7 +10293,19 @@ async function gfwlOpenWeekReport(season, teamName, wk, oppTeamName, seasonRepla
   } else {
     const list = document.createElement('div');
     list.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-    matchRows.forEach(x => list.appendChild(gfwlMatchRowEl(x.virtuePlayer, x.r, x.archiveOwner)));
+    // Each row built in isolation — one malformed replay's data shouldn't
+    // blank out every other player's row along with it.
+    matchRows.forEach(x => {
+      try {
+        list.appendChild(gfwlMatchRowEl(x.virtuePlayer, x.r, x.archiveOwner));
+      } catch(e) {
+        console.error('[WeekReport] row failed to build for', x.virtuePlayer, e);
+        const errRow = document.createElement('div');
+        errRow.style.cssText = 'border:1px solid var(--red);border-radius:8px;padding:9px 12px;font-family:monospace;font-size:11px;color:var(--red)';
+        errRow.textContent = '⚠ Couldn\'t display '+(x.virtuePlayer||'this match')+'\'s row ('+(x.r&&x.r.replayId||'?')+') — '+e.message;
+        list.appendChild(errRow);
+      }
+    });
     sec.appendChild(list);
   }
 }
@@ -10443,17 +10524,26 @@ async function gfwlOpenRoundReport(season, teamName, round, oppTeamName, seasonR
   chartSec.innerHTML += '<canvas id="gfwl-week-chart" style="width:100%;max-height:180px"></canvas><div id="gfwl-week-legend" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px"></div>';
   topRow.appendChild(chartSec);
 
-  const deckCounts = {};
-  const firstWave = allWaveNums.length ? allWaveNums[0] : 1;
-  const wave1HomeRows = Object.values(homeByWaveMerged[1] || homeByWaveMerged[firstWave] || {});
-  wave1HomeRows.forEach(row => {
-    const norm = gfwlNormalizeMatchRecord(row.viewPlayer, row.r, row.archiveOwner);
-    if (norm.myDeck && norm.myDeck !== 'Unknown') deckCounts[norm.myDeck] = (deckCounts[norm.myDeck]||0)+1;
-  });
-  const deckEntries2 = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
-  if (deckEntries2.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries2, teamName+' — '+round+' Wave 1 Decks');
+  // 2026-12-24 — same isolation as gfwlOpenWeekReport's own chart build (see
+  // its comment): a chart-only failure must never take the wave tables
+  // below down with it.
+  try {
+    const deckCounts = {};
+    const firstWave = allWaveNums.length ? allWaveNums[0] : 1;
+    const wave1HomeRows = Object.values(homeByWaveMerged[1] || homeByWaveMerged[firstWave] || {});
+    wave1HomeRows.forEach(row => {
+      const norm = gfwlNormalizeMatchRecord(row.viewPlayer, row.r, row.archiveOwner);
+      if (norm.myDeck && norm.myDeck !== 'Unknown') deckCounts[norm.myDeck] = (deckCounts[norm.myDeck]||0)+1;
+    });
+    const deckEntries2 = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
+    if (deckEntries2.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries2, teamName+' — '+round+' Wave 1 Decks');
+  } catch(e) {
+    console.error('[RoundReport] deck chart failed to build:', e);
+    chartSec.querySelector('#gfwl-week-legend').innerHTML = '<div style="color:var(--dim);font-size:11px">Chart unavailable</div>';
+  }
 
   // Single unified match list per wave — "we only need 1 table of virtue".
+  // Always built regardless of the chart above.
   if (!allWaveNums.length) {
     const noneSec = gfwlMakeSection('NO WAVES RECORDED');
     noneSec.appendChild(Object.assign(document.createElement('div'),{style:'color:var(--dim);font-size:12px',textContent:'No replays are tagged for '+round+' yet.'}));
@@ -10469,7 +10559,19 @@ async function gfwlOpenRoundReport(season, teamName, round, oppTeamName, seasonR
     }
     const list = document.createElement('div');
     list.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-    rows.forEach(row => list.appendChild(gfwlMatchRowEl(row.viewPlayer, row.r, row.archiveOwner)));
+    // Each row built in isolation — see gfwlOpenWeekReport's own comment on
+    // why one bad replay shouldn't blank every other row in the wave.
+    rows.forEach(row => {
+      try {
+        list.appendChild(gfwlMatchRowEl(row.viewPlayer, row.r, row.archiveOwner));
+      } catch(e) {
+        console.error('[RoundReport] row failed to build for', row.viewPlayer, e);
+        const errRow = document.createElement('div');
+        errRow.style.cssText = 'border:1px solid var(--red);border-radius:8px;padding:9px 12px;font-family:monospace;font-size:11px;color:var(--red)';
+        errRow.textContent = '⚠ Couldn\'t display '+(row.viewPlayer||'this match')+'\'s row ('+(row.r&&row.r.replayId||'?')+') — '+e.message;
+        list.appendChild(errRow);
+      }
+    });
     waveSec.appendChild(list);
   });
 }
@@ -19258,7 +19360,7 @@ function fitDeckViewerGrid(scrollEl, grid, tileCount) {
   const availableBelow = scrollRect.bottom - gridRect.top;
   if (gridRect.height <= availableBelow + 1) return; // already fits -- nothing to shrink
   const rows = Math.ceil(tileCount / 10);
-  const gap = 6; // .card-grid{gap:6px}
+  const gap = 0; // .card-grid{gap:0} — 2026-12-24, cards now always touch
   const naturalCardHeight = (gridRect.height - (rows - 1) * gap) / rows;
   if (naturalCardHeight <= 0) return;
   const targetCardHeight = (availableBelow - (rows - 1) * gap) / rows;
@@ -37049,33 +37151,17 @@ async function openProfile(player, batches, records, skipPushState) {
       }
     }
   }
-  // 2026-12-24, explicit request ("we can on profiles have any data from
-  // before 2024 turned off and sorted out"): a freshly opened profile now
-  // starts with pre-2024 years pre-excluded -- a real, visible, editable
-  // default (a concrete Set, same shape "Select All"/a manual pick leaves
-  // behind), not a hidden rule baked into what "null" means, so "Select
-  // All" in the modal still means everything, literally. (An EARLIER
-  // version of this opened to "current year + next year" and was reverted
-  // back to true "All" by explicit request — this is a narrower, different
-  // ask: only drop clearly-stale pre-2024 data, keep everything 2024+ plus
-  // every GFWL season, which this player's own match history wouldn't
-  // predate anyway.) Undated/unresolvable records have no year to compare
-  // against 2024, so they're left in rather than guessed away.
-  const _defaultYears = [...new Set(records.map(r => {
-    const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
-    if (isGFWLSeason(code)) return null;
-    const d = getEventDate(code);
-    return d ? d.slice(0,4) : null;
-  }).filter(Boolean))];
-  const _defaultSeasons = [...new Set(records.map(r => {
-    const code = (r.eventLabel||'').split(':')[0].trim().toUpperCase();
-    return isGFWLSeason(code) ? code : null;
-  }).filter(Boolean))];
-  const _defaultAllKeys = [..._defaultYears, ..._defaultSeasons];
-  const _hasPre2024 = _defaultYears.some(y => parseInt(y, 10) < 2024);
-  _profileFilterSelected = _hasPre2024
-    ? new Set(_defaultAllKeys.filter(k => isGFWLSeason(k) || parseInt(k, 10) >= 2024))
-    : null; // nothing to exclude -- leave the true "everything" default alone
+  // 2026-12-24 ("keep all data on profile on by default except dbladder, so
+  // 2024 and before should be there"): reverses an earlier request ("we can
+  // on profiles have any data from before 2024 turned off and sorted out")
+  // that had a freshly opened profile start with pre-2024 years
+  // pre-excluded. A profile now always opens to true "all years/seasons"
+  // (null — see _profileFilterSelected's own comment), same as "Select All"
+  // in the modal. DB-Ladder is the one deliberate exception, handled
+  // entirely by its own separate _profileIncludeDbLadder toggle below
+  // (false by default, untouched by this), not by this years/seasons
+  // selection — exactly "all data on by default except dbladder."
+  _profileFilterSelected = null;
   const _mdSel = document.getElementById('profile-mydeck-filter');
   if (_mdSel) _mdSel.value = '';
   // 2026-12-24: lets rebuildProfileYearDropdown() apply its one-time
