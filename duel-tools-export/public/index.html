@@ -3984,9 +3984,32 @@ function inferEventYear(code) {
   const c = code.toUpperCase().trim();
   if (/^S\d+$/i.test(c)) return null; // GFWL season
   const val = _STATIC_EVENT_DATES[c];
-  if (!val) return null;
-  // val is either a bare year ('2026') or an exact 'YYYY-MM-DD' date
-  return /^\d{4}$/.test(val) ? val + '-01-01' : val;
+  if (val) {
+    // val is either a bare year ('2026') or an exact 'YYYY-MM-DD' date
+    return /^\d{4}$/.test(val) ? val + '-01-01' : val;
+  }
+  // 2026-12-24, explicit user instruction: "ldladder-####, flladder-#### and
+  // academy-#### will always have the year with the #### being the year."
+  // These three families (ACADEMY-<year>, DBLADDER-<year>, and
+  // FL-LADDER-<season><year> e.g. "FL-LADDER-WINTER2027") mint a brand new
+  // code every single year with no human curation step — there is not, and
+  // will never be, a per-year row for them in the static catalog above or
+  // in the server-synced _eventDates dictionary (that catalog only ever
+  // covers one-off named tournaments with a real, individually-looked-up
+  // date). Before this, getEventDate() had no way to resolve a year for
+  // these at all, so they silently fell through as "undated" everywhere a
+  // year matters — not just the Profile Data Filter's Years checkboxes
+  // (which this was reported against), but also getRecordSortDate (and
+  // therefore eloBuildMatchList, which explicitly skips any match it can't
+  // date: "can't place this chronologically — skip rather than guess").
+  // Extract the year straight from the code instead of depending on a
+  // catalog that structurally can never have an entry for it. Scoped to
+  // these exact three prefixes (not a blind "last 4 digits in any code"
+  // rule) so this can't misfire on an unrelated code that happens to
+  // contain digits (e.g. FLC41, SJCIND05).
+  const embedded = /^(?:ACADEMY|DBLADDER|FL-LADDER)-.*?(\d{4})/i.exec(c);
+  if (embedded) return embedded[1] + '-01-01';
+  return null;
 }
 
 function getEventDate(code) {
@@ -35339,8 +35362,8 @@ function renderProfileGrid(batches) {
         // than shown as if it were current.
         const stale = best.e.yearsStale > 0;
         eloRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:5px;font-size:11px;font-family:monospace' + (stale ? ';opacity:0.55;filter:grayscale(40%)' : '');
-        eloRow.title = stale ? `Hasn't played a rated match since ${best.e.lastPlayedYear} — this number has decayed toward 1500 for ${best.e.yearsStale} inactive season(s) since.` : '';
-        eloRow.innerHTML = (stale ? '<span title="Inactive — rating has decayed">🕸️</span> ' : '') +
+        eloRow.title = stale ? `Hasn't played a rated match since ${best.e.lastPlayedYear} (${best.e.yearsStale} season(s) inactive) — a continuous career rating, so this number only ever moves from an actual match, never from inactivity.` : '';
+        eloRow.innerHTML = (stale ? '<span title="Inactive — hasn\'t played recently">🕸️</span> ' : '') +
           '<span style="color:var(--amber)">🏆 ' + _escapeHtml(best.e.rank) + '</span>' +
           '<span style="color:var(--muted)">' + best.e.rating + ' · ' + _escapeHtml(best.y) + '</span>' +
           (entries.length > 1 ? '<span style="color:var(--dim)" title="Also rated in other selected years">+' + (entries.length - 1) + '</span>' : '');
@@ -36115,66 +36138,116 @@ function eloLookup(year, playerName) {
   return season[(playerName||'').toLowerCase()] || null;
 }
 
-// ── Combined "All-Time" ELO (2026-12-21) ────────────────────────────────────
-// Per explicit request: "the Combined Elo of all data" should be ONE
-// continuous career number, not an average of seasons — so it's built from
-// the exact same season-to-season carryover blend (ELO_SEASON_CARRYOVER_BLEND)
-// already used between played seasons, except it keeps applying that same
-// blend once per calendar YEAR a player sits out entirely (not just once per
-// season they actually return to), compounding their number back toward
-// 1500 the longer they stay inactive — explicitly asked for as "the debuff
-// every year that was applied". This is also exactly why a stale player
-// gets the cobweb treatment elsewhere: their Combined number keeps quietly
-// decaying even while they aren't playing, the cobweb is just making that
-// visible.
+// ── Combined "All-Time" ELO ──────────────────────────────────────────────
+// 2026-12-24, explicit request: "there should be no elo resets, it should
+// calculate the elo cumulatively" — this REPLACES an earlier version
+// (eloComputeCombinedRatings, removed) that derived the All-Time number by
+// stitching together each year's own ALREADY-DECAYED final rating and then
+// applying yet another round of the season-to-season carryover-blend for
+// every inactive year on top of that. That meant even an ACTIVE player's
+// All-Time number quietly regressed partway back toward 1500 every single
+// year (the per-year carryover blend runs at the START of every season,
+// active or not) — a real "reset" by any reasonable reading, just a
+// partial one, and exactly what this request is asking to remove.
 //
-// byYear: { year: { lowerPlayerKey: {name, rating, rank, matches, ...} }} —
-// already-computed PER-SEASON data as fetched from the server (eloFetchYears
-// / _eloSeasonCache), not raw matches. This builds on top of that rather
-// than recomputing seasons itself, since a season's own rating already
-// embeds every PRIOR played season's carryover via the server's own
-// eloComputeAllSeasons pass — the only thing this adds is extending that
-// chain forward through any trailing years a player didn't play at all.
-function eloComputeCombinedRatings(byYear) {
-  const years = Object.keys(byYear || {}).sort();
-  if (!years.length) return { entries: {}, latestYear: null };
-  const latestYear = years[years.length - 1];
-  const out = {};
-  years.forEach(year => {
-    const season = byYear[year] || {};
-    Object.entries(season).forEach(([key, e]) => {
-      // Overwrite with each later year's own entry as we go — a later
-      // season's rating already reflects the full chain up to that point,
-      // so only the single most-recent appearance per player matters here.
-      out[key] = { name: e.name, rating: e.rating, lastPlayedYear: year };
-    });
+// eloComputeCumulativeAllTime walks EVERY decided match in a player's
+// entire history, in the one true chronological order across every year
+// combined (matches is already globally date-sorted — see
+// eloBuildMatchList), as a single unbroken Elo ladder. A rating only ever
+// moves from an actual match's own Elo update — never from a year-boundary
+// carryover-blend, and never from an inactive-year decay. This function
+// feeds ONLY the All-Time ELO badge/mode (via GET/POST /api/elo/alltime,
+// computed and saved by adminRecomputeElo alongside the per-year results).
+// eloComputeAllSeasons — and every per-year leaderboard/badge/rank it
+// feeds — is completely untouched and keeps its existing season-to-season
+// carryover-blend behavior exactly as before; this only changes what
+// "All-Time" means.
+//
+// It does NOT apply the per-season "dominance bonus" (eloDominanceBonus) —
+// that bonus is explicitly an END-OF-SEASON adjustment, and there is no
+// "season end" in a continuous ladder with no season boundaries at all.
+// The win-rate QUALITY multiplier (scales a match's K by both players'
+// overall win rate) still applies, just computed over each player's whole
+// career instead of one year, since there's no year to scope it to here.
+//
+// matches: the flat, already-chronologically-sorted list from
+// eloBuildMatchList(batches) — the same raw input eloComputeAllSeasons
+// itself takes, so this needs no extra data beyond what adminRecomputeElo
+// already loads.
+function eloComputeCumulativeAllTime(matches) {
+  const wins = {}, losses = {};
+  (matches||[]).forEach(m => {
+    const wk = m.winner.toLowerCase(), lk = m.loser.toLowerCase();
+    wins[wk] = (wins[wk] || 0) + 1;
+    losses[lk] = (losses[lk] || 0) + 1;
   });
-  const endYearNum = parseInt(latestYear, 10);
-  Object.values(out).forEach(entry => {
-    let y = parseInt(entry.lastPlayedYear, 10);
-    let rating = entry.rating;
-    while (y < endYearNum) {
-      rating = ELO_STARTING_RATING + ELO_SEASON_CARRYOVER_BLEND * (rating - ELO_STARTING_RATING);
-      y++;
-    }
-    entry.rating = Math.round(rating);
-    entry.rank = eloRankForRating(entry.rating);
-    entry.yearsStale = endYearNum - parseInt(entry.lastPlayedYear, 10);
-    entry.latestYear = latestYear;
+  const winRateMultOf = (nameLower) => {
+    const w = wins[nameLower] || 0, l = losses[nameLower] || 0;
+    const total = w + l;
+    return total ? eloWinRateTier(w / total).mult : 1;
+  };
+  const state = {};
+  const getState = (name) => {
+    const key = name.toLowerCase();
+    if (!state[key]) state[key] = { name, rating: ELO_STARTING_RATING, matchesCounted: 0, lastPlayedYear: null };
+    return state[key];
+  };
+  let latestYear = null;
+  (matches||[]).forEach(m => {
+    const w = getState(m.winner), l = getState(m.loser);
+    const expectedW = 1 / (1 + Math.pow(10, (l.rating - w.rating) / 400));
+    const expectedL = 1 - expectedW;
+    const qualityMult = Math.max(winRateMultOf(m.winner.toLowerCase()), winRateMultOf(m.loser.toLowerCase()));
+    const baseK = ELO_BASE_K * (ELO_TIER_MULTIPLIERS[m.tier] || 1) * (m.placementMult || 1) * qualityMult;
+    w.rating = Math.max(ELO_FLOOR, w.rating + baseK * (1 - expectedW));
+    l.rating = Math.max(ELO_FLOOR, l.rating + baseK * (0 - expectedL));
+    w.matchesCounted++; l.matchesCounted++;
+    w.lastPlayedYear = m.year; l.lastPlayedYear = m.year;
+    if (!latestYear || m.year > latestYear) latestYear = m.year;
   });
-  return { entries: out, latestYear };
+  const entries = {};
+  Object.entries(state).forEach(([key, s]) => {
+    const finalRating = Math.round(s.rating);
+    entries[key] = {
+      name: s.name, rating: finalRating, matches: s.matchesCounted,
+      rank: eloRankForRating(finalRating), lastPlayedYear: s.lastPlayedYear,
+      // Still tracked purely as DISPLAY metadata (the "cobweb" stale-player
+      // indicator reads yearsStale/lastPlayedYear), unlike before this is
+      // never fed back into the rating number itself.
+      yearsStale: latestYear ? (Number(latestYear) - Number(s.lastPlayedYear)) : 0,
+      latestYear,
+    };
+  });
+  return { entries, latestYear };
 }
 
 // Cache + fetch-everything helper so every surface (profile badge, Profiles
 // page "All Time ELO" mode, anywhere else) shares one combined computation
 // instead of each re-fetching every season and recomputing it separately.
+//
+// 2026-12-24: now reads the server-stored cumulative result directly
+// (GET /api/elo/alltime), computed once by adminRecomputeElo via
+// eloComputeCumulativeAllTime — not re-derived client-side from the
+// per-year ratings (that was the old eloComputeCombinedRatings approach,
+// removed, which is exactly what reintroduced a yearly reset into the
+// supposedly-reset-free All-Time number). Function name/signature and
+// return shape ({entries, latestYear}) are unchanged, so every existing
+// caller (eloCombinedLookup, the profile badge, Profiles "All Time ELO"
+// mode) needs no changes of its own.
 let _eloCombinedCache = null;
 async function eloFetchCombined(force) {
   if (_eloCombinedCache && !force) return _eloCombinedCache;
-  const years = await eloFetchAvailableYears(force);
-  if (!years.length) { _eloCombinedCache = { entries: {}, latestYear: null }; return _eloCombinedCache; }
-  const byYear = await eloFetchYears(years);
-  _eloCombinedCache = eloComputeCombinedRatings(byYear);
+  try {
+    const r = await fetch(API + '/elo/alltime', { headers: authHeaders() });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    const entries = (data && data.players) || {};
+    const latestYears = Object.values(entries).map(e => e.latestYear).filter(Boolean).sort();
+    _eloCombinedCache = { entries, latestYear: latestYears.length ? latestYears[latestYears.length-1] : null };
+  } catch(e) {
+    console.warn('[ELO] Failed to load all-time ratings:', e.message);
+    _eloCombinedCache = { entries: {}, latestYear: null };
+  }
   return _eloCombinedCache;
 }
 function eloCombinedLookup(playerName) {
@@ -36213,9 +36286,12 @@ async function openEloRankRoster(rank, years) {
 // renders smaller (2026-12-21 request — the current season is the one that
 // actually matters day to day, past seasons are history, not a parallel
 // current standing). A combined "All-Time" badge is appended after the
-// per-season ones (same request), built from eloComputeCombinedRatings —
-// one continuous career number, cobwebbed when the player hasn't played
-// the current season (stale, decaying toward 1500 the longer they're gone).
+// per-season ones (same request), built from eloComputeCumulativeAllTime —
+// one truly continuous career number with no yearly resets (2026-12-24),
+// cobwebbed (grayed out, 🕸️ icon) purely as a visual "hasn't played
+// recently" indicator when the player hasn't played the current season —
+// that cobweb no longer means their rating is quietly decaying, just that
+// it's a season or more old.
 // Clicking a per-season badge opens the Profiles ELO Rank roster for that
 // exact rank/year (the same cross-reference view a Leaderboard ELO Rank
 // click opens); clicking the All-Time badge opens the All Time ELO mode
@@ -36281,8 +36357,8 @@ async function renderProfileEloBadges(player) {
       badge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;font-family:monospace;color:var(--text);border:1px solid var(--text);border-radius:12px;padding:2px 8px;cursor:pointer;white-space:nowrap' +
         (stale ? ';opacity:0.6;filter:grayscale(45%)' : '');
       badge.title = stale
-        ? `Combined career rating — hasn't played a rated match since ${c.lastPlayedYear}, decayed toward 1500 for ${c.yearsStale} inactive season(s) since. Click to see every ${c.rank} All-Time.`
-        : `Combined career rating across every season on file. Click to see every ${c.rank} All-Time.`;
+        ? `One continuous career rating, no yearly resets — hasn't played a rated match since ${c.lastPlayedYear} (${c.yearsStale} season(s) inactive), but this number only ever moves from an actual match. Click to see every ${c.rank} All-Time.`
+        : `One continuous career rating across every match on file — no yearly resets. Click to see every ${c.rank} All-Time.`;
       badge.innerHTML = (stale ? '🕸️ ' : '📊 ') + `${_escapeHtml(c.rank)} <span style="color:var(--muted)">${c.rating} · All-Time</span>`;
       // 2026-12-24, explicit request: clicking All-Time used to jump away to
       // the Profiles roster page filtered to this rank (useful for seeing
@@ -36447,6 +36523,9 @@ function showEloInfoModal() {
     </div>
     <div>
       <b style="color:var(--text)">Season dominance bonus</b> — the one piece below that ISN'T a per-match multiplier: once a season ends, a player keeping a win rate meaningfully above 50% gets a direct bonus added to their final rating, on top of everything above. It only looks at YOUR OWN full-season win rate (not any one match or opponent), and it's sample-size aware — it uses the same statistical lower-bound method (Wilson interval) used everywhere else in this app, so a short hot streak barely moves it, while the same win rate over a real season's worth of games earns close to the full bonus. There's no penalty side to this — a losing record is already accounted for by the normal match-by-match math above, this only ever adds for a winning one. Capped at <b>+${ELO_DOMINANCE_MAX_BONUS}</b> so even a flawless small-field record can't send a rating to an absurd number on its own.
+    </div>
+    <div>
+      <b style="color:var(--text)">All-Time ELO</b> — everything above (the yearly blend-toward-${ELO_STARTING_RATING} carryover, the dominance bonus) describes the PER-YEAR rating only. All-Time is a completely separate, single continuous rating: one Elo ladder that walks every decided match you've ever played, in actual chronological order across every year combined, with no year boundary, no blend-toward-mean, and no dominance bonus at either — a win or loss is the only thing that ever moves it, exactly like the formula at the top of this page, just never reset or partially reset at a year's end. A 🕸️ next to it means you haven't played a rated match recently; the number itself isn't decaying, it's just old.
     </div>
   `;
   box.appendChild(body);
@@ -44303,6 +44382,28 @@ async function adminRecomputeElo() {
       }
     }
     _eloYearsCache = years; // refresh the available-years cache too
+
+    // 2026-12-24 ("there should be no elo resets, it should calculate the
+    // elo cumulatively"): the true, no-reset All-Time rating is a SEPARATE
+    // computation from the per-year ones above (eloComputeCumulativeAllTime,
+    // not eloComputeAllSeasons) — same raw `matches` list, walked once more
+    // as one continuous ladder with no year boundaries at all. Saved to its
+    // own server slot (/api/elo/alltime) so viewing a profile never has to
+    // reload the full match history just to show this number.
+    statusEl.textContent = 'Computing all-time cumulative ratings (no yearly resets)…';
+    try {
+      const allTime = eloComputeCumulativeAllTime(matches);
+      const res = await fetch(API + '/elo/alltime', {
+        method: 'POST', headers: authHeaders(), body: JSON.stringify({ players: allTime.entries }),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      _eloCombinedCache = null; // invalidate so the next All-Time view re-pulls this fresh result
+      log('✓ All-Time: ' + Object.keys(allTime.entries).length + ' player(s) rated (one continuous ladder, no yearly resets).', 'var(--green)');
+    } catch (e) {
+      failedYears++;
+      log('✗ All-Time cumulative ratings failed to save: ' + _escapeHtml(e.message), 'var(--red)');
+    }
+
     statusEl.style.color = failedYears ? 'var(--amber)' : 'var(--green)';
     statusEl.textContent = `Done — ${savedYears} season(s) saved` + (failedYears ? `, ${failedYears} failed` : '') + '.';
   } catch (e) {

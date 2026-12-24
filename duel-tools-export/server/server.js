@@ -493,7 +493,7 @@ async function connectPostgres() {
   // reconnect-triggered stall with no loss of correctness.
   if (!_pgEverLoaded) {
     try {
-      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','prepNotes')");
+      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','eloAllTime','prepNotes')");
       for (const row of res.rows) { db[row.key] = row.value; }
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
       // ELO ratings (2026-12-20) — { [year]: { [lowerPlayerKey]: {name, rating, startRating, matches, rank} } }.
@@ -505,6 +505,15 @@ async function connectPostgres() {
       // only job for this feature is to store and serve the finished numbers
       // via the generic key-value table above, same as players/gfwl/etc.
       if (!db.elo) db.elo = {};
+      // All-Time ELO (2026-12-24) — { [lowerPlayerKey]: {name, rating, matches,
+      // rank, lastPlayedYear, yearsStale, latestYear} }, a SEPARATE slot from
+      // the per-year `elo` above. Same "server just stores/serves it" division
+      // of labor: index.html's eloComputeCumulativeAllTime does the actual
+      // math (one continuous Elo ladder across every match ever played, no
+      // yearly reset), computed and saved by the same admin "Compute ELO
+      // Ratings" tool alongside the per-year results. See GET/POST
+      // /api/elo/alltime below.
+      if (!db.eloAllTime) db.eloAllTime = {};
       // Prepare tab reasoning notes (2026-12-21) — admin/miner-only free-text
       // notes on why a specific card should be IN/OUT for a given deck
       // type + opponent-deck-type matchup, used to let a human override/
@@ -711,6 +720,7 @@ function loadFileDB() {
       if (!db.events) db.events = {};
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
       if (!db.elo) db.elo = {};
+      if (!db.eloAllTime) db.eloAllTime = {};
       if (!db.prepNotes) db.prepNotes = [];
     }
   } catch(e) { console.error('File DB load error:', e.message); }
@@ -728,7 +738,7 @@ function loadFileDB() {
 // change to player aliases/teams was silently never persisted again.
 // Always-save-everything is simpler and can't silently drop data — these
 // four keys are small enough that resaving all of them every time is cheap.
-const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','prepNotes'];
+const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','eloAllTime','prepNotes'];
 const _dirtyKeys = new Set(_ALWAYS_SAVE_KEYS);
 
 // Guards POST /api/events/backfill against being kicked off twice at once.
@@ -5097,6 +5107,39 @@ const server = http.createServer(async (req, res) => {
   // serves whatever the client computed, the same way every other small
   // top-level key (players/gfwl/eventDates/etc.) already works.
   // ══════════════════════════════════════════════════════════════════════
+
+  // ── GET /api/elo/alltime — the continuous, no-yearly-reset cumulative
+  // career rating (2026-12-24, explicit request: "there should be no elo
+  // resets, it should calculate the elo cumulatively"). Same thin-store
+  // division of labor as the per-year routes below — index.html's
+  // eloComputeCumulativeAllTime does the actual math (one Elo ladder across
+  // every decided match ever played, in true chronological order, with no
+  // year-boundary carryover-blend and no inactive-year decay), this just
+  // persists/serves the result. MUST be checked before the generic
+  // /api/elo/:year route right below, since "alltime" would otherwise be
+  // read there as a (nonsense) year value. ────────────────────────────────
+  if (parts[0]==='elo' && parts[1]==='alltime' && !parts[2] && method==='GET') {
+    if (isLimited(req)) return json(res, 403, { error: 'Limited accounts cannot view ELO ratings' });
+    return json(res, 200, { players: db.eloAllTime || {} });
+  }
+
+  // ── POST /api/elo/alltime — admin saves the freshly-computed cumulative
+  // all-time rating list, overwriting whatever was there before. Same
+  // full-overwrite reasoning as POST /api/elo/:year below (a recompute is
+  // the complete, deterministic truth each time it runs). ─────────────────
+  if (parts[0]==='elo' && parts[1]==='alltime' && !parts[2] && method==='POST') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    return readBody(req, async data => {
+      const players = data && data.players;
+      if (!players || typeof players !== 'object' || Array.isArray(players)) {
+        return json(res, 400, { error: 'players (object keyed by lowercased player name) is required' });
+      }
+      db.eloAllTime = players;
+      await saveDB(['eloAllTime']);
+      logChange(req, 'recompute_elo_alltime', { playerCount: Object.keys(players).length });
+      return json(res, 200, { ok: true, playerCount: Object.keys(players).length });
+    });
+  }
 
   // ── GET /api/elo/:year — one season's full rating list ──────────────────
   if (parts[0]==='elo' && parts[1] && !parts[2] && method==='GET') {
