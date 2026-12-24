@@ -252,7 +252,21 @@ select{cursor:pointer}
 .no-batches{padding:20px 12px;font-size:12px;color:var(--muted);text-align:center}
 
 /* ── Right panel ── */
-.right{overflow:hidden;display:flex;flex-direction:column}
+/* 2026-12-24, explicit bug report ("the entire site for free users is not
+   displaying properly... pushed all the way to the left"): .app is a plain
+   2-column CSS grid (260px sidebar + 1fr content) with neither .sidebar nor
+   .right given an explicit grid-column — fine as long as both are present,
+   since auto-placement then drops them into columns 1 and 2 in DOM order.
+   But applyRoleUI() sets aside.sidebar's display to 'none' for a FREE-role
+   account (view-only accounts have no sidebar to show), which removes it
+   from grid flow entirely — leaving .right as the ONLY auto-placed grid
+   item in that row, so it collapses into column 1 (the 260px track) instead
+   of expanding into the now-empty 1fr track. Every tab's content lives
+   inside .right, so this squished the ENTIRE app down to a 260px-wide
+   column for every Free account, not just Home. Pinning .right to column 2
+   explicitly fixes this and is a no-op for every other role (sidebar
+   visible, auto-placement would already have put it there anyway). */
+.right{overflow:hidden;display:flex;flex-direction:column;grid-column:2}
 /* Re-skin phase 3 ("finish the skinning") — the ambient treatment that was
    only ever on .topbar/.sidebar now also lives on .page itself, i.e. the
    backdrop of EVERY page in the app, not just its edges. Deliberately much
@@ -2139,7 +2153,7 @@ select{cursor:pointer}
                   <button onclick="triggerYDKImport()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:2px 10px;border-radius:4px;cursor:pointer" title="Import YDK files">⬆ YDK</button>
                   <button onclick="flImportYdkForProfile()" style="background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:11px;padding:2px 10px;border-radius:4px;cursor:pointer" title="Scans Format Library for every GOAT event this player has played and fetches a decklist for any of them not already listed below — no event ID needed.">📥 FL YDK</button>
                   <button onclick="reclassifyAllDecklists()" style="background:none;border:1px solid var(--border);color:var(--amber);font-family:monospace;font-size:11px;padding:2px 10px;border-radius:4px;cursor:pointer" title="Re-classify all YDK decklists">↺ Types</button>
-                  <button onclick="showAddEventDecklist()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:2px 10px;border-radius:4px;cursor:pointer">+ Add</button>
+                  <button onclick="showAddEventDecklist()" title="Add an event decklist" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:13px;font-weight:bold;padding:2px 9px;border-radius:4px;cursor:pointer">+</button>
                   <input type="file" id="ydk-import-input" accept=".ydk" multiple style="display:none" onchange="handleYDKImport(this)"/>
                 </div>
               </div>
@@ -2153,7 +2167,7 @@ select{cursor:pointer}
               <div id="add-event-deck-form" style="display:none"></div>
               <div id="evt-code-inp" style="display:none"></div>
               <!-- Add decklist form -->
-              <div id="event-decklist-form" style="display:none;margin-top:10px;padding:12px;background:var(--card2);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:8px">
+              <div id="event-decklist-form" style="display:none;margin-top:10px;padding:12px;background:var(--card2);border:1px solid var(--border);border-radius:8px;flex-direction:column;gap:8px">
                 <div style="font-size:10px;color:var(--muted);letter-spacing:.06em;font-weight:bold">ADD EVENT DECKLISTS</div>
                 <div id="edl-rows-container" style="display:flex;flex-direction:column;gap:5px">
                   <!-- rows injected by JS -->
@@ -2161,7 +2175,7 @@ select{cursor:pointer}
                 <button onclick="addEdlRow()" style="background:none;border:1px dashed var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px;border-radius:5px;cursor:pointer;width:100%">+ Add row</button>
                 <div style="display:flex;gap:6px">
                   <button onclick="saveEventDecklist()" class="btn-go" style="flex:1;font-size:11px;padding:5px">Save</button>
-                  <button onclick="document.getElementById('event-decklist-form').style.display='none'" class="btn-sec" style="font-size:11px;padding:5px 8px">✕</button>
+                  <button onclick="closeAddEventDecklist()" class="btn-sec" style="font-size:11px;padding:5px 8px">✕</button>
                 </div>
                 <!-- Hidden legacy inputs kept for saveEventDecklist compat -->
                 <input id="edl-event-code" type="hidden"/>
@@ -4676,6 +4690,23 @@ async function homeRenderS10Coverage(gen) {
   if (!el) return;
 
   el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading S10 coverage…</div>';
+  // 2026-12-24 crash isolation: this whole body used to run unguarded — any
+  // thrown/rejected fetch (or any later rendering step) left "Loading S10
+  // coverage…" on screen forever instead of ever replacing it, exactly like
+  // the bug gfwlNormalizeMatchRecord's root-level try/catch fixed elsewhere
+  // in this app. Wrapping the whole thing means a failure degrades to a
+  // clear, retryable message instead of an indefinite stuck placeholder.
+  try {
+    await _homeRenderS10CoverageInner(gen, el, titleEl);
+  } catch (e) {
+    if (gen === _homeLoadGen) {
+      el.innerHTML = '<div style="color:var(--red);font-size:12px">Couldn\'t load S10 coverage — ' +
+        '<span style="text-decoration:underline;cursor:pointer" onclick="homeRenderS10Coverage()">retry</span></div>';
+    }
+    console.warn('[Home] S10 coverage failed to load:', e && e.message);
+  }
+}
+async function _homeRenderS10CoverageInner(gen, el, titleEl) {
   if (!_globalRecords.length) await loadGlobalRecords();
   await gfwlEnsureDataLoaded();
   if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
@@ -4771,6 +4802,20 @@ async function renderHomeLatestEvent(gen) {
   const el = document.getElementById('home-latest-event');
   if (!el) return;
   el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading latest event…</div>';
+  // 2026-12-24 crash isolation — see the matching comment on
+  // homeRenderS10Coverage: an unguarded failure here used to leave "Loading
+  // latest event…" stuck forever instead of ever being replaced.
+  try {
+    await _renderHomeLatestEventInner(gen, el);
+  } catch (e) {
+    if (gen === _homeLoadGen) {
+      el.innerHTML = '<div style="color:var(--red);font-size:12px">Couldn\'t load the latest event — ' +
+        '<span style="text-decoration:underline;cursor:pointer" onclick="renderHomeLatestEvent()">retry</span></div>';
+    }
+    console.warn('[Home] Latest event failed to load:', e && e.message);
+  }
+}
+async function _renderHomeLatestEventInner(gen, el) {
   if (!_eventsState.list.length) await loadEventsTab();
   if (gen !== _homeLoadGen) return; // a newer Home load superseded this one
   const dated = _eventsState.list.filter(ev => ev.date).slice().sort((a,b) => b.date.localeCompare(a.date));
@@ -4997,6 +5042,21 @@ async function homeStartFormatSnapshotCycle() {
   if (_homeStatTimer) { clearInterval(_homeStatTimer); _homeStatTimer = null; }
   _homeSnapshotNodes = [];
   _homeSnapshotPending = [];
+  // 2026-12-24 crash isolation — see the matching comment on
+  // homeRenderS10Coverage: an unguarded failure here used to leave "Loading
+  // format stats…" (the static placeholder already baked into pg-home's
+  // HTML) on screen forever instead of ever being replaced.
+  try {
+    await _homeStartFormatSnapshotCycleInner(el, myGen);
+  } catch (e) {
+    if (myGen === _homeSnapshotGen) {
+      el.innerHTML = '<div style="color:var(--red);font-size:12px">Couldn\'t load the format snapshot — ' +
+        '<span style="text-decoration:underline;cursor:pointer" onclick="homeStartFormatSnapshotCycle()">retry</span></div>';
+    }
+    console.warn('[Home] Format snapshot failed to load:', e && e.message);
+  }
+}
+async function _homeStartFormatSnapshotCycleInner(el, myGen) {
   if (!_globalRecords.length) await loadGlobalRecords();
   if (myGen !== _homeSnapshotGen) return; // superseded while awaiting records
   el.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading format data…</div>';
@@ -34447,15 +34507,53 @@ async function eventsCheckBackfillStatus() {
   } catch(e) {}
 }
 
+// 2026-12-24 redesign, explicit request: "the add event decklists thing can
+// just become a + sign that opens a UI to import ydk files like it
+// currently does here" — this used to toggle #event-decklist-form's
+// display inline, permanently shoving the rest of the panel down whenever
+// it was open (the "bulky" look flagged against a screenshot). Same overlay
+// pattern the Data Filter popup already uses elsewhere in this file: the
+// form is REPARENTED into a centered modal on open (not duplicated — every
+// id inside it, and every caller that reads them like addEdlRow/
+// saveEventDecklist, keeps working completely unchanged) and put back where
+// it started on close.
 function showAddEventDecklist() {
   const form = document.getElementById('event-decklist-form');
   if (!form) return;
-  const isHidden = form.style.display === 'none' || form.style.display === '';
-  form.style.display = isHidden ? 'flex' : 'none';
-  if (isHidden) {
-    const container = document.getElementById('edl-rows-container');
-    if (container && !container.children.length) addEdlRow();
+  if (document.getElementById('edl-modal-overlay')) { closeAddEventDecklist(); return; }
+
+  form._edlOriginalParent = form.parentElement;
+  form._edlOriginalNextSibling = form.nextSibling;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'edl-modal-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = (e) => { if (e.target === overlay) closeAddEventDecklist(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px 20px;max-width:480px;width:100%;max-height:80vh;overflow-y:auto';
+  overlay.appendChild(box);
+  box.appendChild(form);
+  form.style.display = 'flex';
+  form.style.margin = '0';
+
+  document.body.appendChild(overlay);
+
+  const container = document.getElementById('edl-rows-container');
+  if (container && !container.children.length) addEdlRow();
+}
+// Puts #event-decklist-form back where it came from BEFORE removing the
+// overlay (it's currently nested inside it) — removing the overlay first
+// would delete the form along with it, leaving every future
+// showAddEventDecklist() call unable to find #event-decklist-form at all.
+function closeAddEventDecklist() {
+  const form = document.getElementById('event-decklist-form');
+  if (form) {
+    form.style.display = 'none';
+    if (form._edlOriginalParent) form._edlOriginalParent.insertBefore(form, form._edlOriginalNextSibling || null);
   }
+  const overlay = document.getElementById('edl-modal-overlay');
+  if (overlay) overlay.remove();
 }
 
 function addEdlRow() {
@@ -36642,29 +36740,39 @@ async function saveTeamEntry() {
   }
 }
 
+// 2026-12-24 redesign, explicit request: "maybe there is a cleaner way to
+// show the teams this player has played with, maybe show their most recent
+// season and collapse the others... a list of them nicely rather than big
+// bulky buttons." The old version rendered every season as an equal-weight
+// tile in a wrapping grid — fine for 2-3 seasons, but a veteran player who's
+// been on a dozen rosters turned this into a wall of chunky tiles. Now: the
+// most recent season gets one normal-sized featured tile (same look as
+// before, just alone instead of in a grid), and everything older collapses
+// behind a small "▸ N earlier seasons" toggle into a plain, compact,
+// one-line-per-season list — no grid, no per-row card chrome, just text.
 function renderProfileTeams(player, teams) {
   const el = document.getElementById('profile-teams-list');
   if (!el) return;
+  el.style.display = 'block';
+  el.style.gridTemplateColumns = '';
   if (!teams||!teams.length) {
     el.innerHTML = '<div style="font-size:12px;color:var(--muted)">No teams recorded.</div>'; return;
   }
-  // Small clickable tile grid instead of one row per team — this panel sits
-  // right under the profile header now (see the right-column reorder) and a
-  // player can rack up a tile per season, so compact cells that wrap read
-  // far better than a tall vertical list. Each tile is clickable (goes to
-  // that season's Team Page via navigateToGFWLTeam, same as the GFWL
-  // History panel's own "View Team Sheet" links) except for the small ✕
-  // remove control in its corner, which stops the click from bubbling up
-  // into the navigation.
-  el.style.display = 'grid';
-  el.style.gridTemplateColumns = 'repeat(auto-fill,minmax(130px,1fr))';
   el.innerHTML = '';
   // Sort by season descending (numeric — see gfwlSeasonNum)
-  [...teams].sort((a,b) => gfwlSeasonNum(b.season)-gfwlSeasonNum(a.season)).forEach(t => {
-    const season = typeof gfwlNormalizeSeason === 'function' ? gfwlNormalizeSeason(t.season) : (t.season||'').toUpperCase();
-    const isChamp = typeof gfwlIsSeasonChampion === 'function' && gfwlIsSeasonChampion(season, t.team);
+  const sorted = [...teams].sort((a,b) => gfwlSeasonNum(b.season)-gfwlSeasonNum(a.season));
+  const [current, ...older] = sorted;
+
+  const seasonLabel = t => typeof gfwlNormalizeSeason === 'function' ? gfwlNormalizeSeason(t.season) : (t.season||'').toUpperCase();
+  const champ = (season, team) => typeof gfwlIsSeasonChampion === 'function' && gfwlIsSeasonChampion(season, team);
+
+  // Featured tile for the most recent season — same visual language as the
+  // old per-season tile, just rendered solo rather than packed into a grid.
+  function makeFeaturedTile(t) {
+    const season = seasonLabel(t);
+    const isChamp = champ(season, t.team);
     const tile = document.createElement('div');
-    tile.style.cssText = 'position:relative;display:flex;flex-direction:column;gap:3px;padding:8px 9px;background:var(--card2);border:1px solid '+(isChamp?'var(--amber)':'var(--border)')+';border-radius:6px;font-size:12px;cursor:pointer;min-width:0';
+    tile.style.cssText = 'position:relative;display:flex;flex-direction:column;gap:3px;padding:9px 10px;background:var(--card2);border:1px solid '+(isChamp?'var(--amber)':'var(--border)')+';border-radius:6px;font-size:12px;cursor:pointer;max-width:220px';
     tile.title = 'View '+season+' Team Page';
     tile.onmouseover = () => tile.style.background = 'var(--card)';
     tile.onmouseout  = () => tile.style.background = 'var(--card2)';
@@ -36685,9 +36793,6 @@ function renderProfileTeams(player, teams) {
     }
     tile.appendChild(top);
 
-    // Full team name, wrapped onto as many lines as it needs rather than
-    // truncated with an ellipsis — the user explicitly wants the whole name
-    // (and season) visible on the tile without having to hover/click in.
     const name = document.createElement('div');
     name.style.cssText = 'color:var(--text);white-space:normal;word-break:break-word;line-height:1.3';
     name.textContent = t.team;
@@ -36701,9 +36806,65 @@ function renderProfileTeams(player, teams) {
     del.onmouseout  = () => del.style.color = 'var(--dim)';
     del.onclick = (e) => { e.stopPropagation(); deleteTeamEntry(player, t); };
     tile.appendChild(del);
+    return tile;
+  }
 
-    el.appendChild(tile);
-  });
+  // Compact single-line row for a collapsed, older season.
+  function makeCompactRow(t) {
+    const season = seasonLabel(t);
+    const isChamp = champ(season, t.team);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 2px;font-size:12px;cursor:pointer;border-radius:4px';
+    row.title = 'View '+season+' Team Page';
+    row.onmouseover = () => row.style.background = 'var(--card2)';
+    row.onmouseout  = () => row.style.background = 'transparent';
+    row.onclick = () => navigateToGFWLTeam(season, t.team);
+
+    const seasonEl = document.createElement('span');
+    seasonEl.style.cssText = 'color:var(--amber);font-weight:bold;font-size:11px;flex-shrink:0';
+    seasonEl.textContent = season;
+    row.appendChild(seasonEl);
+    if (isChamp) {
+      const crown = document.createElement('span');
+      crown.textContent = '👑';
+      crown.title = season+' League Champion';
+      crown.style.cssText = 'font-size:11px;flex-shrink:0';
+      row.appendChild(crown);
+    }
+    const name = document.createElement('span');
+    name.style.cssText = 'color:var(--text);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    name.textContent = t.team;
+    name.title = t.team;
+    row.appendChild(name);
+
+    const del = document.createElement('button');
+    del.textContent = '✕';
+    del.title = 'Remove';
+    del.style.cssText = 'flex-shrink:0;background:none;border:none;color:var(--dim);cursor:pointer;font-size:10px;padding:2px;line-height:1';
+    del.onmouseover = () => del.style.color = 'var(--red)';
+    del.onmouseout  = () => del.style.color = 'var(--dim)';
+    del.onclick = (e) => { e.stopPropagation(); deleteTeamEntry(player, t); };
+    row.appendChild(del);
+    return row;
+  }
+
+  el.appendChild(makeFeaturedTile(current));
+
+  if (older.length) {
+    const toggle = document.createElement('div');
+    toggle.style.cssText = 'margin-top:6px;font-size:11px;color:var(--muted);cursor:pointer;user-select:none';
+    toggle.textContent = '▸ ' + older.length + ' earlier season' + (older.length===1?'':'s');
+    const list = document.createElement('div');
+    list.style.cssText = 'display:none;flex-direction:column;margin-top:4px;padding-left:2px;border-left:1px solid var(--border);padding-left:8px';
+    older.forEach(t => list.appendChild(makeCompactRow(t)));
+    toggle.onclick = () => {
+      const open = list.style.display !== 'none';
+      list.style.display = open ? 'none' : 'flex';
+      toggle.textContent = (open ? '▸ ' : '▾ ') + older.length + ' earlier season' + (older.length===1?'':'s');
+    };
+    el.appendChild(toggle);
+    el.appendChild(list);
+  }
 }
 
 async function deleteTeamEntry(player, entry) {
@@ -37157,6 +37318,26 @@ async function openProfile(player, batches, records, skipPushState) {
   // this off immediately on login -- and only actually waits in the genuine
   // race.
   if (window._playerRegistryReady) { try { await window._playerRegistryReady; } catch (e) {} }
+  if (_myProfileGen !== _profileOpenGen) return; // superseded while awaiting the registry
+
+  // 2026-12-24, explicit follow-up report ("GFWL Teams persists to not load
+  // right away it should load when the profile is opened"): the registry
+  // await just above already guarantees Teams data is correct by this
+  // point, but the actual renderProfileTeams() call used to live much
+  // further down this function, AFTER the always-fresh, per-player
+  // getBatchesByPlayer() resolution right below (which can take a couple of
+  // seconds for a data-heavy veteran player — see its own comment) and the
+  // full record-building loop after that. Teams has zero dependency on any
+  // of that batch/replay work — it only ever reads the player registry
+  // already awaited above — so there's no reason to make it wait. Render it
+  // here, immediately. The original call further down is left in place as a
+  // cheap, idempotent re-render (covers the rare case where something
+  // mutates the registry's gfwlTeams during the batch-resolution gap); it
+  // is no longer what was causing the delay.
+  renderProfileTeams(player, (() => {
+    const _early = gfwlRegistryEntryFor(player);
+    return _early ? (_early.gfwlTeams || _early.teams || []) : [];
+  })());
 
   // Resolve full batch data for exactly THIS player's batches — ALWAYS,
   // freshly, every time a profile is opened. This used to branch into a
