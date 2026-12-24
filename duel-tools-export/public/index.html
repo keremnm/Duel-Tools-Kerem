@@ -6803,6 +6803,17 @@ function gfwlRenderSeasonGrid(season, data, loading) {
         editBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--dim);font-family:monospace;font-size:9px;padding:2px 8px;border-radius:3px;cursor:pointer';
         editBtn.onclick = e => { e.stopPropagation(); gfwlEditTeamMeta(season, teamName, editBtn); };
         card.appendChild(editBtn);
+        // 2026-12-24, explicit request ("when clicked on a team, there
+        // should be a roster edit page that pulls up the roster in a ui
+        // pop up window... you can search player profiles in our player
+        // database to add to the roster") — a quick popup for roster
+        // changes without leaving this grid or navigating to the full Team
+        // Profile page just to add/remove one player.
+        const rosterBtn = document.createElement('button');
+        rosterBtn.textContent = '👥 Roster';
+        rosterBtn.style.cssText = 'background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:9px;padding:2px 8px;border-radius:3px;cursor:pointer;margin-left:4px';
+        rosterBtn.onclick = e => { e.stopPropagation(); gfwlShowRosterEditModal(season, teamName); };
+        card.appendChild(rosterBtn);
       }
 
       grid.appendChild(card);
@@ -9783,16 +9794,66 @@ async function gfwlOpenPlayerProfile(season, teamName, playerName, seasonReplays
 // handlers don't need the inline-onclick/global-id-lookup indirection
 // _scraperFeedRowHtml relies on.
 let _gfwlMatchRowExpandedId = null; // the one replayId expanded on this page right now, or null
-function gfwlMatchRowEl(player, r) {
+// 2026-12-24 follow-up ("it should look at the other teams roster and
+// players profiles to see if they played the team we clicked on"): a
+// replay can be the one roster player's OWN archived copy (archiveOwner ===
+// player, the normal case) or it can be the OPPONENT's own mirrored copy of
+// the same real-world match, pulled in because that's the only side that
+// happened to tag/archive it. buildMatchRecord/gfwlEffResult/gfwlEffScore
+// always describe the match from whoever owns the archive it came from
+// (replayResult.parsed.myDeck/result/allMine are fixed at parse time to
+// that owner's own side — see buildMatchRecord's own comments on
+// cross-linked replays) — so when archiveOwner isn't `player`, every one of
+// those fields has to be read from the OTHER side and the result flipped,
+// or the row would silently show the opponent's deck/result labeled as
+// ours. archiveOwner defaults to `player` so every existing call site
+// (passing only one replay it already knows is that player's own) keeps
+// working unchanged. Pulled out as its own function (rather than inlined in
+// gfwlMatchRowEl) so the Week Report's scoreboard/chart — which need the
+// same perspective-correct result/deck but no DOM — can share it exactly
+// instead of re-deriving it a second, riskier way.
+function gfwlNormalizeMatchRecord(player, r, archiveOwner, aliases) {
+  archiveOwner = archiveOwner || player;
+  aliases = aliases || [];
+  const sameOwner = archiveOwner === player || matchesPlayerName(archiveOwner, player, aliases);
+  const rec = buildMatchRecord(r, archiveOwner, aliases);
+  const rawResult = gfwlEffResult(r);
+  const rawScore = gfwlEffScore(r);
+  if (sameOwner) {
+    return {
+      result: rawResult, score: rawScore,
+      myDeck:  r.myDeckOverride  || (rec&&rec.myDeck)  || (r.parsed&&r.parsed.myDeck)  || null,
+      oppDeck: r.oppDeckOverride || (rec&&rec.oppDeck) || (r.parsed&&r.parsed.oppDeck) || null,
+      oppName: (r.parsed&&r.parsed.oppName) || r.oppName || '?',
+      cardsForDetail: (r.parsed && r.parsed.allMine) || [],
+    };
+  }
+  // Flipped: this replay's own "my side" is archiveOwner's, so everything
+  // swaps to describe `player`'s side of the same match instead.
+  const parts = (rawScore||'').split('-');
+  return {
+    result: rawResult==='w' ? 'l' : rawResult==='l' ? 'w' : rawResult,
+    score: parts.length===3 ? `${parts[1]}-${parts[0]}-${parts[2]}` : parts.length===2 ? `${parts[1]}-${parts[0]}` : rawScore,
+    myDeck:  r.oppDeckOverride || (rec&&rec.oppDeck) || (r.parsed&&r.parsed.oppDeck) || null,
+    oppDeck: r.myDeckOverride  || (rec&&rec.myDeck)  || (r.parsed&&r.parsed.myDeck)  || null,
+    oppName: archiveOwner,
+    cardsForDetail: (r.parsed && r.parsed.allOpp) || [],
+  };
+}
+// Thin accessors for the {virtuePlayer, archiveOwner, r} shape the Week
+// Report's merged match list uses — scoreboard/pie-chart need only these
+// two fields, not a full row element.
+function gfwlMatchRowResult(x) { return gfwlNormalizeMatchRecord(x.virtuePlayer, x.r, x.archiveOwner).result; }
+function gfwlMatchRowMyDeck(x) { return gfwlNormalizeMatchRecord(x.virtuePlayer, x.r, x.archiveOwner).myDeck; }
+
+function gfwlMatchRowEl(player, r, archiveOwner, aliases) {
+  archiveOwner = archiveOwner || player;
+  aliases = aliases || [];
   const row = document.createElement('div');
   row.style.cssText = 'border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:hidden';
 
-  const result = gfwlEffResult(r);
-  const rec = buildMatchRecord(r, player, []);
-  const myDeck  = r.myDeckOverride  || (rec&&rec.myDeck)  || (r.parsed&&r.parsed.myDeck)  || null;
-  const oppDeck = r.oppDeckOverride || (rec&&rec.oppDeck) || (r.parsed&&r.parsed.oppDeck) || null;
-  const oppName = (r.parsed&&r.parsed.oppName) || r.oppName || '?';
-  const score = gfwlEffScore(r);
+  const norm = gfwlNormalizeMatchRecord(player, r, archiveOwner, aliases);
+  const { result, score, myDeck, oppDeck, oppName, cardsForDetail } = norm;
   const scoreColor = result==='w' ? 'var(--green)' : result==='l' ? 'var(--red)' : 'var(--muted)';
   const expanded = _gfwlMatchRowExpandedId === r.replayId;
 
@@ -9830,7 +9891,7 @@ function gfwlMatchRowEl(player, r) {
     if (detailBuilt) return;
     detailBuilt = true;
     detail.innerHTML = '<div style="color:var(--muted);font-size:11px;padding:8px 0">Loading…</div>';
-    const cards = (r.parsed && r.parsed.allMine) || [];
+    const cards = cardsForDetail;
     const grid = document.createElement('div');
     if (!cards.length) {
       detail.innerHTML = '<div style="color:var(--dim);font-size:11px;padding:8px 0">No parsed decklist for this replay.</div>';
@@ -9863,9 +9924,14 @@ async function gfwlOpenWeekReport(season, teamName, wk, oppTeamName, seasonRepla
   // Header
   const hdr = document.createElement('div');
   hdr.style.cssText = 'display:flex;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap';
+  // 2026-12-24, explicit request ("we also need a back button here") —
+  // there was already a back button here, but plain muted text with a
+  // unicode arrow is easy to miss entirely against this dark background;
+  // given real button chrome (border, hover) so it reads unmistakably as a
+  // clickable control, matching every other back-style button in this page.
   const back = document.createElement('button');
-  back.textContent = '← '+teamName;
-  back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
+  back.textContent = '← Back to '+teamName;
+  back.style.cssText = 'background:none;border:1px solid var(--border2);color:var(--muted);font-family:monospace;font-size:11px;padding:4px 10px;border-radius:5px;cursor:pointer';
   back.onclick = () => gfwlOpenTeam(season, teamName, team);
   hdr.appendChild(back);
   const title = document.createElement('div');
@@ -9916,209 +9982,159 @@ async function gfwlOpenWeekReport(season, teamName, wk, oppTeamName, seasonRepla
   const oppRosterMap = oppTeam ? gfwlRosterAliasMap(oppTeam.roster||[]) : {};
   const oppRoster = Object.keys(oppRosterMap);
 
-  refreshBtn.onclick = async () => {
-    refreshBtn.disabled = true; refreshBtn.textContent = '...refreshing...';
+  // 2026-12-24 rewrite ("it should look at the other teams roster and
+  // players profiles to see if they played the team we clicked on... we
+  // only need 1 table of virtue for virtues overview"): this used to build
+  // TWO separate "starting 5" lists — one from the home roster's own
+  // archives, one from the opponent's — and show them side by side, which
+  // is really the same 5 real-world matches shown twice (once from each
+  // side's own recorded perspective) and, worse, meant a match only ever
+  // showed up at all if the HOME side happened to archive/tag their own
+  // copy of it. Now: fetch BOTH rosters' batches fresh every time this
+  // report opens (not just on manual Refresh), then build exactly ONE list
+  // of Virtue's (up to 5) matches, filling in from whichever side actually
+  // has a tagged copy — the opponent's own archive counts just as much as
+  // ours (see gfwlMatchRowEl's perspective-flip for how a match found only
+  // on their side still renders correctly as "us vs them").
+  async function fetchFreshRosterBatches() {
+    const allNames = [...new Set([...Object.keys(roster2map), ...oppRoster])];
     try {
-      const allNames = [...new Set([...Object.keys(roster2map), ...oppRoster])];
       const fresh = await getBatchesByPlayer(allNames);
       window._gfwlBatchCache = window._gfwlBatchCache || {};
       fresh.forEach(b => { if (b && b.id && b.replays) window._gfwlBatchCache[b.id] = b; });
-    } catch(e) {
-      st('Refresh failed: '+e.message, 'var(--red)');
-    }
+    } catch(e) { console.warn('[WeekReport] roster batch fetch failed:', e.message); }
+  }
+  refreshBtn.onclick = async () => {
+    refreshBtn.disabled = true; refreshBtn.textContent = '...refreshing...';
+    await fetchFreshRosterBatches();
     gfwlOpenWeekReport(season, teamName, wk, oppTeamName, []);
   };
+  await fetchFreshRosterBatches();
 
-  const freshSeasonReplays = [];
-  const batchSrc = Object.values(window._gfwlBatchCache||{});
-  for (const b of batchSrc) {
-    const pLower = (b.player||'').toLowerCase();
-    const rEntry = roster2map[pLower];
-    if (!rEntry) continue; // not on this team
-    for (const r of (b.replays||[])) {
-      const lbl=(r.eventLabel||'').toUpperCase().trim();
-      const sk=season.toUpperCase();
-      if (!lbl.startsWith(sk+':') && !lbl.startsWith(sk+' ') && lbl!==sk) continue;
-      // This is a WEEK report, so a playoff-tagged replay never belongs here
-      // — exclude it outright. (It also must never fall through to the
-      // week-number parse below: a playoff label sometimes carries a
-      // season-prefix colon out of habit ("S9: WC-WV1"), and naively parsing
-      // digits after that colon would grab the "1" from "WV1" and misread
-      // it as "week 1".)
-      if (gfwlPlayoffRoundFromLabel(lbl) !== null) continue;
-      // Check week against addedWeek / droppedWeek
-      const replayWk = parseInt((lbl.split(':')[1]||'').replace(/\D/g,'')) || 0;
-      if (replayWk > 0) {
-        // If player was added mid-season, only count from their addedWeek
+  const sk = season.toUpperCase();
+  // Every replay, from either roster's own archive, tagged for this exact
+  // week (playoff-tagged labels excluded outright — a playoff tag sometimes
+  // carries a season-prefix colon out of habit, e.g. "S9: WC-WV1", and
+  // naively parsing digits after that colon would misread "WV1" as "week 1").
+  function collectWeekReplaysFor(rosterMap) {
+    const out = [];
+    for (const b of Object.values(window._gfwlBatchCache||{})) {
+      const rEntry = rosterMap[(b.player||'').toLowerCase()];
+      if (!rEntry) continue;
+      for (const r of (b.replays||[])) {
+        const lbl = (r.eventLabel||'').toUpperCase().trim();
+        if (!lbl.startsWith(sk+':') && !lbl.startsWith(sk+' ') && lbl!==sk) continue;
+        if (gfwlPlayoffRoundFromLabel(lbl) !== null) continue;
+        const replayWk = parseInt((lbl.split(':')[1]||'').replace(/\D/g,'')) || 0;
+        if (replayWk !== wk) continue;
         if (rEntry.addedWeek && replayWk < rEntry.addedWeek) continue;
-        // If player was dropped, only count up to their droppedWeek (inclusive)
         if (rEntry.droppedWeek && replayWk > rEntry.droppedWeek) continue;
+        out.push({ archiveOwner: b.player, replay: r });
       }
-      freshSeasonReplays.push({player:b.player,replay:r,label:lbl});
     }
+    return out;
   }
-  const effectiveSeasonReplays = freshSeasonReplays.length ? freshSeasonReplays : (seasonReplays||[]);
+  const homeRaw = collectWeekReplaysFor(roster2map);
+  const awayRaw = collectWeekReplaysFor(oppRosterMap);
 
-  // Get this team's WK replays. Explicitly excludes playoff-tagged labels
-  // (belt-and-suspenders — the effectiveSeasonReplays sources above already
-  // should have filtered them out, but this guards the seasonReplays
-  // fallback path too) so a playoff replay never gets misread as "week N".
-  const wkReplaysRaw = effectiveSeasonReplays.filter(x => {
-    const lbl = x.label;
-    if (gfwlPlayoffRoundFromLabel(lbl) !== null) return false;
-    return lbl.includes(':') && parseInt((lbl.split(':')[1]||'').replace(/\D/g,'')) === wk;
-  });
   // 2026-12-24, explicit bug report ("this is the wrong opponents here, this
   // is hex girls players showing here"): a player can end up with more than
   // one replay carrying the exact same "SEASON: WK N" tag — a scrimmage or a
-  // mistagged leftover replay alongside the real scheduled match — and
-  // nothing here ever checked that the replay's own recorded opponent is
-  // actually on the OTHER team in THIS matchup before showing it. Since this
+  // mistagged leftover replay alongside the real scheduled match. Since this
   // report already knows exactly which two teams are playing each other
   // (teamName/oppTeamName, not an inference), cross-check each replay's
-  // oppName against the opposing roster (alias-aware) and prefer the
-  // cross-checked subset. Only falls back to the unchecked set when the
-  // cross-check would leave NOTHING to show at all (oppRoster unresolved, or
-  // every replay's recorded opponent name doesn't match for some other
-  // reason) — better to show possibly-unconfirmed data than hide real
-  // results outright.
+  // recorded opponent against the OTHER roster (alias-aware) before trusting it.
   const gfwlReplayOppMatchesRoster = (r, rosterMap) => {
     if (!rosterMap || !Object.keys(rosterMap).length) return true; // nothing to check against
     const oppName = ((r.parsed&&r.parsed.oppName)||r.oppName||'').toLowerCase().trim();
     return !!rosterMap[oppName];
   };
-  const wkReplaysChecked = wkReplaysRaw.filter(x => gfwlReplayOppMatchesRoster(x.replay, oppRosterMap));
-  const wkReplays = wkReplaysChecked.length ? wkReplaysChecked : wkReplaysRaw;
-  const wkReplaysUnconfirmed = !wkReplaysChecked.length && wkReplaysRaw.length > 0;
+  const homeChecked = homeRaw.filter(x => gfwlReplayOppMatchesRoster(x.replay, oppRosterMap));
+  const awayChecked = awayRaw.filter(x => gfwlReplayOppMatchesRoster(x.replay, roster2map));
 
-  // Get opponent team's replays for this week.
-  // _gfwlBatchCache only loaded the home team's batches — fetch opponent batches now.
-  // Alias-aware (see gfwlRosterAliasMap above) so an opponent's match
-  // recorded under a secondary account still gets fetched and matched back
-  // to their roster entry.
-  const oppWkReplaysRaw = [];
+  // Build ONE row per Virtue roster player — their own archived copy first;
+  // falling back to the opponent's mirrored copy (flipped to our
+  // perspective, see gfwlMatchRowEl) only when our own side never tagged
+  // one. { virtuePlayer, archiveOwner, r } per starter.
+  const rowsByVirtuePlayer = {};
+  homeChecked.forEach(x => {
+    const rEntry = roster2map[(x.archiveOwner||'').toLowerCase()];
+    const key = (rEntry && rEntry.player) || x.archiveOwner;
+    if (!rowsByVirtuePlayer[key]) rowsByVirtuePlayer[key] = { virtuePlayer:key, archiveOwner:x.archiveOwner, r:x.replay };
+  });
+  awayChecked.forEach(x => {
+    const oppNameRaw = ((x.replay.parsed&&x.replay.parsed.oppName)||x.replay.oppName||'').toLowerCase().trim();
+    const virtueEntry = roster2map[oppNameRaw];
+    if (!virtueEntry) return;
+    const key = virtueEntry.player;
+    if (!rowsByVirtuePlayer[key]) rowsByVirtuePlayer[key] = { virtuePlayer:key, archiveOwner:x.archiveOwner, r:x.replay };
+  });
 
-  if (oppRoster.length) {
-    try {
-      const bList = await getAllBatchesFull();
-      for (const pName of oppRoster) {
-        const pBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
-        for (const pb of pBatches) {
-          if (!window._gfwlBatchCache[pb.id] && pb.replays) window._gfwlBatchCache[pb.id] = pb;
-        }
-      }
-    } catch(e) { console.warn('[WeekReport] opp batch fetch failed:', e.message); }
-
-    for (const b of Object.values(window._gfwlBatchCache||{})) {
-      if (!oppRoster.includes((b.player||'').toLowerCase())) continue;
-      for (const r of (b.replays||[])) {
-        const lbl=(r.eventLabel||'').toUpperCase().trim();
-        const sk=season.toUpperCase();
-        if (!lbl.startsWith(sk+':')&&!lbl.startsWith(sk+' ')) continue;
-        if (gfwlPlayoffRoundFromLabel(lbl) !== null) continue; // playoff tag — never a week match
-        const wkNum=parseInt((lbl.split(':')[1]||'').replace(/\D/g,''));
-        if (wkNum===wk) oppWkReplaysRaw.push({player:b.player,replay:r,label:lbl});
-      }
-    }
-  }
-  // Same cross-check as wkReplays above, against the HOME team's roster this time.
-  const oppWkReplaysChecked = oppWkReplaysRaw.filter(x => gfwlReplayOppMatchesRoster(x.replay, roster2map));
-  const oppWkReplays = oppWkReplaysChecked.length ? oppWkReplaysChecked : oppWkReplaysRaw;
-  const oppWkReplaysUnconfirmed = !oppWkReplaysChecked.length && oppWkReplaysRaw.length > 0;
-
-  // Two column layout
-  const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px';
-  main.appendChild(grid);
-
-  // 2026-12-24, explicit request: replaced the plain <table> of rows with
-  // the same compact, clickable, expandable match-row style used across the
-  // Replay Scraper/Deck Viewer (see gfwlMatchRowEl above) — "it should be
-  // like this, and have the Week #, and deck type, with the players who
-  // played. it should be 5 matches" (a GFWL week is 5v5, so this naturally
-  // renders one row per roster player who has a result on file — up to 5).
-  function makeTeamLineup(container, tName, tColor, replays, unconfirmed, expectedOppName) {
-    const sec = gfwlMakeSection(tName.toUpperCase()+' — STARTING 5');
-    container.appendChild(sec);
-    if (unconfirmed) {
-      const warn = document.createElement('div');
-      warn.style.cssText = 'font-size:10px;color:var(--amber,#fbbf24);border:1px solid var(--amber,#fbbf24);border-radius:5px;padding:5px 8px;margin-bottom:8px;line-height:1.5';
-      warn.textContent = '⚠ Couldn\'t confirm these results are actually against '+(expectedOppName||'the scheduled opponent')+' — showing the raw data for this week anyway; double-check the matchups below.';
-      sec.appendChild(warn);
-    }
-    if (!replays.length) {
-      sec.appendChild(Object.assign(document.createElement('div'),{style:'color:var(--dim);font-size:12px',textContent:'No replays tagged for this week.'}));
-      return;
-    }
-    // Group by player
-    const byPlayer = {};
-    replays.forEach(x => {
-      const p = x.player;
-      if (!byPlayer[p]) byPlayer[p] = [];
-      byPlayer[p].push(x.replay);
+  // Only when NEITHER side's cross-check produced anything at all (every
+  // recorded opponent name failed to resolve against either roster) fall
+  // back to showing the raw, unconfirmed data — better to show
+  // possibly-wrong data flagged as such than hide real results outright.
+  let unconfirmed = false;
+  if (!Object.keys(rowsByVirtuePlayer).length && (homeRaw.length || awayRaw.length)) {
+    unconfirmed = true;
+    homeRaw.forEach(x => {
+      const rEntry = roster2map[(x.archiveOwner||'').toLowerCase()];
+      const key = (rEntry && rEntry.player) || x.archiveOwner;
+      if (!rowsByVirtuePlayer[key]) rowsByVirtuePlayer[key] = { virtuePlayer:key, archiveOwner:x.archiveOwner, r:x.replay };
     });
-    const list = document.createElement('div');
-    list.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-    Object.entries(byPlayer).forEach(([player, reps]) => {
-      list.appendChild(gfwlMatchRowEl(player, reps[0]));
+    awayRaw.forEach(x => {
+      const key = x.archiveOwner + ' (vs unresolved)';
+      if (!rowsByVirtuePlayer[key]) rowsByVirtuePlayer[key] = { virtuePlayer:teamName, archiveOwner:x.archiveOwner, r:x.replay };
     });
-    sec.appendChild(list);
   }
+  const matchRows = Object.values(rowsByVirtuePlayer);
 
-  const leftCol = document.createElement('div');
-  const rightCol = document.createElement('div');
-  grid.appendChild(leftCol); grid.appendChild(rightCol);
-  makeTeamLineup(leftCol, teamName, colors.text, wkReplays, wkReplaysUnconfirmed, oppTeamName);
-  const oppColors = oppTeam ? (CONF_COLORS[oppTeam.conference||'']||{text:'var(--muted)'}) : {text:'var(--muted)'};
-  makeTeamLineup(rightCol, oppTeamName||'Opponent', oppColors.text, oppWkReplays, oppWkReplaysUnconfirmed, teamName);
+  // Scoreboard (left) + deck-type pie chart (right), side by side — "it
+  // should be a simple scoreboard on the left, pie chart on the right then
+  // the scrape of decklist output below that".
+  const topRow = document.createElement('div');
+  topRow.style.cssText = 'display:flex;gap:16px;margin-bottom:20px;flex-wrap:wrap;align-items:stretch';
+  main.appendChild(topRow);
 
-  // Week score summary — result overrides (gfwlEffResult) trump the raw
-  // parsed result here too, same as everywhere else this score is derived.
-  const myW = Object.values(Object.fromEntries(
-    [...new Set(wkReplays.map(x=>x.player))].map(p=>{
-      const reps=wkReplays.filter(x=>x.player===p);
-      const w=reps.filter(x=>gfwlEffResult(x.replay)==='w').length;
-      const l=reps.filter(x=>gfwlEffResult(x.replay)==='l').length;
-      return [p,w>l?'w':l>w?'l':'d'];
-    })
-  )).filter(v=>v==='w').length;
-  const myL = Object.values(Object.fromEntries(
-    [...new Set(wkReplays.map(x=>x.player))].map(p=>{
-      const reps=wkReplays.filter(x=>x.player===p);
-      const w=reps.filter(x=>gfwlEffResult(x.replay)==='w').length;
-      const l=reps.filter(x=>gfwlEffResult(x.replay)==='l').length;
-      return [p,w>l?'w':l>w?'l':'d'];
-    })
-  )).filter(v=>v==='l').length;
-
+  const myW = matchRows.filter(x => gfwlMatchRowResult(x) === 'w').length;
+  const myL = matchRows.filter(x => gfwlMatchRowResult(x) === 'l').length;
   const scoreBanner = document.createElement('div');
-  scoreBanner.style.cssText='text-align:center;padding:16px;background:var(--card);border:1px solid var(--border);border-radius:10px;margin-bottom:16px;font-family:monospace';
+  scoreBanner.style.cssText='flex:1;min-width:220px;text-align:center;padding:16px;background:var(--card);border:1px solid var(--border);border-radius:10px;font-family:monospace';
   scoreBanner.innerHTML=`<div style="font-size:24px;font-weight:bold"><span style="color:${myW>myL?'var(--green)':'var(--red)'}">${myW}</span> <span style="color:var(--dim)">—</span> <span style="color:${myL>myW?'var(--red)':'var(--green)'}">${myL}</span></div><div style="font-size:11px;color:var(--muted);margin-top:4px">${teamName} vs ${oppTeamName||'Opponent'} · Week ${wk} Score</div>`;
-  main.insertBefore(scoreBanner, grid);
+  topRow.appendChild(scoreBanner);
 
-  // Deck type chart
   const chartSec = gfwlMakeSection('DECK TYPES USED');
-  main.appendChild(chartSec);
-  chartSec.innerHTML += '<canvas id="gfwl-week-chart" style="width:100%;max-height:200px"></canvas><div id="gfwl-week-legend" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px"></div>';
+  chartSec.style.flex = '1';
+  chartSec.style.minWidth = '260px';
+  chartSec.innerHTML += '<canvas id="gfwl-week-chart" style="width:100%;max-height:180px"></canvas><div id="gfwl-week-legend" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px"></div>';
+  topRow.appendChild(chartSec);
 
   const deckCounts = {};
-  // Only this team's own decks (wkReplays), not the opponent's
-  // (oppWkReplays) too — same fix as the playoff Round Report chart: a
-  // team's "decks used" page should reflect only the team whose profile
-  // this report was opened from, not both sides combined.
-  wkReplays.forEach(x => {
-    const r = x.replay||x;
-    const player = x.player || '';
-    let d = r.myDeckOverride;
-    if (!d || d === '—' || d === '-') {
-      const rec = buildMatchRecord(r, player, []);
-      d = (rec && rec.myDeck && rec.myDeck !== 'Unknown') ? rec.myDeck : null;
-    }
-    if (!d || d === '—' || d === '-') d = (r.parsed?.myDeck !== '—' && r.parsed?.myDeck !== '-') ? r.parsed?.myDeck : null;
+  matchRows.forEach(x => {
+    const d = gfwlMatchRowMyDeck(x);
     if (d && d !== 'Unknown') deckCounts[d] = (deckCounts[d]||0)+1;
   });
   const deckEntries = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
   if (deckEntries.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries, teamName+' — Week '+wk+' Decks');
+
+  // Single unified match list — "we only need 1 table of virtue for virtues
+  // overview" — below the scoreboard/chart row.
+  const sec = gfwlMakeSection(teamName.toUpperCase()+' — WEEK '+wk+' MATCHES');
+  main.appendChild(sec);
+  if (unconfirmed) {
+    const warn = document.createElement('div');
+    warn.style.cssText = 'font-size:10px;color:var(--amber,#fbbf24);border:1px solid var(--amber,#fbbf24);border-radius:5px;padding:5px 8px;margin-bottom:8px;line-height:1.5';
+    warn.textContent = '⚠ Couldn\'t confirm these results are actually against '+(oppTeamName||'the scheduled opponent')+' — showing the raw data for this week anyway; double-check the matchups below.';
+    sec.appendChild(warn);
+  }
+  if (!matchRows.length) {
+    sec.appendChild(Object.assign(document.createElement('div'),{style:'color:var(--dim);font-size:12px',textContent:'No replays tagged for this week, on either side.'}));
+  } else {
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    matchRows.forEach(x => list.appendChild(gfwlMatchRowEl(x.virtuePlayer, x.r, x.archiveOwner)));
+    sec.appendChild(list);
+  }
 }
 
 // ── Round Report — same as gfwlOpenWeekReport but for a playoff round
@@ -10147,8 +10163,8 @@ async function gfwlOpenRoundReport(season, teamName, round, oppTeamName, seasonR
   const hdr = document.createElement('div');
   hdr.style.cssText = 'display:flex;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap';
   const back = document.createElement('button');
-  back.textContent = '← '+teamName;
-  back.style.cssText = 'background:none;border:none;color:var(--muted);font-family:monospace;font-size:12px;cursor:pointer;padding:0';
+  back.textContent = '← Back to '+teamName;
+  back.style.cssText = 'background:none;border:1px solid var(--border2);color:var(--muted);font-family:monospace;font-size:11px;padding:4px 10px;border-radius:5px;cursor:pointer';
   back.onclick = () => gfwlOpenTeam(season, teamName, team);
   hdr.appendChild(back);
   const title = document.createElement('div');
@@ -10178,50 +10194,32 @@ async function gfwlOpenRoundReport(season, teamName, round, oppTeamName, seasonR
   const roster2entries = (team2?.roster||[]);
   const roster2map = gfwlRosterAliasMap(roster2entries);
 
-  const freshSeasonReplays = [];
-  const batchSrc = Object.values(window._gfwlBatchCache||{});
-  for (const b of batchSrc) {
-    const pLower = (b.player||'').toLowerCase();
-    const rEntry = roster2map[pLower];
-    if (!rEntry) continue; // not on this team
-    for (const r of (b.replays||[])) {
-      const lbl=(r.eventLabel||'').toUpperCase().trim();
-      const sk=season.toUpperCase();
-      // Playoff-round replays carry no season prefix at all ("WC-WV1"), so
-      // they need to pass this membership check too, same as in
-      // collectSeasonReplays() above.
-      // Season-aware, not the bare gfwlPlayoffRoundFromLabel — a player's
-      // batch holds matches from every season they've played, and a
-      // playoff tag carrying a DIFFERENT season's prefix ("S8: WC-WV1" while
-      // viewing S9) must not count here either.
-      const isPlayoffTag = gfwlPlayoffRoundFromLabelInSeason(lbl, sk) !== null;
-      if (!lbl.startsWith(sk+':') && !lbl.startsWith(sk+' ') && lbl!==sk && !isPlayoffTag) continue;
-      freshSeasonReplays.push({player:b.player,replay:r,label:lbl});
-    }
-  }
-  const effectiveSeasonReplays = freshSeasonReplays.length ? freshSeasonReplays : (seasonReplays||[]);
-
-  // Get opponent team's replays for this round. Alias-aware (see
-  // gfwlRosterAliasMap above) so an opponent's match recorded under a
-  // secondary account still gets fetched and included. Computed BEFORE
-  // rdReplays below, because rdReplays needs oppRosterMap too — see next.
   const oppTeam = oppTeamName ? (_gfwlData[season]?.teams[gfwlResolveTeam(season, oppTeamName)||oppTeamName]) : null;
   const oppRosterMap = oppTeam ? gfwlRosterAliasMap(oppTeam.roster||[]) : {};
   const oppRoster = Object.keys(oppRosterMap);
-  const oppRdReplays = [];
 
-  refreshBtn.onclick = async () => {
-    refreshBtn.disabled = true; refreshBtn.textContent = '...refreshing...';
+  // 2026-12-24 rewrite — same fixes as gfwlOpenWeekReport's own rewrite (see
+  // its comments): fetch BOTH rosters fresh every time this report opens
+  // (not just on manual Refresh), and build ONE unified list of Virtue's
+  // matches per wave, filling in from whichever side — ours or the
+  // opponent's own archive — actually has a tagged copy, instead of two
+  // side-by-side per-wave columns that are really the same matches shown
+  // twice. "we only need 1 table of virtue for virtues overview" applies
+  // here exactly as it did for the Week Report.
+  async function fetchFreshRosterBatches() {
+    const allNames = [...new Set([...Object.keys(roster2map), ...oppRoster])];
     try {
-      const allNames = [...new Set([...Object.keys(roster2map), ...oppRoster])];
       const fresh = await getBatchesByPlayer(allNames);
       window._gfwlBatchCache = window._gfwlBatchCache || {};
       fresh.forEach(b => { if (b && b.id && b.replays) window._gfwlBatchCache[b.id] = b; });
-    } catch(e) {
-      st('Refresh failed: '+e.message, 'var(--red)');
-    }
+    } catch(e) { console.warn('[RoundReport] roster batch fetch failed:', e.message); }
+  }
+  refreshBtn.onclick = async () => {
+    refreshBtn.disabled = true; refreshBtn.textContent = '...refreshing...';
+    await fetchFreshRosterBatches();
     gfwlOpenRoundReport(season, teamName, round, oppTeamName, []);
   };
+  await fetchFreshRosterBatches();
 
   // A round tag alone ("T8-WV1") does NOT prove a replay belongs to THIS
   // specific team-vs-team series — the same tag can appear on a player's
@@ -10236,41 +10234,83 @@ async function gfwlOpenRoundReport(season, teamName, round, oppTeamName, seasonR
     return !!rosterMap[oppName];
   }
 
-  // Get this team's replays for this round — when a specific opponent team
-  // is on record, also require the recorded opponent to actually be on
-  // THAT team's roster (see replayOpponentInRoster above). If no opponent
-  // is on record yet (e.g. the anomalous score-only row this feature was
-  // built to let you inspect), fall back to matching on the round tag alone.
-  const rdReplays = effectiveSeasonReplays.filter(x => {
-    if (!labelMatchesRound(x.label)) return false;
-    if (oppTeamName && oppRoster.length) return replayOpponentInRoster(x.replay, oppRosterMap);
-    return true;
-  });
-
-  if (oppRoster.length) {
-    try {
-      const bList = await getAllBatchesFull();
-      for (const pName of oppRoster) {
-        const pBatches = bList.filter(b=>(b.player||'').toLowerCase()===pName);
-        for (const pb of pBatches) {
-          if (!window._gfwlBatchCache[pb.id] && pb.replays) window._gfwlBatchCache[pb.id] = pb;
-        }
-      }
-    } catch(e) { console.warn('[RoundReport] opp batch fetch failed:', e.message); }
-
+  // Every replay, from either roster's own archive, tagged for this round.
+  function collectRoundReplaysFor(rosterMap) {
+    const out = [];
     for (const b of Object.values(window._gfwlBatchCache||{})) {
-      if (!oppRoster.includes((b.player||'').toLowerCase())) continue;
+      const rEntry = rosterMap[(b.player||'').toLowerCase()];
+      if (!rEntry) continue;
       for (const r of (b.replays||[])) {
-        const lbl=(r.eventLabel||'').toUpperCase().trim();
-        // Playoff-round tags carry no season prefix ("WC-WV1"), so this no
-        // longer pre-filters on season prefix before checking the round —
-        // labelMatchesRound() alone is the correct membership test. Also
-        // require the recorded opponent to be on the HOME team's roster,
-        // same reasoning as rdReplays above.
-        if (labelMatchesRound(lbl) && replayOpponentInRoster(r, roster2map)) oppRdReplays.push({player:b.player,replay:r,label:lbl});
+        const lbl = (r.eventLabel||'').toUpperCase().trim();
+        if (!labelMatchesRound(lbl)) continue;
+        out.push({ archiveOwner: b.player, replay: r, label: lbl });
       }
     }
+    return out;
   }
+  const homeRaw = collectRoundReplaysFor(roster2map);
+  const awayRaw = collectRoundReplaysFor(oppRosterMap);
+
+  // Cross-check each side's replays against the OTHER roster — same
+  // "if no opponent is on record yet, fall back to the tag alone" exception
+  // this report has always had (e.g. the anomalous score-only row this
+  // feature was built to let you inspect).
+  const homeChecked = (oppTeamName && oppRoster.length) ? homeRaw.filter(x => replayOpponentInRoster(x.replay, oppRosterMap)) : homeRaw;
+  const awayChecked = (oppTeamName && oppRoster.length) ? awayRaw.filter(x => replayOpponentInRoster(x.replay, roster2map)) : awayRaw;
+
+  // Merges one side's own archived replays (ownRaw) with the OTHER side's
+  // archived mirror copies (otherRaw, flipped via gfwlNormalizeMatchRecord)
+  // into { wave -> { viewPlayerKey -> {viewPlayer, archiveOwner, r, label} } }
+  // — this is the "look at the other team's roster/profiles" fix applied
+  // per-wave instead of per-week. Built generically so it can produce BOTH
+  // Virtue's own view (for display) and the opponent's view (for the
+  // scoreboard's outcome calc below) from the same logic.
+  function mergeRoundRowsForPerspective(viewRosterMap, ownRaw, otherRaw) {
+    const byWave = {};
+    ownRaw.forEach(x => {
+      const wv = gfwlPlayoffWaveNum(x.label);
+      const rEntry = viewRosterMap[(x.archiveOwner||'').toLowerCase()];
+      const key = (rEntry && rEntry.player) || x.archiveOwner;
+      if (!byWave[wv]) byWave[wv] = {};
+      if (!byWave[wv][key]) byWave[wv][key] = { viewPlayer:key, archiveOwner:x.archiveOwner, r:x.replay, label:x.label };
+    });
+    otherRaw.forEach(x => {
+      const oppNameRaw = ((x.replay.parsed&&x.replay.parsed.oppName)||x.replay.oppName||'').toLowerCase().trim();
+      const viewEntry = viewRosterMap[oppNameRaw];
+      if (!viewEntry) return;
+      const wv = gfwlPlayoffWaveNum(x.label);
+      const key = viewEntry.player;
+      if (!byWave[wv]) byWave[wv] = {};
+      if (!byWave[wv][key]) byWave[wv][key] = { viewPlayer:key, archiveOwner:x.archiveOwner, r:x.replay, label:x.label };
+    });
+    return byWave;
+  }
+  const homeByWaveMerged = mergeRoundRowsForPerspective(roster2map, homeChecked, awayChecked);
+  const oppByWaveMerged  = mergeRoundRowsForPerspective(oppRosterMap, awayChecked, homeChecked);
+  const allWaveNums = [...new Set([...Object.keys(homeByWaveMerged), ...Object.keys(oppByWaveMerged)].map(Number))].sort((a,b)=>a-b);
+
+  // gfwlPlayoffOutcome reads each replay's result straight off the raw
+  // object (gfwlEffResult, no perspective awareness) — fine for an entry
+  // that's already in viewPlayer's own native perspective, but wrong for one
+  // merged in from the OTHER side's archive (flipped). Feed it a normalized
+  // stand-in (gfwlNormalizeMatchRecord's already-flipped result, carried as
+  // a resultOverride — the first thing gfwlEffResult checks) instead of
+  // touching gfwlPlayoffOutcome itself, which other pages also call.
+  function flattenForOutcome(byWaveMerged) {
+    const out = [];
+    Object.values(byWaveMerged).forEach(players => {
+      Object.values(players).forEach(row => {
+        const norm = gfwlNormalizeMatchRecord(row.viewPlayer, row.r, row.archiveOwner);
+        out.push({ player: row.viewPlayer, replay: { resultOverride: norm.result }, label: row.label });
+      });
+    });
+    return out;
+  }
+  // Elimination-derived outcome for each side — THIS decides win/loss, not a
+  // flat aggregate match tally (which nets a player who wins Wave 1 then
+  // loses Wave 2 out to a meaningless 1-1 "tie" despite being eliminated).
+  const homeOutcome = gfwlPlayoffOutcome(flattenForOutcome(homeByWaveMerged));
+  const oppOutcome = gfwlPlayoffOutcome(flattenForOutcome(oppByWaveMerged));
 
   // ── Conference rank, based on REGULAR SEASON standings only (seeding
   // happened before playoffs started, so playoff results must not feed back
@@ -10280,126 +10320,66 @@ async function gfwlOpenRoundReport(season, teamName, round, oppTeamName, seasonR
   const oppRank = (oppTeam && oppResolvedName) ? gfwlConferenceRank(season, oppResolvedName, oppTeam.conference) : null;
   subTitle.textContent = teamName + (homeRank?' (#'+homeRank+' '+(team?.conference||'')+')':'') + ' vs ' + (oppTeamName||'TBD') + (oppRank?' (#'+oppRank+' '+(oppTeam.conference||'')+')':'');
 
-  // ── Group each side's replays into Waves. Wave 1 = each team's full
-  // starting lineup for the round; later waves = only the players who
-  // survived (won) the previous wave, continuing until one team has every
-  // one of its Wave-1 starters eliminated. ─────────────────────────────────
-  function groupByWave(replays) {
-    const byWave = {};
-    replays.forEach(x => {
-      const wv = gfwlPlayoffWaveNum(x.label);
-      if (!byWave[wv]) byWave[wv] = [];
-      byWave[wv].push(x);
-    });
-    return byWave;
-  }
-  const homeByWave = groupByWave(rdReplays);
-  const oppByWave = groupByWave(oppRdReplays);
-  const allWaveNums = [...new Set([...Object.keys(homeByWave), ...Object.keys(oppByWave)].map(Number))].sort((a,b)=>a-b);
-
-  // Elimination-derived outcome for each side — THIS decides win/loss, not a
-  // flat aggregate match tally (which nets a player who wins Wave 1 then
-  // loses Wave 2 out to a meaningless 1-1 "tie" despite being eliminated).
-  const homeOutcome = gfwlPlayoffOutcome(rdReplays);
-  const oppOutcome = gfwlPlayoffOutcome(oppRdReplays);
-
   let outcomeLabel, outcomeColor;
   if (homeOutcome.fullyEliminated && !oppOutcome.fullyEliminated) { outcomeLabel = teamName.toUpperCase()+' LOST'; outcomeColor='var(--red)'; }
   else if (oppOutcome.fullyEliminated && !homeOutcome.fullyEliminated) { outcomeLabel = teamName.toUpperCase()+' WON'; outcomeColor='var(--green)'; }
   else if (homeOutcome.fullyEliminated && oppOutcome.fullyEliminated) { outcomeLabel = 'BOTH SIDES SHOW FULLY ELIMINATED — CHECK DATA'; outcomeColor='var(--amber)'; }
   else { outcomeLabel = 'IN PROGRESS'; outcomeColor='var(--amber)'; }
 
+  // Scoreboard (left) + deck-type pie chart (right), side by side — "simple
+  // lineup on left... right side pie chart of deck useage, then the lineup
+  // but with scrapes so we can look at decklists" — same layout as the Week
+  // Report.
+  const topRow = document.createElement('div');
+  topRow.style.cssText = 'display:flex;gap:16px;margin-bottom:20px;flex-wrap:wrap;align-items:stretch';
+  main.appendChild(topRow);
+
   const scoreBanner = document.createElement('div');
-  scoreBanner.style.cssText='text-align:center;padding:16px;background:var(--card);border:1px solid var(--border);border-radius:10px;margin-bottom:16px;font-family:monospace';
+  scoreBanner.style.cssText='flex:1;min-width:260px;text-align:center;padding:16px;background:var(--card);border:1px solid var(--border);border-radius:10px;font-family:monospace';
   scoreBanner.innerHTML = `<div style="font-size:20px;font-weight:bold;color:${outcomeColor}">${outcomeLabel}</div>
     <div style="font-size:11px;color:var(--muted);margin-top:6px">${teamName}: ${homeOutcome.remaining.length}/${homeOutcome.wave1Players.size} Wave 1 starters remaining &nbsp;·&nbsp; ${oppTeamName||'Opponent'}: ${oppOutcome.remaining.length}/${oppOutcome.wave1Players.size} Wave 1 starters remaining</div>
     <div style="font-size:11px;color:var(--dim);margin-top:2px">${round}${allWaveNums.length?(' · '+allWaveNums.length+' wave'+(allWaveNums.length===1?'':'s')+' recorded'):' · no waves recorded yet'}</div>`;
-  main.appendChild(scoreBanner);
+  topRow.appendChild(scoreBanner);
 
-  // ── Per-wave sections — each one clearly labeled "WAVE N" ────────────────
-  function makeWaveLineup(container, tColor, replays) {
-    if (!replays.length) {
-      container.appendChild(Object.assign(document.createElement('div'),{style:'color:var(--dim);font-size:12px',textContent:'No replays tagged for this wave.'}));
-      return;
-    }
-    const byPlayer = {};
-    replays.forEach(x => {
-      const p = x.player;
-      if (!byPlayer[p]) byPlayer[p] = [];
-      byPlayer[p].push(x.replay);
-    });
-    // 2026-12-24, explicit request — same compact/expandable match-row swap
-    // as the Week Report's makeTeamLineup above (see gfwlMatchRowEl).
-    const list = document.createElement('div');
-    list.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-    Object.entries(byPlayer).forEach(([player, reps]) => {
-      reps.forEach(r => list.appendChild(gfwlMatchRowEl(player, r)));
-    });
-    container.appendChild(list);
-  }
+  // ── Deck type chart — WAVE 1 ONLY. The playoff format means later waves
+  // are only the survivors replaying, not new decks being brought to the
+  // round, so "decks seen" for the round is scoped to this team's starting
+  // lineup (Wave 1) per the user's explicit requirement. ───────────────────
+  const chartSec = gfwlMakeSection('DECK TYPES USED — WAVE 1');
+  chartSec.style.flex = '1';
+  chartSec.style.minWidth = '260px';
+  chartSec.innerHTML += '<canvas id="gfwl-week-chart" style="width:100%;max-height:180px"></canvas><div id="gfwl-week-legend" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px"></div>';
+  topRow.appendChild(chartSec);
 
-  const oppColors = oppTeam ? (CONF_COLORS[oppTeam.conference||'']||{text:'var(--muted)'}) : {text:'var(--muted)'};
+  const deckCounts = {};
+  const firstWave = allWaveNums.length ? allWaveNums[0] : 1;
+  const wave1HomeRows = Object.values(homeByWaveMerged[1] || homeByWaveMerged[firstWave] || {});
+  wave1HomeRows.forEach(row => {
+    const norm = gfwlNormalizeMatchRecord(row.viewPlayer, row.r, row.archiveOwner);
+    if (norm.myDeck && norm.myDeck !== 'Unknown') deckCounts[norm.myDeck] = (deckCounts[norm.myDeck]||0)+1;
+  });
+  const deckEntries2 = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
+  if (deckEntries2.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries2, teamName+' — '+round+' Wave 1 Decks');
 
+  // Single unified match list per wave — "we only need 1 table of virtue".
   if (!allWaveNums.length) {
     const noneSec = gfwlMakeSection('NO WAVES RECORDED');
     noneSec.appendChild(Object.assign(document.createElement('div'),{style:'color:var(--dim);font-size:12px',textContent:'No replays are tagged for '+round+' yet.'}));
     main.appendChild(noneSec);
   }
-
   allWaveNums.forEach(wv => {
-    const waveSec = gfwlMakeSection('WAVE '+wv);
+    const waveSec = gfwlMakeSection('WAVE '+wv+' — '+teamName.toUpperCase());
     main.appendChild(waveSec);
-    const waveGrid = document.createElement('div');
-    waveGrid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:16px';
-    waveSec.appendChild(waveGrid);
-
-    const leftCol = document.createElement('div');
-    const leftLbl = document.createElement('div');
-    leftLbl.style.cssText='font-size:10px;color:'+colors.text+';font-weight:bold;margin-bottom:6px';
-    leftLbl.textContent = teamName.toUpperCase();
-    leftCol.appendChild(leftLbl);
-    makeWaveLineup(leftCol, colors.text, homeByWave[wv]||[]);
-
-    const rightCol = document.createElement('div');
-    const rightLbl = document.createElement('div');
-    rightLbl.style.cssText='font-size:10px;color:'+oppColors.text+';font-weight:bold;margin-bottom:6px';
-    rightLbl.textContent = (oppTeamName||'OPPONENT').toUpperCase();
-    rightCol.appendChild(rightLbl);
-    makeWaveLineup(rightCol, oppColors.text, oppByWave[wv]||[]);
-
-    waveGrid.appendChild(leftCol); waveGrid.appendChild(rightCol);
-  });
-
-  // ── Deck type chart — WAVE 1 ONLY. The playoff format means later waves
-  // are only the survivors replaying, not new decks being brought to the
-  // round, so "decks seen" for the round is scoped to each side's starting
-  // lineup (Wave 1) per the user's explicit requirement. ───────────────────
-  const chartSec = gfwlMakeSection('DECK TYPES USED — WAVE 1');
-  main.appendChild(chartSec);
-  chartSec.innerHTML += '<canvas id="gfwl-week-chart" style="width:100%;max-height:200px"></canvas><div id="gfwl-week-legend" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px"></div>';
-
-  const deckCounts = {};
-  const firstWave = allWaveNums.length ? allWaveNums[0] : 1;
-  const wave1Home = homeByWave[1] || homeByWave[firstWave] || [];
-  // Only the home team's (teamName's, i.e. whichever team's profile this
-  // Round Report was opened from) own Wave 1 decks are counted here — NOT
-  // the opponent's decks too. Previously this combined both sides
-  // ([...wave1Home, ...wave1Opp]), which double-counted the round (e.g. 6
-  // decks per side showing as 12 total) and mixed in the opponent's deck
-  // choices, which isn't what "decks used" for this team's own page means.
-  wave1Home.forEach(x => {
-    const r = x.replay||x;
-    const player = x.player || '';
-    let d = r.myDeckOverride;
-    if (!d || d === '—' || d === '-') {
-      const rec = buildMatchRecord(r, player, []);
-      d = (rec && rec.myDeck && rec.myDeck !== 'Unknown') ? rec.myDeck : null;
+    const rows = Object.values(homeByWaveMerged[wv] || {});
+    if (!rows.length) {
+      waveSec.appendChild(Object.assign(document.createElement('div'),{style:'color:var(--dim);font-size:12px',textContent:'No replays tagged for this wave.'}));
+      return;
     }
-    if (!d || d === '—' || d === '-') d = (r.parsed?.myDeck !== '—' && r.parsed?.myDeck !== '-') ? r.parsed?.myDeck : null;
-    if (d && d !== 'Unknown') deckCounts[d] = (deckCounts[d]||0)+1;
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    rows.forEach(row => list.appendChild(gfwlMatchRowEl(row.viewPlayer, row.r, row.archiveOwner)));
+    waveSec.appendChild(list);
   });
-  const deckEntries2 = Object.entries(deckCounts).sort((a,b)=>b[1]-a[1]);
-  if (deckEntries2.length) buildDonutChart('gfwl-week-chart','gfwl-week-legend', deckEntries2, teamName+' — '+round+' Wave 1 Decks');
 }
 
 // ── Helper: create labeled section ────────────────────────────────────────────
@@ -12500,6 +12480,232 @@ async function gfwlRemoveRosterPlayer(season, teamName, playerName) {
   } catch(e) {
     st('Failed to remove player: '+e.message, 'var(--red)');
   }
+}
+
+// 2026-12-24, explicit request: a lightweight popup for roster changes from
+// the Season Prep grid (see its "👥 Roster" button) — view the current
+// roster, remove anyone, and search the player database (_playerRegistry —
+// the same registry the global player-search box and every other
+// registered-player lookup in this file already reads from) to add someone
+// already known to the system, without navigating away to the full Team
+// Profile page for a one-player change. Re-renders itself in place after
+// each change instead of closing/navigating, so several edits in a row stay
+// in the same popup; also nudges the Season Prep grid behind it to refresh
+// if that's what's currently showing, so the roster-count/record on the
+// card doesn't go stale the moment this closes.
+function gfwlShowRosterEditModal(season, teamName) {
+  const existingEl = document.getElementById('gfwl-roster-edit-overlay');
+  if (existingEl) existingEl.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'gfwl-roster-edit-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:540px;width:100%;max-height:85vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;font-family:monospace';
+  box.innerHTML = '<div style="color:var(--muted);font-size:12px">Loading roster...</div>';
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  // 2026-12-24 ("the search should populate results of profiles"): the
+  // search box below reads window._playerRegistry, which is populated by a
+  // background fetch kicked off at app init (see initApp's own
+  // window._playerRegistryReady) — awaiting that readiness promise here,
+  // same pattern openProfile/academyReviewSearchInput already use, is what
+  // guarantees the search actually has real profile data to match against
+  // the moment this popup opens, instead of racing an empty/partial
+  // registry if the admin opens this popup in the first second or two after
+  // a fresh page load.
+  let registryReady = !window._playerRegistryReady;
+  if (window._playerRegistryReady) {
+    window._playerRegistryReady.then(() => { registryReady = true; render(); }).catch(() => { registryReady = true; render(); });
+  }
+
+  // Adds {season, team: teamName} to a player's own profile (gfwlTeams) when
+  // they don't already have ANY team tagged for this season — "adds the
+  // team to that players profile if they do not already have that team for
+  // that season on their profile". Deliberately never overwrites an
+  // existing season entry: a player already tagged to a different team this
+  // season is either a real mid-season trade (handle via the profile's own
+  // GFWL Teams editor / ⚔ Conflicts tool) or a roster mistake elsewhere —
+  // either way, not something a roster-add popup should silently resolve.
+  // Same PATCH endpoint/shape as the Profile page's own saveTeamEntry.
+  async function gfwlEnsurePlayerTeamTag(playerName) {
+    const key = (playerName||'').toLowerCase();
+    const reg = window._playerRegistry && window._playerRegistry[key];
+    const existingTeams = reg ? (reg.gfwlTeams||[]) : [];
+    if (existingTeams.some(t => (t.season||'').toUpperCase() === season.toUpperCase())) return;
+    const teams = [...existingTeams, { season, team: teamName }];
+    try {
+      const r = await fetch(`${API}/players/${encodeURIComponent(playerName)}/aliases`, {
+        method:'PATCH', headers: authHeaders(), body: JSON.stringify({ gfwlTeams: teams })
+      });
+      if (!r.ok) return;
+      const saved = await r.json().catch(()=>null);
+      if (!window._playerRegistry) window._playerRegistry = {};
+      if (!window._playerRegistry[key]) window._playerRegistry[key] = { name: playerName, aliases: [] };
+      window._playerRegistry[key].gfwlTeams = (saved && saved.gfwlTeams) || teams;
+    } catch(e) { console.warn('[gfwlEnsurePlayerTeamTag] failed:', e.message); }
+  }
+
+  // Never throws — a failed save must still leave the popup able to
+  // re-render and tell the admin something went wrong, instead of leaving
+  // the in-memory roster change (already pushed into team.roster by the
+  // caller) silently unreflected in the UI with no error shown at all.
+  async function persistRoster(team) {
+    try {
+      await fetch(`${API}/gfwl/${season}/team/${encodeURIComponent(teamName)}`, {
+        method:'PATCH', headers:authHeaders(), body:JSON.stringify({ roster: team.roster })
+      });
+    } catch(e) {
+      st('Failed to save roster change: '+e.message, 'var(--red)');
+      return false;
+    }
+    // Cheap in-place refresh of whichever GFWL page is open behind this
+    // popup (season grid, team profile, ...) — same "re-render from
+    // whatever's already in memory, no network round trip" pattern
+    // gfwlGoBackToSeason uses — so the roster-count/record on the Season
+    // Prep card doesn't go stale until this popup happens to close.
+    if (_gfwlCurrentSeason === season) {
+      try { gfwlGoBackToSeason(season); } catch(e) {}
+    }
+    return true;
+  }
+
+  function render() {
+    box.innerHTML = '';
+    const team = _gfwlData[season] && _gfwlData[season].teams[teamName];
+    if (!team) { box.innerHTML = '<div style="color:var(--red);font-size:12px">Team not found.</div>'; return; }
+
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;align-items:center;gap:10px';
+    head.innerHTML = `<span style="font-weight:bold;font-size:14px;color:var(--amber,#fbbf24)">👥 ${_escapeHtml(teamName)} Roster</span>
+      <button id="gfwl-roster-edit-close" style="margin-left:auto;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">✕</button>`;
+    box.appendChild(head);
+    head.querySelector('#gfwl-roster-edit-close').onclick = () => overlay.remove();
+
+    const rosterList = document.createElement('div');
+    rosterList.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    (team.roster||[]).forEach(p => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:6px;padding:6px 10px';
+      const statusColor = (!p.status || p.status.toLowerCase()==='active') ? 'var(--green)' : 'var(--dim)';
+      const nameSpan = document.createElement('span');
+      nameSpan.style.cssText = 'flex:1;font-size:13px';
+      nameSpan.textContent = p.player || '';
+      row.appendChild(nameSpan);
+      const statusSpan = document.createElement('span');
+      statusSpan.style.cssText = 'font-size:10px;color:'+statusColor;
+      statusSpan.textContent = p.status || 'Active';
+      row.appendChild(statusSpan);
+      if (p.addedWeek) {
+        const s = document.createElement('span'); s.style.cssText='font-size:10px;color:var(--muted)'; s.textContent='since WK'+p.addedWeek; row.appendChild(s);
+      }
+      if (p.droppedWeek) {
+        const s = document.createElement('span'); s.style.cssText='font-size:10px;color:var(--red)'; s.textContent='dropped WK'+p.droppedWeek; row.appendChild(s);
+      }
+      const removeBtn = document.createElement('button');
+      removeBtn.textContent = '✕';
+      removeBtn.title = 'Remove from roster';
+      removeBtn.style.cssText = 'background:none;border:none;color:var(--red);cursor:pointer;font-size:14px;line-height:1';
+      removeBtn.onclick = async () => {
+        if (!window.confirm('Remove '+p.player+' from '+teamName+' roster? This cannot be undone.')) return;
+        team.roster = (team.roster||[]).filter(x => (x.player||'').toLowerCase() !== (p.player||'').toLowerCase());
+        await persistRoster(team);
+        render();
+      };
+      row.appendChild(removeBtn);
+      rosterList.appendChild(row);
+    });
+    if (!(team.roster||[]).length) {
+      rosterList.appendChild(Object.assign(document.createElement('div'), {style:'color:var(--dim);font-size:12px', textContent:'No players on this roster yet.'}));
+    }
+    box.appendChild(rosterList);
+
+    // "you can search player profiles in our player database to add to the
+    // roster" — searches window._playerRegistry, the same registry every
+    // other registered-player lookup in this file already uses, by name or
+    // known alias (same filter onPlayerSearch's global search box uses).
+    const searchLbl = document.createElement('div');
+    searchLbl.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.05em;margin-top:4px';
+    searchLbl.textContent = 'ADD FROM PLAYER DATABASE';
+    box.appendChild(searchLbl);
+
+    const searchWrap = document.createElement('div');
+    searchWrap.style.cssText = 'position:relative';
+    const searchInput = document.createElement('input');
+    searchInput.type = 'text';
+    searchInput.placeholder = registryReady ? 'Search registered players...' : 'Loading player database...';
+    searchInput.disabled = !registryReady;
+    searchInput.style.cssText = 'font-size:12px;padding:7px 9px;width:100%;box-sizing:border-box';
+    searchWrap.appendChild(searchInput);
+    const dropdown = document.createElement('div');
+    dropdown.style.cssText = 'position:absolute;top:100%;left:0;right:0;background:var(--card2);border:1px solid var(--border);border-radius:6px;max-height:220px;overflow-y:auto;z-index:10;display:none;margin-top:2px';
+    searchWrap.appendChild(dropdown);
+    box.appendChild(searchWrap);
+
+    const rosterKeys = new Set((team.roster||[]).map(p => gfwlCanonicalPlayerKey(p.player)));
+
+    async function addPlayerToRoster(name) {
+      if (!team.roster) team.roster = [];
+      team.roster.push({ player:name, status:'Active', addedWeek:null, droppedWeek:null, mainDeck:null });
+      // Fire both saves — the roster PATCH and the player's own profile tag
+      // — rather than chaining them, since a failure in one shouldn't block
+      // the other (the roster add already happened client-side either way).
+      await Promise.all([persistRoster(team), gfwlEnsurePlayerTeamTag(name)]);
+      render();
+    }
+
+    // "the search should populate results of profiles" — matches by name or
+    // known alias against window._playerRegistry, same filter
+    // onPlayerSearch's global search box uses; gated on registryReady above
+    // so it never looks "empty"/broken just because it ran before the
+    // background registry fetch landed.
+    searchInput.oninput = () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) { dropdown.style.display = 'none'; return; }
+      const matches = Object.values(window._playerRegistry||{})
+        .filter(p => p.name && (p.name.toLowerCase().includes(q) || (p.aliases||[]).some(a=>a.toLowerCase().includes(q))))
+        .slice(0, 10);
+      dropdown.innerHTML = '';
+      if (!matches.length) {
+        const none = document.createElement('div');
+        none.style.cssText = 'padding:7px 10px;font-size:11px;color:var(--dim)';
+        none.textContent = 'No registered player matches "'+searchInput.value.trim()+'".';
+        dropdown.appendChild(none);
+        dropdown.style.display = 'block';
+        return;
+      }
+      dropdown.style.display = 'block';
+      matches.forEach(p => {
+        const already = rosterKeys.has(gfwlCanonicalPlayerKey(p.name));
+        const item = document.createElement('div');
+        item.style.cssText = 'padding:7px 10px;font-size:12px;border-bottom:1px solid var(--border);cursor:'+(already?'default':'pointer')+';opacity:'+(already?'.5':'1');
+        item.innerHTML = '<span style="font-weight:bold">'+_escapeHtml(p.name)+'</span>'+((p.aliases||[]).length?' <span style="color:var(--muted);font-size:10px">aka '+p.aliases.map(_escapeHtml).join(', ')+'</span>':'')+(already?' <span style="color:var(--muted);font-size:10px">(already on roster)</span>':'');
+        if (!already) {
+          item.onmouseover = () => item.style.background = 'var(--card)';
+          item.onmouseout = () => item.style.background = '';
+          item.onclick = () => { searchInput.value=''; dropdown.style.display='none'; addPlayerToRoster(p.name); };
+        }
+        dropdown.appendChild(item);
+      });
+    };
+    searchInput.onblur = () => setTimeout(() => { dropdown.style.display = 'none'; }, 150);
+    searchInput.onfocus = () => { if (searchInput.value.trim()) searchInput.oninput(); };
+
+    const manualAddBtn = document.createElement('button');
+    manualAddBtn.textContent = '+ Add by typed name (not in database)';
+    manualAddBtn.style.cssText = 'align-self:flex-start;background:none;border:1px solid var(--border2);color:var(--muted);font-size:10px;padding:4px 8px;border-radius:5px;cursor:pointer';
+    manualAddBtn.onclick = () => {
+      const name = window.prompt('Player username:','');
+      if (!name || !name.trim()) return;
+      addPlayerToRoster(name.trim());
+    };
+    box.appendChild(manualAddBtn);
+  }
+
+  render();
 }
 
 async function gfwlEditRosterPlayer(season, teamName, playerName) {
