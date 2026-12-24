@@ -7157,6 +7157,26 @@ function gfwlCanonicalPlayerKey(name) {
   return n;
 }
 
+// 2026-12-24 ("gfwl teams arent loading for all profiles"): looks up a
+// player's registry entry resolving through aliases, not just by primary
+// name. window._playerRegistry is keyed by each player's PRIMARY registered
+// name (initApp's window._playerRegistryReady), but most of the places that
+// read it key off whatever name is recorded on a batch/roster/replay entry
+// instead — which for an alt-account is an alias, not the primary name. A
+// raw direct-key window._playerRegistry[name.toLowerCase()] lookup silently
+// comes up null in that case, which is what made GFWL Teams (and tags, Elo
+// tooltips, season/conference filtering) look like they "aren't loading"
+// for any player tracked under an alias, even though their data was on
+// file the whole time under their canonical name. Tries the raw key first
+// (the common case — no extra registry scan needed) before falling back to
+// gfwlCanonicalPlayerKey's alias search.
+function gfwlRegistryEntryFor(name) {
+  const reg = window._playerRegistry || {};
+  const n = (name||'').trim().toLowerCase();
+  if (!n) return null;
+  return reg[n] || reg[gfwlCanonicalPlayerKey(n)] || null;
+}
+
 function gfwlRosterAliasMap(roster) {
   const map = {}; // lowercased name (canonical roster name OR alias) -> roster entry
   for (const re of (roster||[])) {
@@ -8809,6 +8829,25 @@ async function gfwlOpenTeam(season, teamName, team, opts) {
 
   // Compute week scores (team score = how many players won their match that week)
   // Each player who wins their match = 1 point for the team (best of 5 format)
+  //
+  // 2026-12-24 bug report ("gfwl teams arent loading for all profiles and i
+  // think that might not be making replays appear... i know i have them on
+  // the rostered profiles"): traced to this function, not to player
+  // profiles' GFWL Teams tags at all — it only ever looked at OUR OWN
+  // roster's archived replays (seasonReplays), the exact same gap
+  // gfwlOpenWeekReport itself had before its own 2026-12-24 rewrite (see
+  // that function's comment). A match tagged only on the SCHEDULED
+  // OPPONENT's own side (which is exactly what happened for the Week 3 vs
+  // Pelati San Marzano match in the bug report — gyomberman's own archive
+  // never had a clean tagged copy, only andreanardi's did) showed as "—"
+  // here even though the Week Report itself (which does check both sides)
+  // found it. Now merges in the scheduled opponent's own archived replays
+  // too — flipped to this team's perspective via gfwlNormalizeMatchRecord —
+  // for any roster player our own side never tagged/archived a copy for.
+  // Relies on gfwlBatchCache actually holding the opponent's batches, which
+  // the fire-and-forget prefetch right after renderScheduleBody() below is
+  // responsible for; before that lands, this just behaves as it did before
+  // (home side only) and re-renders once the opponent data arrives.
   function getWeekScore(wk) {
     // Cross-check the recorded opponent against the SCHEDULED opponent
     // team's roster (alias-aware) when one is on file — same reasoning as
@@ -8818,32 +8857,61 @@ async function gfwlOpenTeam(season, teamName, team, opts) {
     const oppNameWk = schEntryWk?.opponent;
     const oppTeamWk = oppNameWk ? _gfwlData[season]?.teams[gfwlResolveTeam(season, oppNameWk)||oppNameWk] : null;
     const oppRosterMapWk = oppTeamWk ? gfwlRosterAliasMap(oppTeamWk.roster||[]) : null;
-    const wkReplays = seasonReplays.filter(x => {
+    const wkReplaysHome = seasonReplays.filter(x => {
       const lbl = x.label;
       if (!lbl.includes(':') || parseInt((lbl.split(':')[1]||'').replace(/\D/g,'')) !== wk) return false;
       if (!oppRosterMapWk) return true;
       const oppName = ((x.replay.parsed && x.replay.parsed.oppName) || x.replay.oppName || '').toLowerCase().trim();
       return !!oppRosterMapWk[oppName];
     });
+
+    // One row per roster player — our own archived copy first, falling back
+    // to the opponent's own mirrored copy (flipped) only when our own side
+    // never tagged one. Same merge pattern gfwlOpenWeekReport uses.
+    const byVirtuePlayer = {};
+    wkReplaysHome.forEach(x => {
+      const key = (rosterAliasMap[(x.player||'').toLowerCase()]||{}).player || x.player;
+      if (!byVirtuePlayer[key]) byVirtuePlayer[key] = { virtuePlayer:key, archiveOwner:x.player, r:x.replay };
+    });
+    if (oppRosterMapWk) {
+      const sKey = season.toUpperCase();
+      const oppRosterNamesWk = Object.keys(oppRosterMapWk);
+      for (const b of Object.values(gfwlBatchCache||{})) {
+        if (!oppRosterNamesWk.includes((b.player||'').toLowerCase())) continue;
+        for (const r of (b.replays||[])) {
+          const lbl = (r.eventLabel||'').toUpperCase().trim();
+          if (!lbl.startsWith(sKey+':') && !lbl.startsWith(sKey+' ')) continue;
+          if (gfwlPlayoffRoundFromLabelInSeason(lbl, sKey) !== null) continue;
+          if (parseInt((lbl.split(':')[1]||'').replace(/\D/g,'')) !== wk) continue;
+          const oppNameRaw = ((r.parsed&&r.parsed.oppName)||r.oppName||'').toLowerCase().trim();
+          const virtueEntry = rosterAliasMap[oppNameRaw];
+          if (!virtueEntry) continue;
+          const key = virtueEntry.player;
+          if (!byVirtuePlayer[key]) byVirtuePlayer[key] = { virtuePlayer:key, archiveOwner:b.player, r };
+        }
+      }
+    }
+    const mergedRows = Object.values(byVirtuePlayer).map(row => Object.assign(row, { norm: gfwlNormalizeMatchRecord(row.virtuePlayer, row.r, row.archiveOwner) }));
+
     // Count unique players who won vs lost their match that week. Result
-    // overrides (gfwlEffResult) trump the raw parsed result — a manually
-    // corrected match must flip the week score too, not just its own row.
+    // overrides are already applied inside gfwlNormalizeMatchRecord (via
+    // gfwlEffResult) — a manually corrected match still flips the week
+    // score too, not just its own row.
     const playerResults = {};
-    wkReplays.forEach(x => {
-      const p = x.player.toLowerCase();
+    mergedRows.forEach(row => {
+      const p = row.virtuePlayer.toLowerCase();
       if (!playerResults[p]) playerResults[p] = { w:0, l:0 };
-      const res = gfwlEffResult(x.replay);
-      if (res==='w') playerResults[p].w++;
-      else if (res==='l') playerResults[p].l++;
+      if (row.norm.result==='w') playerResults[p].w++;
+      else if (row.norm.result==='l') playerResults[p].l++;
     });
     let teamW=0, teamL=0;
     Object.values(playerResults).forEach(r => {
       if (r.w > r.l) teamW++;
       else if (r.l > r.w) teamL++;
     });
-    const matchW = wkReplays.filter(x=>gfwlEffResult(x.replay)==='w').length;
-    const matchL = wkReplays.filter(x=>gfwlEffResult(x.replay)==='l').length;
-    return { teamW, teamL, matchW, matchL, hasData: wkReplays.length > 0 };
+    const matchW = mergedRows.filter(row=>row.norm.result==='w').length;
+    const matchL = mergedRows.filter(row=>row.norm.result==='l').length;
+    return { teamW, teamL, matchW, matchL, hasData: mergedRows.length > 0 };
   }
 
   // Same as getWeekScore, but for playoff rounds. Matches replays tagged
@@ -8983,6 +9051,30 @@ async function gfwlOpenTeam(season, teamName, team, opts) {
   }
   renderScheduleBody();
   window._gfwlRerenderSchedule = renderScheduleBody;
+
+  // Fire-and-forget prefetch so getWeekScore's opponent-side lookup above
+  // actually has data to find — bounded to the handful of teams on THIS
+  // team's own schedule (typically under a dozen players total), not every
+  // team in the league. Re-renders the schedule (and playoffs, which reads
+  // gfwlBatchCache the same way via getRoundScore/gfwlInferRoundOpponent)
+  // once the data lands, same "page renders immediately, re-render when the
+  // async load catches up" pattern loadAllBatches already uses above.
+  (async () => {
+    const oppNamesAll = [...new Set((schedule||[]).map(s => s.opponent).filter(Boolean))];
+    const oppPlayers = new Set();
+    oppNamesAll.forEach(oppRaw => {
+      const resolved = gfwlResolveTeam(season, oppRaw) || oppRaw;
+      const oppT = _gfwlData[season]?.teams[resolved];
+      if (oppT) (oppT.roster||[]).forEach(p => { if (p.player) oppPlayers.add(p.player); });
+    });
+    if (!oppPlayers.size) return;
+    try {
+      const fresh = await getBatchesByPlayer([...oppPlayers]);
+      fresh.forEach(b => { if (b && b.id && b.replays) gfwlBatchCache[b.id] = b; });
+    } catch(e) { console.warn('[Schedule] opponent batch fetch failed:', e.message); return; }
+    if (window._gfwlRerenderSchedule) window._gfwlRerenderSchedule();
+    if (window._gfwlRerenderPlayoffs) window._gfwlRerenderPlayoffs();
+  })();
 
   // ── Playoffs table — Wildcard / Top 8 / Top 4 / Finals ─────────────────────
   // Only rendered once at least one playoff round has a matchup on record for
@@ -34602,7 +34694,7 @@ async function refreshProfileActivityDates() {
     const dates = {};
     const players = [...new Set((_allProfileBatches||[]).map(b => b.player))];
     for (const player of players) {
-      const reg = window._playerRegistry && window._playerRegistry[player.toLowerCase()];
+      const reg = gfwlRegistryEntryFor(player);
       const teams = reg ? (reg.gfwlTeams||[]) : [];
       for (const t of teams) {
         const code = gfwlNormalizeSeason ? gfwlNormalizeSeason(t.season||'') : (t.season||'').toUpperCase();
@@ -34890,9 +34982,16 @@ function profileTabFilter() {
     return seasons.sort((a,b)=>parseInt(b.slice(1))-parseInt(a.slice(1)))[0];
   })();
 
-  // Get player's team info for a given player name
+  // Get player's team info for a given player name. Resolves through
+  // aliases (gfwlRegistryEntryFor) — `player` here is keyed off whichever
+  // name a batch is filed under, which for an alt-account is an alias, not
+  // the registry's primary name; a raw direct-key lookup missed that
+  // player's gfwlTeams entirely, which is exactly what made the Season and
+  // Conference tabs (and the team-name part of search, just below) look
+  // like a player's team "wasn't loading" even though it was on file under
+  // their canonical name.
   const getTeamInfo = (player) => {
-    const reg = window._playerRegistry && window._playerRegistry[player.toLowerCase()];
+    const reg = gfwlRegistryEntryFor(player);
     const teams = reg ? (reg.gfwlTeams||[]) : [];
     // For season mode: use assigned season; for conf/latest: use latest season
     return { teams, reg };
@@ -34913,7 +35012,7 @@ function profileTabFilter() {
     if (q) {
       const nameMatch = player.toLowerCase().includes(q);
       if (!nameMatch) {
-        const reg = window._playerRegistry && window._playerRegistry[player.toLowerCase()];
+        const reg = gfwlRegistryEntryFor(player);
         const aliases = reg ? (reg.aliases||[]) : [];
         const aliasMatch = aliases.some(a => a.toLowerCase().includes(q));
         if (!aliasMatch) {
@@ -34954,7 +35053,7 @@ function profileTabFilter() {
       });
     }
     if (_profileMode === 'tags') {
-      const reg = window._playerRegistry && window._playerRegistry[player.toLowerCase()];
+      const reg = gfwlRegistryEntryFor(player);
       const tags = reg ? (reg.tags||[]) : [];
       if (_profileSubTab === 'all') return tags.length > 0;
       return tags.includes(_profileSubTab);
@@ -35065,7 +35164,7 @@ function renderProfileGrid(batches) {
     // itself (search, the Season tab, and the Conference tab all filter off
     // window._playerRegistry directly, not off anything rendered here), but
     // kept around to surface as a hover tooltip on the name.
-    const _pReg = window._playerRegistry && window._playerRegistry[player.toLowerCase()];
+    const _pReg = gfwlRegistryEntryFor(player);
     const _teams = _pReg ? (_pReg.gfwlTeams || _pReg.teams || []) : [];
 
     // Find team for latest season, fall back to most recent any season
@@ -37111,8 +37210,17 @@ async function openProfile(player, batches, records, skipPushState) {
   const updEl = document.getElementById('profile-view-updated');
   if (updEl) updEl.textContent = lastUpdated ? 'Last updated: '+new Date(lastUpdated).toLocaleDateString() : '';
 
-  // Use cached player registry instead of fetching /players again
-  const _profileEntry = (window._playerRegistry && window._playerRegistry[player.toLowerCase()]) || null;
+  // Use cached player registry instead of fetching /players again.
+  //
+  // 2026-12-24 ("gfwl teams arent loading for all profiles"): resolve
+  // through aliases too (gfwlRegistryEntryFor) — `player` here is often
+  // whatever name is recorded on a replay/roster entry, which for an
+  // alt-account is an alias rather than that player's primary registered
+  // name, and a raw direct-key lookup silently came up empty in that case.
+  // That's what made GFWL Teams (and, same root cause, tags and Elo badges)
+  // look like they "aren't loading" for that player even though their
+  // gfwlTeams entry was on file all along, just under their canonical name.
+  const _profileEntry = gfwlRegistryEntryFor(player);
   // Union the registry's own alias list with every alias already recorded
   // directly on this player's batches, not just the registry's — a handful
   // of places in this app (a fuzzy-match "attach to existing batch" flow, a
