@@ -8890,7 +8890,23 @@ async function gfwlOpenTeam(season, teamName, team, opts) {
     const wkReplaysHome = seasonReplays.filter(x => {
       const lbl = x.label;
       if (!lbl.includes(':') || parseInt((lbl.split(':')[1]||'').replace(/\D/g,'')) !== wk) return false;
-      if (!oppRosterMapWk) return true;
+      // 2026-12-24 ("virtue... fixed to have all replays/players entered
+      // and it has continually failed to load" — weeks 4-9 in particular):
+      // a SCHEDULED opponent team can exist in _gfwlData (so oppTeamWk is
+      // truthy) while its roster hasn't been filled in yet this season
+      // (oppTeamWk.roster is [] or missing) — common for a 30-team league
+      // where not every team's roster is synced at the same time. The old
+      // check here only bailed out to "nothing to cross-check, trust the
+      // replay" when oppRosterMapWk was null/undefined — but
+      // gfwlRosterAliasMap([]) returns {} (truthy, just empty), so that
+      // bail-out never fired for an empty-roster opponent, and EVERY
+      // correctly-tagged replay for that week got silently thrown out
+      // because its recorded opponent could never match anything in an
+      // empty map. gfwlOpenWeekReport's own cross-check already guards
+      // against this correctly (checks .length, not just truthiness) —
+      // this brings the Schedule/Overview tabs' separate week-score
+      // implementations in line with it.
+      if (!oppRosterMapWk || !Object.keys(oppRosterMapWk).length) return true;
       const oppName = ((x.replay.parsed && x.replay.parsed.oppName) || x.replay.oppName || '').toLowerCase().trim();
       return !!oppRosterMapWk[oppName];
     });
@@ -10876,7 +10892,23 @@ function gfwlTPComputeWeekRecord() {
     const oppRosterMapWk = oppTeamWk ? gfwlRosterAliasMap(oppTeamWk.roster||[]) : null;
     const wkRecs = allRecs.filter(x => {
       if (!x.label.includes(':') || parseInt((x.label.split(':')[1]||'').replace(/\D/g,'')) !== wk) return false;
-      if (!oppRosterMapWk) return true;
+      // 2026-12-24 ("virtue... fixed to have all replays/players entered
+      // and it has continually failed to load" — weeks 4-9 in particular):
+      // a SCHEDULED opponent team can exist in _gfwlData (so oppTeamWk is
+      // truthy) while its roster hasn't been filled in yet this season
+      // (oppTeamWk.roster is [] or missing) — common for a 30-team league
+      // where not every team's roster is synced at the same time. The old
+      // check here only bailed out to "nothing to cross-check, trust the
+      // replay" when oppRosterMapWk was null/undefined — but
+      // gfwlRosterAliasMap([]) returns {} (truthy, just empty), so that
+      // bail-out never fired for an empty-roster opponent, and EVERY
+      // correctly-tagged replay for that week got silently thrown out
+      // because its recorded opponent could never match anything in an
+      // empty map. gfwlOpenWeekReport's own cross-check already guards
+      // against this correctly (checks .length, not just truthiness) —
+      // this brings the Schedule/Overview tabs' separate week-score
+      // implementations in line with it.
+      if (!oppRosterMapWk || !Object.keys(oppRosterMapWk).length) return true;
       const oppName = (x.rec.oppName||'').toLowerCase().trim();
       return !!oppRosterMapWk[oppName];
     });
