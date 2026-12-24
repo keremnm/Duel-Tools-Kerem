@@ -1530,6 +1530,8 @@ select{cursor:pointer}
               style="background:var(--card);color:var(--text);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">All Lists</button>
             <button id="fd-lists-tops-btn" onclick="setFormatDataListsMode('tops')" title="Only matches whose decklist placed Top 8 (events under 128 entrants) or Top 16 (128+) at a Format Library-tracked event. GFWL is excluded — it isn't an FL-tracked bracket."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
+            <button id="fd-lists-wr58-btn" onclick="setFormatDataListsMode('winrate58')" title="Only matches from a player's deck type where THAT player maintained a 58%+ win rate with THAT specific deck (minimum 10 decided matches) in the selected Year/Season — sorts out bad players' data for a given archetype rather than keeping it as part of the baseline. DB Ladder never counts toward qualifying."
+              style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">58%+ WR Only</button>
           </div>
           <label title="DB Ladder matches (casual DuelingBook games tagged by the DB Ladder Scrape importer, or the older manual 'DB LADDER' label) are excluded from Format Data by default, same as GFWL is excluded from Tops Only — check this to fold them into the stats anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
             <input type="checkbox" id="fd-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
@@ -1605,6 +1607,8 @@ select{cursor:pointer}
               style="background:var(--card);color:var(--text);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">All Lists</button>
             <button id="tc-lists-tops-btn" onclick="setTopCardsListsMode('tops')" title="Only matches whose decklist placed Top 8 (events under 128 entrants) or Top 16 (128+) at a Format Library-tracked event. GFWL is excluded — it isn't an FL-tracked bracket."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
+            <button id="tc-lists-wr58-btn" onclick="setTopCardsListsMode('winrate58')" title="Only matches from a player's deck type where THAT player maintained a 58%+ win rate with THAT specific deck (minimum 10 decided matches) in the selected Year/Season — sorts out bad players' data for a given archetype rather than keeping it as part of the baseline. DB Ladder never counts toward qualifying."
+              style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">58%+ WR Only</button>
           </div>
           <button id="tc-recompute-btn" onclick="recomputeTopCards()" title="Re-fetches from the server instead of reusing the cached replay data (same cache Format Data uses)."
             style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
@@ -1722,6 +1726,8 @@ select{cursor:pointer}
               style="background:var(--card);color:var(--text);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">All Lists</button>
             <button id="pr-lists-tops-btn" onclick="setPowerRankingsListsMode('tops')" title="Only matches whose decklist placed Top 8 (events under 128 entrants) or Top 16 (128+) at a Format Library-tracked event. GFWL is excluded — it isn't an FL-tracked bracket."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
+            <button id="pr-lists-wr58-btn" onclick="setPowerRankingsListsMode('winrate58')" title="Only matches from a player's deck type where THAT player maintained a 58%+ win rate with THAT specific deck (minimum 10 decided matches) in the selected Year/Season — different from the ELITE PLAYERS DATA checkbox below, which scores a player's OVERALL win rate across every deck, not per-archetype. DB Ladder never counts toward qualifying."
+              style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">58%+ WR Only</button>
           </div>
           <label title="DB Ladder matches (casual DuelingBook games tagged by the DB Ladder Scrape importer, or the older manual 'DB LADDER' label) are excluded from Power Rankings by default, same as GFWL is excluded from Tops Only — check this to fold them into the stats anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
             <input type="checkbox" id="pr-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
@@ -23338,12 +23344,59 @@ function _filterRecordsByYearSeason(records, yearSelId, seasonSelId) {
   }
   return records;
 }
-// Applies the "Tops Only" filter on top of whatever Year/Season already
-// narrowed down to — a no-op in 'all' mode (the default), so neither page
-// pays for recordIsTopsOnly's lookup unless Tops Only is actually selected.
+// Applies the "Tops Only" / "58%+ Win Rate Players Only" filter on top of
+// whatever Year/Season already narrowed down to — a no-op in 'all' mode (the
+// default), so neither page pays for recordIsTopsOnly's or
+// computeWinrate58QualifyingKeys's work unless one of those modes is
+// actually selected.
 function _applyListsMode(records, mode) {
-  if (mode !== 'tops') return records;
-  return records.filter(recordIsTopsOnly);
+  if (mode === 'tops') return records.filter(recordIsTopsOnly);
+  if (mode === 'winrate58') {
+    const qualifying = computeWinrate58QualifyingKeys(records);
+    return records.filter(r => r.player && r.myDeck && r.myDeck !== 'Unknown' && qualifying.has((r.player||'').toLowerCase() + '|' + r.myDeck));
+  }
+  return records;
+}
+// ── "58%+ Win Rate Players Only" lists mode (2026-12-24 explicit request) ──
+// A third option alongside All Lists / Tops Only on Format Data, Top Cards,
+// and Power Rankings: "look only at data from players who have 58% winrate
+// with that deck type and above[,] data for matchups... this will be a way
+// to sort out bad players keeping data down." Deliberately scoped PER
+// (player, deck type) pair, not per player overall — a player can be
+// genuinely good with one archetype and mediocre with another, and this is
+// meant to filter OUT the latter, not keep or drop a player's entire
+// history based on one blended number. This is a different computation
+// from Power Rankings' own pre-existing "ELITE PLAYERS DATA" checkbox
+// (prComputeElitePlayers, same 58% figure but scored per PLAYER across all
+// their decks, and a separate standalone toggle there, not a Lists-mode
+// option) — that one stays as-is; this is additive, not a replacement.
+// Same judgment-call minimum-sample floor as that existing feature, for the
+// same reason (an unqualified "58%+" would let a lucky 7-5 record with one
+// deck count the same as genuine sustained performance).
+const WINRATE58_THRESHOLD = 0.58;
+const WINRATE58_MIN_MATCHES = 10;
+// records: whatever this page/mode has already narrowed to by Year/Season
+// (the same records _applyListsMode receives) — qualification is computed
+// from that scope, same principle as prComputeElitePlayers scoping to the
+// selected Year/Season rather than a player's entire all-time record. DB
+// Ladder matches never count toward qualification (a casual ladder win rate
+// with a deck shouldn't decide whether that player's REAL tournament data
+// with it counts), independent of whatever the page's own "Include DB
+// Ladder" checkbox is set to for display purposes.
+function computeWinrate58QualifyingKeys(records) {
+  const wins = {}, losses = {};
+  (records||[]).forEach(r => {
+    if (!r.player || !r.myDeck || r.myDeck === 'Unknown' || isDbLadderRecord(r)) return;
+    const key = (r.player||'').toLowerCase() + '|' + r.myDeck;
+    if (r.matchWon) wins[key] = (wins[key]||0) + 1;
+    else if (r.matchLost) losses[key] = (losses[key]||0) + 1;
+  });
+  const qualifying = new Set();
+  Object.keys(wins).forEach(key => {
+    const w = wins[key]||0, l = losses[key]||0, total = w+l;
+    if (total >= WINRATE58_MIN_MATCHES && (w/total) >= WINRATE58_THRESHOLD) qualifying.add(key);
+  });
+  return qualifying;
 }
 // DB Ladder matches (casual DuelingBook ladder games, not a real
 // tournament) are excluded from Format Data/Power Rankings by default, same
@@ -23370,6 +23423,17 @@ function isDbLadderRecord(r) {
 function isAcademyRecord(r) {
   const label = (r.eventLabel || '').trim();
   return /^UM-ACAD/i.test(label) || /^ACADEMY-/i.test(label);
+}
+// Key-level counterparts of the two record-level checks above, for callers
+// that only have an eventGroupKey (e.g. the Study page's per-key filter
+// buckets, see studyKeyCategory below) rather than a full record. A key IS
+// already the exact string eventGroupKey(label) would return, so these are
+// the same prefix/equality checks, just applied directly to the key.
+function isAcademyKey(key) {
+  return /^UM-ACAD/i.test(key||'') || /^ACADEMY-/i.test(key||'');
+}
+function isDbLadderKey(key) {
+  return key === 'DB' || /^DBLADDER-/i.test(key||'');
 }
 // Player-profile-page source toggles (2026-12-24, explicit user request):
 // independent of the DB-Ladder toggle Format Data/Power Rankings share
@@ -23415,7 +23479,7 @@ function populateMatchupTableYearSeasonFilters() {
 }
 async function setMatchupTableListsMode(mode) {
   _mtListsMode = mode;
-  _syncListsModeButtons('mt-lists-all-btn', 'mt-lists-tops-btn', mode);
+  _syncListsModeButtons(mode, ['mt-lists-all-btn','all'], ['mt-lists-tops-btn','tops']);
   if (mode === 'tops' && !_eventPlacements) {
     const out = document.getElementById('mt-grid-output');
     if (out) out.innerHTML = '<div class="dd-empty">Loading placement data…</div>';
@@ -23904,7 +23968,7 @@ function openMatchupTableModal() {
   box.appendChild(gridOutput);
 
   document.body.appendChild(overlay);
-  _syncListsModeButtons('mt-lists-all-btn', 'mt-lists-tops-btn', _mtListsMode);
+  _syncListsModeButtons(_mtListsMode, ['mt-lists-all-btn','all'], ['mt-lists-tops-btn','tops']);
   const mtCb = document.getElementById('mt-include-dbladder-cb');
   if (mtCb) mtCb.checked = _includeDbLadderRecords;
   populateMatchupTableYearSeasonFilters();
@@ -24082,10 +24146,13 @@ function recordIsTopsOnly(r) {
   return deck.placeNum <= cutoff;
 }
 
-function _syncListsModeButtons(allId, topsId, mode) {
-  const allBtn = document.getElementById(allId);
-  const topsBtn = document.getElementById(topsId);
-  [[allBtn,'all'],[topsBtn,'tops']].forEach(([btn,m]) => {
+// 2026-12-24: now takes a variable list of [id, modeValue] pairs instead of
+// a hardcoded all/tops pair, so a third (or later, fourth) lists-mode button
+// — see 'winrate58' below — can share this same highlight-the-active-one
+// logic instead of needing its own copy.
+function _syncListsModeButtons(mode, ...idModePairs) {
+  idModePairs.forEach(([id, m]) => {
+    const btn = document.getElementById(id);
     if (!btn) return;
     if (m === mode) { btn.style.background = 'var(--card)'; btn.style.color = 'var(--text)'; }
     else { btn.style.background = 'none'; btn.style.color = 'var(--muted)'; }
@@ -24094,7 +24161,7 @@ function _syncListsModeButtons(allId, topsId, mode) {
 
 async function setFormatDataListsMode(mode) {
   _fdListsMode = mode;
-  _syncListsModeButtons('fd-lists-all-btn', 'fd-lists-tops-btn', mode);
+  _syncListsModeButtons(mode, ['fd-lists-all-btn','all'], ['fd-lists-tops-btn','tops'], ['fd-lists-wr58-btn','winrate58']);
   if (mode === 'tops' && !_eventPlacements) {
     const out = document.getElementById('fd-output');
     if (out) out.innerHTML = '<div class="dd-empty">Loading placement data…</div>';
@@ -24105,7 +24172,7 @@ async function setFormatDataListsMode(mode) {
 
 async function setTopCardsListsMode(mode) {
   _tcListsMode = mode;
-  _syncListsModeButtons('tc-lists-all-btn', 'tc-lists-tops-btn', mode);
+  _syncListsModeButtons(mode, ['tc-lists-all-btn','all'], ['tc-lists-tops-btn','tops'], ['tc-lists-wr58-btn','winrate58']);
   if (mode === 'tops' && !_eventPlacements) {
     const out = document.getElementById('tc-output');
     if (out) out.innerHTML = '<div class="dd-empty">Loading placement data…</div>';
@@ -26276,7 +26343,7 @@ async function loadPowerRankings(force) {
 
 async function setPowerRankingsListsMode(mode) {
   _prListsMode = mode;
-  _syncListsModeButtons('pr-lists-all-btn', 'pr-lists-tops-btn', mode);
+  _syncListsModeButtons(mode, ['pr-lists-all-btn','all'], ['pr-lists-tops-btn','tops'], ['pr-lists-wr58-btn','winrate58']);
   if (mode === 'tops' && !_eventPlacements) {
     const out = document.getElementById('pr-output');
     if (out) out.innerHTML = '<div class="dd-empty">Loading placement data…</div>';
@@ -26653,57 +26720,66 @@ function studyAllEventKeysForPlayer(records) {
   return sortEventKeysWithGroups(Object.keys(groups), groups);
 }
 
-// Default selection when a player's Study page first opens. Per explicit
-// request (2026-12-24): "it should have relevant 2026 data on it enabled by
-// default along with s9 and s10" — this SUPERSEDES the previous (2026-12-19)
-// "only events with data in the rolling last-3-months window" default, which
-// in practice was defaulting to JUST S10 for most players (a rolling 3-month
-// window rarely catches much of a whole calendar year's worth of Academy/
-// other non-season events, even though the user considers all of 2026
-// "relevant" here, not just its most recent 90 days) — see the screenshot
-// that prompted this: only the S10 chip was lit by default, with 2026's
-// Academy events and S9 both unchecked despite being exactly what someone
-// studying this player's recent form wants to see.
-// A key defaults ON when either:
-//   - it's the current or immediately-prior GFWL season (S9/S10, hardcoded
-//     per explicit request rather than derived, since "current season + the
-//     one before it" is a judgment call, not something inferable from data
-//     alone — bump these by hand when a new season starts), or
-//   - at least one of this player's records in that key resolves (via
-//     getRecordYear, which already handles the catalog-date vs. yearOverride
-//     fallback the same way the Year filter dropdown does) to calendar 2026.
-function studyDefaultFilterKeysForPlayer(allKeys, records) {
-  const CURRENT_SEASONS = new Set(['S9', 'S10']);
-  const relevantKeys = new Set();
-  (records || []).forEach(r => {
-    const key = eventGroupKey(r.eventLabel||'') || 'Untagged';
-    if (CURRENT_SEASONS.has(key)) { relevantKeys.add(key); return; }
-    if (getRecordYear(r) === '2026') relevantKeys.add(key);
-  });
-  const picked = allKeys.filter(k => relevantKeys.has(k));
-  return picked.length ? picked : allKeys.slice(0, 1); // never start with nothing selected
+// ── Category classification for a Study filter key (2026-12-24 redesign,
+// per explicit follow-up: "we dont need all events singled out. it can be
+// FLevents which is any event that came from FormatLibrary, Academy,
+// DBladder, and gfwl seasons") — every distinct per-event filter key buckets
+// into exactly one of four categories, reused by the default-selection
+// logic, the curated inline chip row, AND the "Filter more" popup's
+// bulk-category toggles:
+//   'season'   — a GFWL season code (S1, S2, ... S10)
+//   'academy'  — UM-ACAD / ACADEMY-<year> (isAcademyKey)
+//   'dbladder' — DB / DBLADDER-<year> (isDbLadderKey)
+//   'fl'       — anything else with a resolvable Format Library catalog date
+//                (a real competitive event: FLC##, GFCEU##, PWCQ##, etc.)
+//   'other'    — leftover with no resolvable date at all (rare — untagged,
+//                or an event code the catalog doesn't know and that has no
+//                manual yearOverride either)
+function studyKeyCategory(key, records) {
+  if (isGFWLSeason(key)) return 'season';
+  if (isAcademyKey(key)) return 'academy';
+  if (isDbLadderKey(key)) return 'dbladder';
+  const rep = (records||[]).find(r => (eventGroupKey(r.eventLabel||'')||'Untagged') === key);
+  if (rep && getRecordYear(rep)) return 'fl';
+  return 'other';
+}
+function studyKeysByCategory(allKeys, records) {
+  const buckets = { season: [], academy: [], dbladder: [], fl: [], other: [] };
+  allKeys.forEach(key => buckets[studyKeyCategory(key, records)].push(key));
+  return buckets;
 }
 
-// ── "Filter more" popup (2026-12-24) ────────────────────────────────────
-// Groups the same per-event-code filter keys the inline chip row uses into
-// GFWL Seasons / by-year / Other (undated) buckets, since the raw codes
-// (e.g. "ACADEMY-2024", "GER-LCQ", "DBLADDER-2026") don't sort or scan well
-// as a flat wall once a player has a few years of history. Each key is still
-// its own independent toggle, exactly like the inline row (studyRecordFilterKey
-// resolves to one of these per-event codes, never a bucketed year) — this is
-// purely a friendlier way to find and toggle them, same underlying
-// _studyState.filterKeys Set.
-function studyGroupedFilterKeys(allKeys, records) {
-  const seasons = [], byYear = {}, other = [];
-  allKeys.forEach(key => {
-    if (isGFWLSeason(key)) { seasons.push(key); return; }
-    const rep = (records||[]).find(r => (eventGroupKey(r.eventLabel||'')||'Untagged') === key);
-    const yr = rep ? getRecordYear(rep) : null;
-    if (yr) { (byYear[yr] = byYear[yr] || []).push(key); }
-    else other.push(key);
+// Curated inline chip row + default selection (2026-12-24 redesign). The
+// inline row used to list EVERY key the player has (a wall of dozens of raw
+// event codes for anyone with a few years of history) — per explicit
+// follow-up ("all these events are still here it is unneeded... we dont
+// need all events singled out"), it's now a small fixed set:
+//   - S10, S9 (current + previous GFWL season — hardcoded, bump by hand
+//     when a new season starts, same reasoning as the previous version), on
+//     by default
+//   - the player's 4 most-recently-dated real FL events, on by default
+// Academy and DB-Ladder no longer get individual per-year chips here at all
+// — those are a pair of quick bulk ON/OFF checkboxes next to the "Filter
+// more" button instead (see renderStudyPage), both OFF by default per
+// explicit request ("dbladder-2026+2027... off by default, academy-2026+
+// 2027 off by default"). Everything else (older FL events, S1-S8, Other/
+// Undated) lives in the "Filter more" popup only.
+function studyInlineChipKeys(allKeys, records) {
+  const { season, fl } = studyKeysByCategory(allKeys, records);
+  const seasonChips = ['S10', 'S9'].filter(s => season.includes(s));
+  const repFor = key => (records||[]).find(r => (eventGroupKey(r.eventLabel||'')||'Untagged') === key);
+  const flSorted = [...fl].sort((a, b) => {
+    const da = getRecordSortDate(repFor(a)), db = getRecordSortDate(repFor(b));
+    if (da && db) return da > db ? -1 : da < db ? 1 : 0;
+    if (da) return -1;
+    if (db) return 1;
+    return 0;
   });
-  seasons.sort((a,b) => gfwlSeasonNum(b) - gfwlSeasonNum(a));
-  return { seasons, byYear, other };
+  return [...seasonChips, ...flSorted.slice(0, 4)];
+}
+function studyDefaultFilterKeysForPlayer(allKeys, records) {
+  const picked = studyInlineChipKeys(allKeys, records);
+  return picked.length ? picked : allKeys.slice(0, 1); // never start with nothing selected
 }
 
 function closeStudyFilterModal() {
@@ -26711,6 +26787,20 @@ function closeStudyFilterModal() {
   if (overlay) overlay.remove();
 }
 
+// "Filter more" popup (2026-12-24 redesign). Instead of one checkbox per
+// individual event code grouped by year (the first version of this popup),
+// it now offers bulk category toggles (FL Events / GFWL Seasons / Academy /
+// DB-Ladder — each checked only when EVERY key in that category is already
+// selected, and toggling adds/removes the whole category at once) plus a
+// Years section (checking a year bulk-includes every FL/Academy/DB-Ladder
+// key — not season keys, which aren't calendar-year-scoped the same way —
+// that resolves to that year), per explicit request: "it can be FLevents...
+// Academy, DBladder, and gfwl seasons, the years are relevant but would be
+// included if years were clicked." Years and categories are independent,
+// OR-combined via the same underlying _studyState.filterKeys Set — checking
+// a year doesn't care which categories are on, and vice versa. A leftover
+// "Other/Undated" bucket (no resolvable date at all) still lists
+// individually, same as before, so nothing becomes unreachable.
 function openStudyFilterModal(records) {
   closeStudyFilterModal();
   const overlay = document.createElement('div');
@@ -26735,6 +26825,7 @@ function openStudyFilterModal(records) {
   box.appendChild(headerRow);
 
   const allKeys = studyAllEventKeysForPlayer(records);
+  const buckets = studyKeysByCategory(allKeys, records);
 
   const btnRow = document.createElement('div');
   btnRow.style.cssText = 'display:flex;gap:8px';
@@ -26751,37 +26842,89 @@ function openStudyFilterModal(records) {
   btnRow.appendChild(selAllBtn); btnRow.appendChild(clrAllBtn);
   box.appendChild(btnRow);
 
-  const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:4px 10px;margin-top:4px';
-  box.appendChild(grid);
-
-  const addGroupLabel = (text, color) => {
-    const lbl = document.createElement('div');
-    lbl.style.cssText = 'grid-column:1/-1;font-size:9px;color:'+color+';letter-spacing:.1em;font-family:monospace;margin-bottom:2px;margin-top:10px';
-    lbl.textContent = text;
-    grid.appendChild(lbl);
-  };
-  const addKeyCheckbox = (key) => {
-    const row = document.createElement('label');
-    row.style.cssText = 'display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer;font-family:monospace;font-size:11px;color:var(--text)';
+  const mkBulkToggle = (label, keys, color) => {
+    if (!keys.length) return null;
+    const lbl = document.createElement('label');
+    lbl.style.cssText = 'display:flex;align-items:center;gap:7px;cursor:pointer;font-family:monospace;font-size:12px;color:'+color+';font-weight:bold';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = _studyState.filterKeys.has(key);
-    cb.style.cssText = 'cursor:pointer;accent-color:var(--green)';
+    cb.checked = keys.every(k => _studyState.filterKeys.has(k));
+    cb.style.cssText = 'cursor:pointer;accent-color:'+color+';width:15px;height:15px';
     cb.onchange = () => {
-      if (!cb.checked && _studyState.filterKeys.size === 1 && _studyState.filterKeys.has(key)) { cb.checked = true; return; } // keep at least one
-      if (cb.checked) _studyState.filterKeys.add(key); else _studyState.filterKeys.delete(key);
+      if (cb.checked) keys.forEach(k => _studyState.filterKeys.add(k));
+      else keys.forEach(k => _studyState.filterKeys.delete(k));
       renderStudyPage();
+      openStudyFilterModal(records);
     };
-    row.appendChild(cb);
-    row.appendChild(document.createTextNode(key));
-    grid.appendChild(row);
+    lbl.appendChild(cb); lbl.appendChild(document.createTextNode(label));
+    return lbl;
   };
 
-  const { seasons, byYear, other } = studyGroupedFilterKeys(allKeys, records);
-  if (seasons.length) { addGroupLabel('GFWL SEASONS', 'var(--amber)'); seasons.forEach(addKeyCheckbox); }
-  Object.keys(byYear).sort((a,b) => b - a).forEach(yr => { addGroupLabel(yr, 'var(--muted)'); byYear[yr].forEach(addKeyCheckbox); });
-  if (other.length) { addGroupLabel('OTHER / UNDATED', 'var(--muted)'); other.forEach(addKeyCheckbox); }
+  const catSec = document.createElement('div');
+  catSec.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--border2)';
+  const catLbl = document.createElement('div');
+  catLbl.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.1em;font-family:monospace';
+  catLbl.textContent = 'DATA SOURCE';
+  catSec.appendChild(catLbl);
+  const catRow = document.createElement('div');
+  catRow.style.cssText = 'display:flex;gap:16px;flex-wrap:wrap';
+  [
+    mkBulkToggle('FL Events', buckets.fl, 'var(--green)'),
+    mkBulkToggle('GFWL Seasons', buckets.season, 'var(--amber)'),
+    mkBulkToggle('Academy', buckets.academy, 'var(--blue)'),
+    mkBulkToggle('DB-Ladder', buckets.dbladder, 'var(--purple)'),
+  ].filter(Boolean).forEach(el => catRow.appendChild(el));
+  catSec.appendChild(catRow);
+  box.appendChild(catSec);
+
+  // Years: bulk-includes every FL/Academy/DB-Ladder key (not season keys)
+  // resolving to that calendar year.
+  const byYear = {};
+  [...buckets.fl, ...buckets.academy, ...buckets.dbladder].forEach(key => {
+    const rep = (records||[]).find(r => (eventGroupKey(r.eventLabel||'')||'Untagged') === key);
+    const yr = rep ? getRecordYear(rep) : null;
+    if (yr) (byYear[yr] = byYear[yr] || []).push(key);
+  });
+  const years = Object.keys(byYear).sort((a,b) => b - a);
+  if (years.length) {
+    const yearSec = document.createElement('div');
+    yearSec.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--border2)';
+    const yearLbl = document.createElement('div');
+    yearLbl.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.1em;font-family:monospace';
+    yearLbl.textContent = 'YEARS';
+    yearSec.appendChild(yearLbl);
+    const yearRow = document.createElement('div');
+    yearRow.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap';
+    years.forEach(yr => { const el = mkBulkToggle(yr, byYear[yr], 'var(--text)'); if (el) yearRow.appendChild(el); });
+    yearSec.appendChild(yearRow);
+    box.appendChild(yearSec);
+  }
+
+  // Other/Undated: no resolvable date at all — kept reachable individually.
+  if (buckets.other.length) {
+    const otherSec = document.createElement('div');
+    otherSec.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding-top:4px';
+    const otherLbl = document.createElement('div');
+    otherLbl.style.cssText = 'font-size:9px;color:var(--muted);letter-spacing:.1em;font-family:monospace;margin-bottom:2px';
+    otherLbl.textContent = 'OTHER / UNDATED';
+    otherSec.appendChild(otherLbl);
+    buckets.other.forEach(key => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;align-items:center;gap:7px;padding:2px 0;cursor:pointer;font-family:monospace;font-size:11px;color:var(--text)';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = _studyState.filterKeys.has(key);
+      cb.style.cssText = 'cursor:pointer;accent-color:var(--green)';
+      cb.onchange = () => {
+        if (!cb.checked && _studyState.filterKeys.size === 1 && _studyState.filterKeys.has(key)) { cb.checked = true; return; } // keep at least one
+        if (cb.checked) _studyState.filterKeys.add(key); else _studyState.filterKeys.delete(key);
+        renderStudyPage();
+      };
+      row.appendChild(cb); row.appendChild(document.createTextNode(key));
+      otherSec.appendChild(row);
+    });
+    box.appendChild(otherSec);
+  }
 
   document.body.appendChild(overlay);
 }
@@ -27395,11 +27538,18 @@ async function renderStudyPage() {
   // same space instead of getting their own card below).
   const filterSec = gfwlMakeSection('DATA FILTER');
   const filterHeadRow = document.createElement('div');
-  filterHeadRow.style.cssText = 'display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap';
+  filterHeadRow.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
   const filterRow = document.createElement('div');
   filterRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;flex:1';
-  const _studyEventKeys = studyAllEventKeysForPlayer(records);
-  _studyEventKeys.forEach(key => {
+  const _studyAllKeys = studyAllEventKeysForPlayer(records);
+  // 2026-12-24 redesign: the inline row used to render EVERY key the player
+  // has (a wall of dozens of raw event codes once someone has a few years of
+  // history) — per explicit follow-up ("all these events are still here it
+  // is unneeded... we dont need all events singled out"), it's now a small
+  // curated set (S10, S9, + the 4 most recent real FL events) — see
+  // studyInlineChipKeys. Everything else lives in "Filter more" only.
+  const _studyInlineKeys = studyInlineChipKeys(_studyAllKeys, records);
+  _studyInlineKeys.forEach(key => {
     const on = _studyState.filterKeys.has(key);
     const b = document.createElement('button');
     b.textContent = key;
@@ -27412,12 +27562,46 @@ async function renderStudyPage() {
     filterRow.appendChild(b);
   });
   filterHeadRow.appendChild(filterRow);
+  // Quick DB-Ladder / Academy checkboxes (2026-12-24, explicit follow-up:
+  // "a quick check box that is dbLadder- and Academy- next to the new
+  // filter button as a quick way to go thru") — bulk on/off for the whole
+  // category at once (every year of it), both OFF by default, sitting right
+  // next to "Filter more" rather than needing the popup open just to flip
+  // these two. Same bulk-toggle-a-whole-category mechanism the popup's own
+  // category checkboxes use (see openStudyFilterModal).
+  const _studyBuckets = studyKeysByCategory(_studyAllKeys, records);
+  const quickRow = document.createElement('div');
+  quickRow.style.cssText = 'display:flex;gap:12px;align-items:center';
+  const mkQuickToggle = (label, keys, color) => {
+    if (!keys.length) return null;
+    const lbl = document.createElement('label');
+    lbl.style.cssText = 'display:flex;align-items:center;gap:5px;cursor:pointer;font-family:monospace;font-size:11px;color:'+color;
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = keys.every(k => _studyState.filterKeys.has(k));
+    cb.style.cssText = 'cursor:pointer;accent-color:'+color;
+    cb.onchange = () => {
+      if (cb.checked) keys.forEach(k => _studyState.filterKeys.add(k));
+      else keys.forEach(k => _studyState.filterKeys.delete(k));
+      renderStudyPage();
+    };
+    lbl.appendChild(cb); lbl.appendChild(document.createTextNode(label));
+    return lbl;
+  };
+  [
+    mkQuickToggle('DB-Ladder', _studyBuckets.dbladder, 'var(--blue)'),
+    mkQuickToggle('Academy', _studyBuckets.academy, 'var(--green)'),
+  ].filter(Boolean).forEach(el => quickRow.appendChild(el));
+  filterHeadRow.appendChild(quickRow);
   // "Filter more" popup (2026-12-24, explicit request: "and then a filter
   // more button where it has a popup ui tat allows you filter all the years
   // and seasons etc etc etc") — the inline chip row above still works for
-  // quick one-click toggles, this popup groups the SAME keys by year /
-  // GFWL season so a player with many years of history is easier to scan
-  // than a long wrapped row of raw event codes.
+  // quick one-click toggles, this popup groups keys by data-source category
+  // (FL Events / GFWL Seasons / Academy / DB-Ladder) and by year instead of
+  // listing every individual event code, per the explicit follow-up: "we
+  // dont need all events singled out... FLevents... Academy, DBladder, and
+  // gfwl seasons, the years are relevant but would be included if years
+  // were clicked."
   const moreBtn = document.createElement('button');
   moreBtn.textContent = '\u25bc Filter more';
   moreBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 12px;border-radius:14px;cursor:pointer;white-space:nowrap';
@@ -34745,7 +34929,21 @@ async function renderProfileEloBadges(player) {
       .filter(x => x.e)
       .sort((a, b) => b.y.localeCompare(a.y));
     const latestYear = years[years.length - 1];
-    entries.forEach(({ y, e }, i) => {
+    // 2026-12-24, explicit request: "when 2027 occurs, the 2026 elo can be
+    // retired from being displayed on the profile" — previously every year
+    // this player had an entry for got its own badge, stacking up forever
+    // (a player with 2024-2027 data showed FOUR per-year badges here, one of
+    // which is immediately why S10 counting as 2027 — see the
+    // GFWL_SEASON_YEAR_MAP comment above — made both a "2027" and a "2026"
+    // badge appear side by side well before the calendar actually reached
+    // 2027). `entries` is already sorted most-recent-year-first, so only
+    // rendering its first element shows just this player's own most recent
+    // year (their actual last-played season, not necessarily the globally
+    // latest one if they've gone inactive) — All-Time below still covers
+    // their full career, so no history is actually lost, just not repeated
+    // here as a wall of stale per-year badges.
+    const mostRecentEntry = entries[0] ? [entries[0]] : [];
+    mostRecentEntry.forEach(({ y, e }, i) => {
       const isCurrent = y === latestYear;
       const glow = ELO_RANK_GLOW[e.rank] || '#f5a623';
       const badge = document.createElement('span');
@@ -36222,14 +36420,17 @@ function addFilterCheckbox(panel, key, labelText, allKeys) {
 function updateFilterLabel(allKeys) {
   const label = document.getElementById('deckdata-filter-label');
   if (!label) return;
-  if (_profileFilterSelected === null || _profileFilterSelected.size === allKeys.length) {
-    label.textContent = '\u25bc All Data';
-    label.style.color = 'var(--muted)';
-  } else {
-    const n = _profileFilterSelected.size;
-    label.textContent = '\u25bc ' + n + ' filter' + (n===1?'':'s') + ' active';
-    label.style.color = 'var(--green)';
-  }
+  // 2026-12-24, explicit request: this button's text used to change to "All
+  // Data" or "N filters active" depending on state (screenshot showed "▼ All
+  // Data", annotated as the thing to fix) -- it's a button that opens the
+  // filter popup, not a status readout, so it now always reads "Data Filter"
+  // like the Study page's "Filter more" button does. Still tints green
+  // when a non-default filter (or either source toggle) is actually active,
+  // so there's still a quick visual "something is filtered" signal.
+  const isDefault = (_profileFilterSelected === null || _profileFilterSelected.size === allKeys.length)
+    && _profileIncludeAcademy && !_profileIncludeDbLadder;
+  label.textContent = '\u25bc Data Filter';
+  label.style.color = isDefault ? 'var(--muted)' : 'var(--green)';
 }
 
 function getProfileFilterPredicate() {
