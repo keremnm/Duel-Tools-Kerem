@@ -99,11 +99,29 @@ async function execute(interaction) {
       bracketSlot: m.bracketSlot, player1: m.player1DiscordId, player2: m.player2DiscordId, winner: m.winnerDiscordId,
     }));
     const advanced = pairing.advanceSeBracket(prevForBracket);
-    if (advanced.length === 1 && advanced[0].player2 === null) {
+    // A bracket winner who has since been /dropped can't be paired into the
+    // next round either — same rule as Swiss/Round Robin below, per explicit
+    // instruction ("once they are dropped they cannot be paired with anyone
+    // after that point"). advanceSeBracket itself stays a pure function with
+    // no concept of "dropped" (see pairing.js's own header comment), so this
+    // is filtered here in the command layer instead. A dropped winner's slot
+    // becomes an automatic bye for whoever they'd have faced; if both sides
+    // of a match have since dropped, that match vanishes from the bracket.
+    const liveAdvanced = advanced
+      .map(m => {
+        const p1Dropped = m.player1 && event.participants[m.player1] && event.participants[m.player1].dropped;
+        const p2Dropped = m.player2 && event.participants[m.player2] && event.participants[m.player2].dropped;
+        if (p1Dropped && p2Dropped) return { ...m, player1: null, player2: null };
+        if (p1Dropped) return { ...m, player1: m.player2, player2: null };
+        if (p2Dropped) return { ...m, player2: null };
+        return m;
+      })
+      .filter(m => m.player1 !== null);
+    if (liveAdvanced.length === 1 && liveAdvanced[0].player2 === null) {
       eventFinished = true; // single remaining player with no opponent = champion
     } else {
-      nextMatches = advanced.map(m => ({ player1DiscordId: m.player1, player2DiscordId: m.player2, bracketSlot: m.bracketSlot }));
-      if (advanced.length === 1) eventFinished = false; // final round — still a real match to play
+      nextMatches = liveAdvanced.map(m => ({ player1DiscordId: m.player1, player2DiscordId: m.player2, bracketSlot: m.bracketSlot }));
+      if (liveAdvanced.length === 1) eventFinished = false; // final round — still a real match to play
     }
   } else if (event.tournamentType === 'round_robin') {
     if (currentRound >= event.totalRounds) {
@@ -117,7 +135,22 @@ async function execute(interaction) {
       if (!already.length) {
         return interaction.editReply(`Couldn't find round ${currentRound + 1}'s pairings on this event — they should have been created by /eventstart. This needs a look.`);
       }
-      nextMatches = already.map(m => ({ player1DiscordId: m.player1DiscordId, player2DiscordId: m.player2DiscordId }));
+      // That upfront schedule was fixed before anyone could have dropped
+      // yet — a player /dropped mid-event still has their remaining
+      // scheduled matches sitting in event.matches untouched. Per explicit
+      // instruction, a dropped player can never appear in a pairing again:
+      // a match where one side has since dropped becomes an automatic bye
+      // for whichever side hasn't; if both have dropped, the match is
+      // simply omitted.
+      nextMatches = already.reduce((out, m) => {
+        const p1Dropped = event.participants[m.player1DiscordId] && event.participants[m.player1DiscordId].dropped;
+        const p2Dropped = m.player2DiscordId && event.participants[m.player2DiscordId] && event.participants[m.player2DiscordId].dropped;
+        if (p1Dropped && p2Dropped) return out;
+        if (p1Dropped) { out.push({ player1DiscordId: m.player2DiscordId, player2DiscordId: null }); return out; }
+        if (p2Dropped) { out.push({ player1DiscordId: m.player1DiscordId, player2DiscordId: null }); return out; }
+        out.push({ player1DiscordId: m.player1DiscordId, player2DiscordId: m.player2DiscordId });
+        return out;
+      }, []);
     }
   }
 

@@ -329,7 +329,7 @@ async function finalizeCreate(interaction, draft) {
   // created above.
   try {
     const scheduledEndTime = new Date(startAtDate.getTime() + 24 * 60 * 60 * 1000);
-    await guild.scheduledEvents.create({
+    const scheduledEvent = await guild.scheduledEvents.create({
       name: draft.name,
       description: `EventID: ${draft.eventId} — ${FORMATS[draft.format].label}. Registration/pairings in #${mainChat.name}.`,
       scheduledStartTime: startAtDate,
@@ -338,8 +338,14 @@ async function finalizeCreate(interaction, draft) {
       entityType: GuildScheduledEventEntityType.External,
       entityMetadata: { location: `#${mainChat.name}` },
     });
+    // Saved so /eventstart can flip this from Scheduled to Active the moment
+    // the tournament actually begins (user request 2026-12-26: "when an
+    // event is started by the command of the admin, the event should start
+    // as well") — without this id there'd be no way to find the scheduled
+    // event back again later.
+    await kdt.updateLiveEvent(draft.eventId, { discordScheduledEventId: scheduledEvent.id });
   } catch (e) {
-    console.error('[create] Discord scheduled event creation failed (continuing — event/channels/role are already set up fine):', e.message);
+    console.error('[create] Discord scheduled event creation/save failed (continuing — event/channels/role are already set up fine):', e.message);
   }
 
   const roundOpt = ROUND_LENGTH_OPTIONS.find(o => o.value === String(draft.roundMinutes));

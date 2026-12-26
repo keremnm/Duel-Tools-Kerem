@@ -5979,7 +5979,7 @@ const server = http.createServer(async (req, res) => {
     const evt = db.liveEvents[parts[1]];
     if (!evt) return json(res, 404, { error:'No such event' });
     return readBody(req, async data => {
-      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt'];
+      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt','discordScheduledEventId'];
       for (const k of patchable) if (data[k] !== undefined) evt[k] = data[k];
       await saveDB('liveEvents');
       return json(res, 200, evt);

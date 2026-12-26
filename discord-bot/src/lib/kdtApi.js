@@ -53,7 +53,6 @@ module.exports = {
   createLiveEvent: (payload) => request('POST', '/live-events', payload),
   updateLiveEvent: (eventId, patch) => request('PATCH', `/live-events/${encodeURIComponent(eventId)}`, patch),
   deleteLiveEvent: (eventId) => request('DELETE', `/live-events/${encodeURIComponent(eventId)}`),
-  deleteLiveEvent: (eventId) => request('DELETE', `/live-events/${encodeURIComponent(eventId)}`),
   addParticipant: (eventId, payload) => request('POST', `/live-events/${encodeURIComponent(eventId)}/participants`, payload),
   updateParticipant: (eventId, discordId, patch) => request('PATCH', `/live-events/${encodeURIComponent(eventId)}/participants/${encodeURIComponent(discordId)}`, patch),
   createMatches: (eventId, matches) => request('POST', `/live-events/${encodeURIComponent(eventId)}/matches`, { matches }),

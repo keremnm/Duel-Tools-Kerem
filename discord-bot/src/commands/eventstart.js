@@ -12,7 +12,7 @@
 // brackets, not one) flagged separately rather than silently skipped.
 'use strict';
 
-const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, GuildScheduledEventStatus } = require('discord.js');
 const kdt = require('../lib/kdtApi');
 const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const pairing = require('../lib/pairing');
@@ -65,9 +65,16 @@ async function execute(interaction) {
     return interaction.editReply(`\`${eventId}\` has already been started (status: ${event.status}).`);
   }
 
-  const discordIds = Object.keys(event.participants || {});
+  // A player can be /dropped while an event is still in registration (rare,
+  // but possible) — exclude them from round 1 entirely. Per explicit
+  // instruction: "once they are dropped they cannot be paired with anyone
+  // after that point." Their registration/decklist data is untouched, just
+  // not pulled into the pairing pool.
+  const allIds = Object.keys(event.participants || {});
+  const discordIds = allIds.filter(id => !event.participants[id].dropped);
+  const droppedIds = allIds.filter(id => event.participants[id].dropped);
   if (discordIds.length < 2) {
-    return interaction.editReply(`\`${eventId}\` only has ${discordIds.length} registered player(s) — need at least 2 to start.`);
+    return interaction.editReply(`\`${eventId}\` only has ${discordIds.length} active (non-dropped) registered player(s) — need at least 2 to start.`);
   }
 
   // "shuffle 3 times" — mathematically one good shuffle is as random as
@@ -120,6 +127,25 @@ async function execute(interaction) {
   }
 
   const guild = interaction.guild;
+
+  // Flip Discord's own native Scheduled Event (the server's Events tab) from
+  // Scheduled to Active now that the tournament is actually starting — user
+  // request 2026-12-26: "when an event is started by the command of the
+  // admin, the event should start as well." Best-effort/non-fatal: /create
+  // saves discordScheduledEventId when it makes the scheduled event, but an
+  // event created before this existed, or one where that save silently
+  // failed, just won't have one to flip — not worth blocking /eventstart over.
+  if (event.discordScheduledEventId) {
+    try {
+      const scheduledEvent = await guild.scheduledEvents.fetch(event.discordScheduledEventId);
+      if (scheduledEvent && scheduledEvent.isScheduled()) {
+        await scheduledEvent.setStatus(GuildScheduledEventStatus.Active);
+      }
+    } catch (e) {
+      console.error('[eventstart] failed to activate the Discord scheduled event (continuing):', e.message);
+    }
+  }
+
   let roleFailures = [];
   if (event.playerRoleId) {
     roleFailures = await assignRoleToAll(guild, discordIds, event.playerRoleId);
@@ -160,6 +186,7 @@ async function execute(interaction) {
   let reply = `**${eventId}** started — Round 1 of ${totalRounds} is live.`;
   if (!postedPairings) reply += '\n(Could not post pairings to the mainchat channel — post them manually.)';
   if (roleFailures.length) reply += `\nCouldn't assign the player role to: ${roleFailures.map(id => `<@${id}>`).join(', ')}`;
+  if (droppedIds.length) reply += `\nExcluded ${droppedIds.length} already-dropped player(s) from round 1: ${droppedIds.map(id => `<@${id}>`).join(', ')}`;
   await interaction.editReply(reply);
 }
 
