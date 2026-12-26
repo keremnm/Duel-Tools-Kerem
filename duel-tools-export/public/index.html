@@ -49668,6 +49668,15 @@ async function liveOpenEvent(eventId) {
   }
   const ev = _liveState.currentEvent;
   document.getElementById('live-detail-title').innerHTML = _escapeHtml(ev.name || eventId) + ' &nbsp; ' + liveStatusBadge(ev.status);
+  // Default tab depends on the event's own status, re-decided every time an
+  // event is opened (not left over from whichever tab was active on the last
+  // event viewed) -- user request 2026-12-26: "when the event hasnt started
+  // it should be on standings by default but when the event starts it should
+  // switch to pairings by default". There's nothing to pair up before
+  // registration closes, so Standings (an empty 0-0 table, still useful to
+  // confirm who's registered) is the more useful landing tab pre-start;
+  // Pairings is what you actually want the moment it's live.
+  _liveState.detailTab = ev.status === 'registration' ? 'standings' : 'pairings';
   liveRenderDetailTabs();
   liveRenderDetailBody();
 }

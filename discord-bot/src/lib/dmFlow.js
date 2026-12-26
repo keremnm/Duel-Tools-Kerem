@@ -1,9 +1,14 @@
 // The registration/decklist-submission conversation — plain back-and-forth
 // DMs, not slash commands, because that's how Discord DMs work (guild slash
-// commands can't run inside a DM with this bot). Entry points are the
-// /register and /submit guild-channel commands, which open with the player
-// in DMs and hand off to continueSession() here for every message after
-// that, until the flow finishes or they go quiet long enough to time out.
+// commands can't run inside a DM with this bot). The only entry point is the
+// /register guild-channel command (user request 2026-12-26: "/submit /
+// register should be the same function... make them /register" -- there used
+// to be a separate /submit command for players who were already registered
+// and just wanted to resubmit a decklist; register.js now handles both cases
+// itself and always calls startSession() here with mode 'register' or
+// 'submit' depending on which one applies). It opens with the player in DMs
+// and hands off to handleDirectMessage() here for every message after that,
+// until the flow finishes or they go quiet long enough to time out.
 'use strict';
 
 const kdt = require('./kdtApi');
@@ -28,8 +33,8 @@ function scheduleTimeout(userId) {
   if (session.timeout.unref) session.timeout.unref();
 }
 
-/** Called by /register and /submit (src/commands/register.js, submit.js)
- * after they've already opened the DM channel and sent the first prompt. */
+/** Called by /register (src/commands/register.js) after it's already opened
+ * the DM channel and sent the first prompt. */
 function startSession(discordUserId, dmChannel, session) {
   sessions.set(discordUserId, { ...session, dmChannel });
   scheduleTimeout(discordUserId);
@@ -53,7 +58,7 @@ async function handleDirectMessage(message, client) {
     } else if (session.step === 'await_confirm_existing') {
       await stepConfirmExisting(message, session, text);
     } else if (session.step === 'await_decklist') {
-      await stepAwaitDecklist(message, session, text);
+      await stepAwaitDecklist(message, session, text, client);
     }
   } catch (e) {
     console.error('[dmFlow] step failed:', e);
@@ -107,7 +112,7 @@ async function advanceToDecklist(message, session) {
   );
 }
 
-async function stepAwaitDecklist(message, session, text) {
+async function stepAwaitDecklist(message, session, text, client) {
   if (!text) {
     await message.channel.send('Send the decklist as text — a YDKe code, .ydk file contents, or a DuelingBook deck link.');
     return;
@@ -181,6 +186,18 @@ async function stepAwaitDecklist(message, session, text) {
       : `Decklist updated for **${session.event.name}** — still legal for ${deckLegality.FORMATS[session.event.format].label}.`,
     files,
   });
+
+  // Announce brand-new registrations in the event's mainchat channel (user
+  // request 2026-12-26) -- not for a decklist resubmission via a second
+  // /register, since that's not a new registration.
+  if (session.mode === 'register' && session.event.mainChatChannelId && client) {
+    try {
+      const mainChat = await client.channels.fetch(session.event.mainChatChannelId);
+      await mainChat.send(`<@${message.author.id}> is now registered for **${session.event.name}**!`);
+    } catch (e) {
+      console.error('[dmFlow] mainchat registration announcement failed (continuing):', e);
+    }
+  }
 }
 
 module.exports = { handleDirectMessage, startSession, hasActiveSession };

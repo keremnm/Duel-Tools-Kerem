@@ -11,9 +11,13 @@
 // (linux-x64-gnu) — confirmed installing and rendering with zero native
 // compilation needed.
 //
-// Each UNIQUE card is drawn once with a small "×N" badge for duplicates
-// (the common decklist-image convention), not drawn N separate times — keeps
-// a 40+15+15 card list to a reasonably sized image instead of a huge one.
+// Each COPY of a card gets its own image in the grid (user request
+// 2026-12-26: "do not send the decklist like this [one image + a ×N badge],
+// show each instance of a card. if there is 2 in the decklist put two of
+// that image, same goes for 3.") -- card IMAGES are still only fetched once
+// per unique id and reused for every copy, so this doesn't multiply the
+// network/decode work, just how many times an already-loaded image gets
+// drawn.
 'use strict';
 
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
@@ -83,24 +87,6 @@ function drawPlaceholder(ctx, x, y, label) {
   ctx.textBaseline = 'alphabetic';
 }
 
-function drawCountBadge(ctx, x, y, count) {
-  if (count <= 1) return;
-  const r = 11;
-  const cx = x + CARD_W - r - 3;
-  const cy = y + r + 3;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffc24d';
-  ctx.fill();
-  ctx.fillStyle = '#14141c';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('×' + count, cx, cy + 1);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-}
-
 /**
  * Renders the decklist to a PNG Buffer.
  * @param {{main:number[], extra:number[], side:number[]}} passcodes
@@ -108,16 +94,18 @@ function drawCountBadge(ctx, x, y, count) {
  * @param {{playerName?:string, eventName?:string, formatLabel?:string}} meta
  */
 async function renderDecklistImage(passcodes, cards, meta = {}) {
+  // One entry per COPY (not deduped) -- each instance of a card gets drawn
+  // separately, in the order the player's decklist listed them.
   const sections = [
-    { key: 'main', label: `Main Deck (${passcodes.main.length})`, groups: groupCounts(passcodes.main) },
-    { key: 'extra', label: `Extra Deck (${passcodes.extra.length})`, groups: groupCounts(passcodes.extra) },
-    { key: 'side', label: `Side Deck (${passcodes.side.length})`, groups: groupCounts(passcodes.side) },
-  ].filter(s => s.groups.length > 0);
+    { key: 'main', label: `Main Deck (${passcodes.main.length})`, items: passcodes.main },
+    { key: 'extra', label: `Extra Deck (${passcodes.extra.length})`, items: passcodes.extra },
+    { key: 'side', label: `Side Deck (${passcodes.side.length})`, items: passcodes.side },
+  ].filter(s => s.items.length > 0);
 
   const titleH = meta.playerName || meta.eventName ? 34 : 0;
   let height = MARGIN * 2 + titleH;
   for (const s of sections) {
-    height += SECTION_HEADER_H + rowsFor(s.groups.length) * (CARD_H + GAP) + SECTION_GAP;
+    height += SECTION_HEADER_H + rowsFor(s.items.length) * (CARD_H + GAP) + SECTION_GAP;
   }
   const width = MARGIN * 2 + COLS * CARD_W + (COLS - 1) * GAP;
 
@@ -135,10 +123,11 @@ async function renderDecklistImage(passcodes, cards, meta = {}) {
     y += titleH;
   }
 
-  // Load every unique card image across all sections up front, in parallel —
+  // Load every UNIQUE card image across all sections up front, in parallel —
   // registration/submission is already a DM round-trip, no reason to serialize
-  // dozens of small image fetches one at a time.
-  const allIds = [...new Set(sections.flatMap(s => s.groups.map(g => g.id)))];
+  // dozens of small image fetches one at a time. The same loaded image is
+  // then reused for every copy of that card drawn below.
+  const allIds = [...new Set(sections.flatMap(s => s.items))];
   const images = {};
   await Promise.all(allIds.map(async (id) => {
     images[id] = await loadCardImage(cards[id]);
@@ -150,22 +139,21 @@ async function renderDecklistImage(passcodes, cards, meta = {}) {
     ctx.fillText(section.label, MARGIN, y + 18);
     y += SECTION_HEADER_H;
 
-    section.groups.forEach((g, i) => {
+    section.items.forEach((id, i) => {
       const col = i % COLS;
       const row = Math.floor(i / COLS);
       const x = MARGIN + col * (CARD_W + GAP);
       const cellY = y + row * (CARD_H + GAP);
-      const img = images[g.id];
+      const img = images[id];
       if (img) {
         ctx.drawImage(img, x, cellY, CARD_W, CARD_H);
       } else {
-        const card = cards[g.id];
-        drawPlaceholder(ctx, x, cellY, card ? card.name : `#${g.id}`);
+        const card = cards[id];
+        drawPlaceholder(ctx, x, cellY, card ? card.name : `#${id}`);
       }
-      drawCountBadge(ctx, x, cellY, g.count);
     });
 
-    y += rowsFor(section.groups.length) * (CARD_H + GAP) + SECTION_GAP;
+    y += rowsFor(section.items.length) * (CARD_H + GAP) + SECTION_GAP;
   }
 
   return canvas.toBuffer('image/png');
