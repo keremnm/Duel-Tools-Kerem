@@ -50,16 +50,43 @@ function groupCounts(ids) {
   return order.map(id => ({ id, count: counts[id] }));
 }
 
-async function loadCardImage(card) {
-  if (!card) return null;
-  const url = card.card_images && card.card_images[0] &&
-    (card.card_images[0].image_url_small || card.card_images[0].image_url);
-  if (!url) return null;
-  try {
-    return await loadImage(url);
-  } catch (e) {
-    return null; // fall through to the placeholder box below
+// Tries every URL in order and returns the first one that actually loads.
+async function loadFirstWorkingImage(urls) {
+  for (const url of urls) {
+    if (!url) continue;
+    try {
+      return await loadImage(url);
+    } catch (e) {
+      // try the next candidate
+    }
   }
+  return null;
+}
+
+// User request 2026-12-26 (screenshot of a blank cell in a decklist image):
+// "it failled to capture the image of a card. this isnt acceptable and must
+// capture a picture, if it is an alternative artwork or what it needs to be
+// adjusted and corrected. never do this." The old version gave up entirely
+// the moment deckLegality's ygoprodeck BATCH lookup didn't resolve an id
+// (common for some alternate-art passcodes, or just a batch hiccup) and went
+// straight to a text placeholder. ygoprodeck serves card art directly off a
+// predictable CDN path keyed by the passcode itself, independent of whether
+// the batched cardinfo.php lookup resolved that id's metadata -- so this now
+// always tries, in order: (1) whatever URL the resolved card record gives,
+// (2) the direct CDN "small" image for this exact id, (3) the direct CDN
+// full-size image for this exact id. Only if every one of those genuinely
+// fails to load does it fall back to the placeholder box -- which should now
+// only ever happen for a truly bogus/non-existent passcode, not a real card
+// ygoprodeck just didn't return metadata for for.
+async function loadCardImage(card, id) {
+  const fromCard = card && card.card_images && card.card_images[0] &&
+    (card.card_images[0].image_url_small || card.card_images[0].image_url);
+  const candidates = [
+    fromCard,
+    id ? `https://images.ygoprodeck.com/images/cards_small/${id}.jpg` : null,
+    id ? `https://images.ygoprodeck.com/images/cards/${id}.jpg` : null,
+  ];
+  return loadFirstWorkingImage(candidates);
 }
 
 function drawPlaceholder(ctx, x, y, label) {
@@ -130,7 +157,7 @@ async function renderDecklistImage(passcodes, cards, meta = {}) {
   const allIds = [...new Set(sections.flatMap(s => s.items))];
   const images = {};
   await Promise.all(allIds.map(async (id) => {
-    images[id] = await loadCardImage(cards[id]);
+    images[id] = await loadCardImage(cards[id], id);
   }));
 
   for (const section of sections) {

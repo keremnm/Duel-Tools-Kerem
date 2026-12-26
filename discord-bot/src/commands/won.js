@@ -8,7 +8,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
 const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
-const { findOpenMatch, extractReplayId } = require('../lib/matchLookup');
+const { findOpenMatch, extractReplayId, nameOf } = require('../lib/matchLookup');
 
 const data = new SlashCommandBuilder()
   .setName('won')
@@ -18,7 +18,10 @@ const data = new SlashCommandBuilder()
   .addStringOption(o => o.setName('replay').setDescription('DuelingBook replay link or id'));
 
 async function execute(interaction) {
-  await interaction.deferReply({ ephemeral: true });
+  // Public, not ephemeral (user request 2026-12-26: "these shouldnt only be
+  // seen by the user of the bot. make them public.") -- match results are
+  // exactly the kind of thing the rest of the event wants to see land.
+  await interaction.deferReply();
   const eventId = interaction.options.getString('eventid').trim().toUpperCase();
   const opponent = interaction.options.getUser('opponent');
   const replayRaw = interaction.options.getString('replay');
@@ -52,6 +55,25 @@ async function execute(interaction) {
   }
 
   await interaction.editReply(`Win confirmed vs <@${opponent.id}>. Replay queued for import at the next \`/roundstart\`.`);
+
+  // Public match-result announcement in the event's mainchat (user request
+  // 2026-12-26: "when a player does /won or /manual won the bot should
+  // state in #mainchat- Player beat Player in Round #. Here is the Replay:
+  // with the replay pasted here"). /won is the moment a result is actually
+  // CONFIRMED — the loser must already have reported via /loss first (or
+  // this command would have 409'd above) — so this is the one correct place
+  // to post it, not /loss's own one-sided report.
+  const replayUrl = patch.replayUrl || match.replayUrl;
+  if (event.mainChatChannelId && replayUrl) {
+    try {
+      const mainChat = await interaction.guild.channels.fetch(event.mainChatChannelId);
+      const winnerName = nameOf(event.participants, interaction.user.id);
+      const loserName = nameOf(event.participants, opponent.id);
+      await mainChat.send(`**${winnerName}** beat **${loserName}** in Round ${match.round}! Here is the Replay: ${replayUrl}`);
+    } catch (e) {
+      console.error('[won] mainchat announcement failed (continuing):', e);
+    }
+  }
 }
 
 module.exports = { data, execute, autocomplete: eventIdAutocomplete };

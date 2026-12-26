@@ -164,10 +164,10 @@ async function execute(interaction) {
   // 4. Post pairings + start timer.
   const embed = new EmbedBuilder()
     .setTitle(`Round ${nextRound}${event.totalRounds ? ` of ${event.totalRounds}` : ''} — ${event.name}`)
-    .setDescription(nextMatches.map((m, i) => {
+    .setDescription(nextMatches.map((m) => {
       const p1 = nameOf(event.participants, m.player1DiscordId);
       const p2 = nameOf(event.participants, m.player2DiscordId);
-      return p2 ? `**Table ${i + 1}:** ${p1} vs ${p2}` : `**Table ${i + 1}:** ${p1} — **BYE**`;
+      return p2 ? `${p1} vs ${p2}` : `${p1} — **BYE**`;
     }).join('\n'))
     .setColor(0xffc24d);
 

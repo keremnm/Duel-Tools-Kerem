@@ -84,7 +84,7 @@ async function execute(interaction) {
     .setDescription(matches.map((m, i) => {
       const p1 = nameOf(event.participants, m.player1DiscordId);
       const p2 = m.player2DiscordId ? nameOf(event.participants, m.player2DiscordId) : null;
-      return p2 ? `**Table ${i + 1}:** (${bracket[i].seed1}) ${p1} vs (${bracket[i].seed2}) ${p2}` : `**Table ${i + 1}:** (${bracket[i].seed1}) ${p1} — **BYE**`;
+      return p2 ? `(${bracket[i].seed1}) ${p1} vs (${bracket[i].seed2}) ${p2}` : `(${bracket[i].seed1}) ${p1} — **BYE**`;
     }).join('\n'))
     .setColor(0xffc24d);
 

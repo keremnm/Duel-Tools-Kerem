@@ -22,4 +22,14 @@ function extractReplayId(raw) {
   return null;
 }
 
-module.exports = { findOpenMatch, extractReplayId };
+// Shared player-display-name helper — same fallback convention already used
+// (duplicated inline) in eventstart.js/roundstart.js/continueTOPcut.js:
+// prefer the KDT name, then the raw DuelingBook username, then a Discord
+// mention as a last resort for a participant record with neither.
+function nameOf(participants, id) {
+  if (!id) return null;
+  const p = participants && participants[id];
+  return (p && (p.kdtPlayerName || p.dbUsername)) || `<@${id}>`;
+}
+
+module.exports = { findOpenMatch, extractReplayId, nameOf };

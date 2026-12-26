@@ -18,7 +18,9 @@ const data = new SlashCommandBuilder()
   .addStringOption(o => o.setName('replay').setDescription('DuelingBook replay link or id (optional)'));
 
 async function execute(interaction) {
-  await interaction.deferReply({ ephemeral: true });
+  // Public, not ephemeral (user request 2026-12-26: "these shouldnt only be
+  // seen by the user of the bot. make them public.")
+  await interaction.deferReply();
   const eventId = interaction.options.getString('eventid').trim().toUpperCase();
   const opponent = interaction.options.getUser('opponent');
   const replayRaw = interaction.options.getString('replay');

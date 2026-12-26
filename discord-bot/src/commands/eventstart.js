@@ -25,10 +25,16 @@ const data = new SlashCommandBuilder()
 
 function pairingsToText(matches, participants) {
   const nameOf = (id) => id ? ((participants[id] && (participants[id].kdtPlayerName || participants[id].dbUsername)) || `<@${id}>`) : null;
-  return matches.map((m, i) => {
-    const p1 = nameOf(m.player1);
-    const p2 = nameOf(m.player2);
-    return p2 ? `**Table ${i + 1}:** ${p1} vs ${p2}` : `**Table ${i + 1}:** ${p1} — **BYE**`;
+  // Bug fixed 2026-12-26: this read m.player1/m.player2, which don't exist
+  // on a match object (the real fields are player1DiscordId/
+  // player2DiscordId — see server.js's live-events schema) -- so nameOf()
+  // always got undefined and both names, including the bye player's own
+  // name, rendered as the literal string "null". Also dropped "Table N:" per
+  // user request: "no need to say anything about Tables or #s."
+  return matches.map((m) => {
+    const p1 = nameOf(m.player1DiscordId);
+    const p2 = nameOf(m.player2DiscordId);
+    return p2 ? `${p1} vs ${p2}` : `${p1} — **BYE**`;
   }).join('\n');
 }
 

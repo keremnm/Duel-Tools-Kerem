@@ -49,7 +49,7 @@ async function execute(interaction) {
     let dmChannel;
     try {
       dmChannel = await interaction.user.createDM();
-      await dmChannel.send(`Send your updated decklist for **${event.name}** (\`${event.format}\`) — a YDKe code, .ydk file contents, or a duelingbook.com/deck?id=... link.`);
+      await dmChannel.send(dmFlow.decklistPrompt(event.name, event.format));
     } catch (e) {
       return interaction.editReply("I couldn't DM you — check that you allow direct messages from server members, then try again.");
     }

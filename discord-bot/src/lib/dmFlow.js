@@ -19,6 +19,22 @@ const { AttachmentBuilder } = require('discord.js');
 const SESSION_TTL_MS = 15 * 60 * 1000; // 15 min of silence ends the flow.
 const sessions = new Map(); // discordUserId -> session object
 
+// Exact wording specified by the user (2026-12-26: "this should be the
+// message on register you get in your dms") -- every place that asks a
+// player for a decklist (first-time registration, a resubmit via /register,
+// and the "didn't understand that" retry) uses this SAME text, so it only
+// needs to change in one place. commands/register.js imports this directly
+// for its own "you're already registered, send an updated decklist" DM.
+function decklistPrompt(eventName, format) {
+  return (
+    `To submit a new deck for **${eventName}** (\`${format}\`), please either:\n` +
+    'copy and paste a YDKe code\n' +
+    'upload a YDK file\n' +
+    'send a https://www.duelingbook.com/deck?id=... link\n\n' +
+    'KDT.exe will screenshot your submission and confirm legality.'
+  );
+}
+
 function scheduleTimeout(userId) {
   const session = sessions.get(userId);
   if (!session) return;
@@ -128,15 +144,12 @@ async function stepConfirmExisting(message, session, text) {
 async function advanceToDecklist(message, session) {
   session.step = 'await_decklist';
   sessions.set(message.author.id, session);
-  await message.channel.send(
-    `Got it. Now send your decklist for **${session.event.name}** (\`${session.event.format}\`) — ` +
-    'a YDKe code (`ydke:///...`), the full contents of a .ydk file, or a duelingbook.com/deck?id=... link.'
-  );
+  await message.channel.send(decklistPrompt(session.event.name, session.event.format));
 }
 
 async function stepAwaitDecklist(message, session, text, client) {
   if (!text) {
-    await message.channel.send('Send the decklist as text — a YDKe code, .ydk file contents, or a DuelingBook deck link.');
+    await message.channel.send(decklistPrompt(session.event.name, session.event.format));
     return;
   }
 
@@ -222,4 +235,4 @@ async function stepAwaitDecklist(message, session, text, client) {
   }
 }
 
-module.exports = { handleDirectMessage, startSession, hasActiveSession };
+module.exports = { handleDirectMessage, startSession, hasActiveSession, decklistPrompt };
