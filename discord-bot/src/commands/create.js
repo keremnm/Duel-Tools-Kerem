@@ -33,8 +33,10 @@ const data = new SlashCommandBuilder()
   .addStringOption(o => o.setName('type').setDescription('Tournament type').setRequired(true).addChoices(...TOURNAMENT_TYPES))
   .addStringOption(o => o.setName('format').setDescription('Format').setRequired(true).addChoices(...Object.keys(FORMATS).map(k => ({ name: FORMATS[k].label, value: k }))))
   .addBooleanOption(o => o.setName('timed_rounds').setDescription('Are rounds timed?').setRequired(true))
-  .addIntegerOption(o => o.setName('round_minutes').setDescription('Minutes per round (required if timed_rounds is true)').setMinValue(1))
-  .addStringOption(o => o.setName('start').setDescription('Start date/time, e.g. "2027-01-05 18:00 EST"').setRequired(true));
+  .addStringOption(o => o.setName('start').setDescription('Start date/time, e.g. "2027-01-05 18:00 EST"').setRequired(true))
+  // Optional options must come after every required one (Discord API rule) —
+  // this is why round_minutes moved to last: it's the only optional field.
+  .addIntegerOption(o => o.setName('round_minutes').setDescription('Minutes per round (required if timed_rounds is true)').setMinValue(1));
 
 async function execute(interaction) {
   await interaction.deferReply({ ephemeral: true });
