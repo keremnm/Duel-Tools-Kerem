@@ -72,6 +72,11 @@ module.exports = {
   // same route the client's own replay-import flows use to avoid creating
   // duplicate profiles for a name that already has one.
   findBatchesByPlayerNames: (names) => request('GET', `/batches/by-player?names=${encodeURIComponent(names.join(','))}`),
-  createBatch: (player) => request('POST', '/batches', { player }),
+  // Accepts either a plain name string (back-compat with the existing
+  // replayImport.js call site — becomes {player: name}, name/aliases default
+  // server-side) or a full {name, player, aliases} payload (used by
+  // dmFlow.js's /register auto-profile-creation, which needs to set the
+  // dbUsername as an alias too).
+  createBatch: (payload) => request('POST', '/batches', typeof payload === 'string' ? { player: payload } : payload),
   saveReplayToBatch: (batchId, payload) => request('POST', `/batches/${encodeURIComponent(batchId)}/replay`, payload),
 };

@@ -126,6 +126,31 @@ async function stepAwaitUsername(message, session, text) {
     await message.channel.send(`Found an existing KDT profile: **${match.name}**. Is this you? (yes/no)`);
   } else {
     session.matchedPlayerName = null;
+    // No existing KDT profile at all for this DuelingBook username — per
+    // explicit instruction ("if someone /registers that doesnt have a kdt
+    // profile the bot will create one with their discordusername and their
+    // dbusernamer as an alias"), create one now instead of leaving this
+    // player's live-event participant record with nothing backing it in
+    // KDT's permanent player registry. Also checks the DISCORD username
+    // (not just the dbUsername already checked above) against the same
+    // players list first, so this never creates a duplicate batch for
+    // someone who already has a profile under their Discord name.
+    const discordUsername = message.author.username;
+    const discordLower = discordUsername.toLowerCase();
+    const discordMatch = players.find(p =>
+      (p.name || '').toLowerCase() === discordLower ||
+      (Array.isArray(p.aliases) && p.aliases.some(a => (a || '').toLowerCase() === discordLower))
+    );
+    if (discordMatch) {
+      session.kdtPlayerName = discordMatch.name;
+    } else {
+      try {
+        const created = await kdt.createBatch({ name: discordUsername, player: discordUsername, aliases: [session.dbUsername] });
+        session.kdtPlayerName = created.name || discordUsername;
+      } catch (e) {
+        console.error('[dmFlow] auto-create profile for new registrant failed (continuing without one):', e.message);
+      }
+    }
     await advanceToDecklist(message, session);
   }
 }
