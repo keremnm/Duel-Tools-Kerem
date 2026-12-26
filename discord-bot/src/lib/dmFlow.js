@@ -1,0 +1,186 @@
+// The registration/decklist-submission conversation — plain back-and-forth
+// DMs, not slash commands, because that's how Discord DMs work (guild slash
+// commands can't run inside a DM with this bot). Entry points are the
+// /register and /submit guild-channel commands, which open with the player
+// in DMs and hand off to continueSession() here for every message after
+// that, until the flow finishes or they go quiet long enough to time out.
+'use strict';
+
+const kdt = require('./kdtApi');
+const deckLegality = require('./deckLegality');
+const { renderDecklistImage } = require('./decklistImage');
+const { AttachmentBuilder } = require('discord.js');
+
+const SESSION_TTL_MS = 15 * 60 * 1000; // 15 min of silence ends the flow.
+const sessions = new Map(); // discordUserId -> session object
+
+function scheduleTimeout(userId) {
+  const session = sessions.get(userId);
+  if (!session) return;
+  if (session.timeout) clearTimeout(session.timeout);
+  session.timeout = setTimeout(() => {
+    const s = sessions.get(userId);
+    if (s) {
+      sessions.delete(userId);
+      s.dmChannel.send("This registration session timed out from inactivity — run the command again whenever you're ready.").catch(() => {});
+    }
+  }, SESSION_TTL_MS);
+  if (session.timeout.unref) session.timeout.unref();
+}
+
+/** Called by /register and /submit (src/commands/register.js, submit.js)
+ * after they've already opened the DM channel and sent the first prompt. */
+function startSession(discordUserId, dmChannel, session) {
+  sessions.set(discordUserId, { ...session, dmChannel });
+  scheduleTimeout(discordUserId);
+}
+
+function hasActiveSession(discordUserId) {
+  return sessions.has(discordUserId);
+}
+
+async function handleDirectMessage(message, client) {
+  const userId = message.author.id;
+  const session = sessions.get(userId);
+  if (!session) return; // not something we're waiting on — ignore silently
+  scheduleTimeout(userId);
+
+  const text = message.content.trim();
+
+  try {
+    if (session.step === 'await_username') {
+      await stepAwaitUsername(message, session, text);
+    } else if (session.step === 'await_confirm_existing') {
+      await stepConfirmExisting(message, session, text);
+    } else if (session.step === 'await_decklist') {
+      await stepAwaitDecklist(message, session, text);
+    }
+  } catch (e) {
+    console.error('[dmFlow] step failed:', e);
+    await message.channel.send(`Something went wrong: ${e.message}. Try sending that again.`).catch(() => {});
+  }
+}
+
+async function stepAwaitUsername(message, session, text) {
+  if (!text) {
+    await message.channel.send('Send your DuelingBook username (just the username, not a profile link).');
+    return;
+  }
+  session.dbUsername = text;
+
+  let players = [];
+  try { players = await kdt.listPlayers(); } catch (e) { players = []; }
+  const lower = text.toLowerCase();
+  const match = players.find(p =>
+    (p.name || '').toLowerCase() === lower ||
+    (Array.isArray(p.aliases) && p.aliases.some(a => (a || '').toLowerCase() === lower))
+  );
+
+  if (match) {
+    session.matchedPlayerName = match.name;
+    session.step = 'await_confirm_existing';
+    sessions.set(message.author.id, session);
+    await message.channel.send(`Found an existing KDT profile: **${match.name}**. Is this you? (yes/no)`);
+  } else {
+    session.matchedPlayerName = null;
+    await advanceToDecklist(message, session);
+  }
+}
+
+async function stepConfirmExisting(message, session, text) {
+  const yes = /^(y|yes|yeah|yep|correct)\b/i.test(text);
+  const no = /^(n|no|nope)\b/i.test(text);
+  if (!yes && !no) {
+    await message.channel.send('Just reply "yes" or "no" — is that your KDT profile?');
+    return;
+  }
+  session.kdtPlayerName = yes ? session.matchedPlayerName : null;
+  await advanceToDecklist(message, session);
+}
+
+async function advanceToDecklist(message, session) {
+  session.step = 'await_decklist';
+  sessions.set(message.author.id, session);
+  await message.channel.send(
+    `Got it. Now send your decklist for **${session.event.name}** (\`${session.event.format}\`) — ` +
+    'a YDKe code (`ydke:///...`), the full contents of a .ydk file, or a duelingbook.com/deck?id=... link.'
+  );
+}
+
+async function stepAwaitDecklist(message, session, text) {
+  if (!text) {
+    await message.channel.send('Send the decklist as text — a YDKe code, .ydk file contents, or a DuelingBook deck link.');
+    return;
+  }
+
+  let result;
+  try {
+    result = await deckLegality.checkSubmittedDecklist(text, session.event.format, kdt.base);
+  } catch (e) {
+    await message.channel.send(`Couldn't read that decklist: ${e.message}. Try again.`);
+    return;
+  }
+
+  if (!result.legal && !result.passcodes) {
+    // Totally unrecognized input / unparseable — result.errors already says why.
+    await message.channel.send(result.errors.join('\n'));
+    return;
+  }
+
+  if (!result.legal) {
+    await message.channel.send(
+      `That decklist isn't legal for **${session.event.format}**:\n` +
+      result.errors.map(e => `• ${e}`).join('\n') +
+      '\n\nFix it and send the decklist again.'
+    );
+    return;
+  }
+
+  // Legal — render the decklist image (best-effort: a rendering failure
+  // shouldn't block registration, which is the part that actually matters).
+  let files = [];
+  try {
+    const buf = await renderDecklistImage(result.passcodes, result.cards, {
+      playerName: session.kdtPlayerName || session.dbUsername,
+      formatLabel: deckLegality.FORMATS[session.event.format].label,
+      eventName: session.event.name,
+    });
+    files = [new AttachmentBuilder(buf, { name: 'decklist.png' })];
+  } catch (e) {
+    console.error('[dmFlow] decklist image render failed (continuing without it):', e);
+  }
+
+  const participantPayload = {
+    discordId: message.author.id,
+    dbUsername: session.dbUsername,
+    kdtPlayerName: session.kdtPlayerName || session.dbUsername,
+    formatConfirmed: true,
+    decklistSource: result.source,
+    decklistPasscodes: result.passcodes,
+    decklistLegal: true,
+  };
+
+  try {
+    if (session.mode === 'register') {
+      await kdt.addParticipant(session.eventId, participantPayload);
+    } else {
+      await kdt.updateParticipant(session.eventId, message.author.id, participantPayload);
+    }
+  } catch (e) {
+    await message.channel.send({
+      content: `Your decklist is legal, but saving your registration to KDT failed: ${e.message}. Try sending the decklist again, or let an admin know.`,
+      files,
+    });
+    return;
+  }
+
+  sessions.delete(message.author.id);
+  await message.channel.send({
+    content: session.mode === 'register'
+      ? `You're registered for **${session.event.name}**! Your decklist is legal for ${deckLegality.FORMATS[session.event.format].label}. Watch the event's channels for pairings once it starts.`
+      : `Decklist updated for **${session.event.name}** — still legal for ${deckLegality.FORMATS[session.event.format].label}.`,
+    files,
+  });
+}
+
+module.exports = { handleDirectMessage, startSession, hasActiveSession };

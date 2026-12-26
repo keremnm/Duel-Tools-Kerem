@@ -1232,6 +1232,7 @@ select{cursor:pointer}
       <button class="ntab" id="ntab-prepare" onclick="switchTab('prepare',this)">🧪 Prepare</button>
       <button class="ntab" id="gfwl-prep-tab" onclick="switchTab('gfwl',this)">📖 GFWL</button>
       <button class="ntab" id="ntab-events" onclick="switchTab('events',this)">🏆 Events</button>
+      <button class="ntab" id="ntab-live" onclick="switchTab('live',this)">🔴 Live</button>
       <button class="ntab" id="ntab-admin" onclick="switchTab('admin',this)" style="display:none">⚙ Admin</button>
     </div>
     <button id="nav-tabs-next-btn" onclick="navTabsScrollBy(160)" title="Scroll tabs right" style="display:none;position:absolute;right:0;top:0;bottom:0;z-index:5;width:22px;background:linear-gradient(270deg,var(--panel) 40%,transparent);border:none;color:var(--green);cursor:pointer;font-size:13px">›</button>
@@ -1254,6 +1255,7 @@ select{cursor:pointer}
         <option value="prepare">🧪 Prepare</option>
         <option value="gfwl">📖 GFWL</option>
         <option value="events">Events</option>
+        <option value="live">🔴 Live Events</option>
       </select>
     </div>
     <div class="topbar-right">
@@ -2224,6 +2226,46 @@ select{cursor:pointer}
   </div>
 
   <!-- ── Events ─────────────────────────────────────────────────────────── -->
+  <div class="page" id="pg-live" style="flex-direction:column;flex:1;overflow:hidden;min-height:0">
+    <!-- Live Events — tournaments run through the Discord bot. Separate data
+         model/UI from the Event Database below (see live-events-ui.js's own
+         header comment for why these were kept apart). -->
+    <div id="live-list-view" style="flex-direction:column;flex:1;overflow:hidden;min-height:0;display:flex">
+      <div style="display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap">
+        <div style="font-size:13px;font-weight:bold;color:var(--red);font-family:monospace;letter-spacing:.08em">🔴 LIVE EVENTS</div>
+        <div style="font-size:11px;color:var(--muted)">Tournaments run through the Discord bot</div>
+        <button onclick="liveEventsInit()" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:5px;cursor:pointer">↺ Refresh</button>
+      </div>
+      <div style="flex:1;overflow:auto;padding:16px 20px">
+        <table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:12px">
+          <thead><tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">
+            <th style="padding:6px 8px">Event</th><th style="padding:6px 8px">Format</th><th style="padding:6px 8px">Type</th><th style="padding:6px 8px">Round</th><th style="padding:6px 8px">Status</th>
+          </tr></thead>
+          <tbody id="live-list-tbody"></tbody>
+        </table>
+        <div id="live-list-empty" style="display:none;padding:30px;text-align:center;color:var(--muted)"></div>
+      </div>
+    </div>
+
+    <div id="live-detail-view" style="display:none;flex-direction:column;flex:1;overflow:hidden;min-height:0">
+      <div style="display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap">
+        <button onclick="liveBackToList()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:5px;cursor:pointer">← Back</button>
+        <div id="live-detail-title" style="font-size:14px;font-weight:bold;color:var(--amber);font-family:monospace"></div>
+        <div id="live-detail-tabs" style="margin-left:16px;display:flex;gap:6px"></div>
+        <button onclick="liveOpenEvent(_liveState.currentEventId)" style="margin-left:auto;background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:5px;cursor:pointer">↺ Refresh</button>
+      </div>
+      <div id="live-detail-body" style="flex:1;overflow:auto;padding:16px 20px;font-family:monospace;font-size:12px"></div>
+    </div>
+
+    <div id="live-player-view" style="display:none;flex-direction:column;flex:1;overflow:hidden;min-height:0">
+      <div style="display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap">
+        <button onclick="liveBackToEventFromPlayer()" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 10px;border-radius:5px;cursor:pointer">← Back to Event</button>
+        <div id="live-player-title" style="font-size:14px;font-weight:bold;color:var(--amber);font-family:monospace"></div>
+      </div>
+      <div id="live-player-body" style="flex:1;overflow:auto;padding:16px 20px;font-family:monospace;font-size:12px"></div>
+    </div>
+  </div>
+
   <div class="page" id="pg-events" style="flex-direction:column;flex:1;overflow:hidden;min-height:0">
 
     <!-- List view: searchable/sortable/paginated table of every event we have data for -->
@@ -4417,6 +4459,7 @@ const URL_ROUTE_TAB_BTN_IDS = {
   formatdata: 'ntab-formatdata', topcards: 'ntab-topcards',
   leaderboard: 'ntab-leaderboard', powerrankings: 'ntab-powerrankings',
   ingame: 'ntab-ingame', prepare: 'ntab-prepare', gfwl: 'gfwl-prep-tab', events: 'ntab-events',
+  live: 'ntab-live',
   admin: 'ntab-admin',
 };
 function _navBtnForTab(name) {
@@ -4643,6 +4686,7 @@ function switchTab(name, btn, skipPushState) {
   if (name === 'leaderboard') loadLeaderboard();
   if (name === 'powerrankings') loadPowerRankings();
   if (name === 'events') eventsShowList();
+  if (name === 'live') liveEventsInit();
   if (name === 'scraper') scraperRender();
   if (name === 'study') renderStudyPage();
   if (name === 'prepare') prepInit();
@@ -39658,8 +39702,17 @@ function igtDecodeYdke(code) {
   // The three sections are main, extra, side (not main, extra, side in that order per spec)
   try {
     const trimmed = code.trim();
-    if (!trimmed.startsWith('ydke:///')) return null;
-    const inner = trimmed.slice('ydke:///'.length);
+    // The scheme is "ydke://" (two slashes) — not a fixed "ydke:///"
+    // (three). A code often LOOKS three-slashed because the main section's
+    // own base64 data frequently starts with "/" right after the two real
+    // scheme slashes. Treating that as a fixed prefix silently ate one real
+    // data character whenever a deck's encoding started that way, shifting
+    // every subsequent 4-byte group and corrupting the whole decode into
+    // unrelated card ids with no error thrown (confirmed against a real
+    // deck whose main section is "/7pZB..." — decoded as garbage before
+    // this fix, matches the deck's real .ydk export after it).
+    if (!trimmed.startsWith('ydke://')) return null;
+    const inner = trimmed.slice('ydke://'.length);
     const parts = inner.split('!');
     // Need at least 3 parts (main, extra, side)
     if (parts.length < 3) return null;
@@ -49500,6 +49553,286 @@ function updateNavTabsScrollArrows() {
   setTimeout(updateNavTabsScrollArrows, 300);
   setTimeout(updateNavTabsScrollArrows, 1500);
 })();
+
+// ══════════════════════════════════════════════════════════════════════
+// LIVE EVENTS — reads from the Discord bot's /api/live-events endpoints
+// (server.js's "LIVE EVENTS — Discord tournament bot support" section;
+// reads are public, same convention as GFWL). This is a DELIBERATELY
+// separate data model/UI from the older Events tab (/api/events,
+// Format-Library-derived historical brackets) rather than merged into it —
+// they don't share a shape (eventId/participants/matches here vs.
+// code/deckId/ydkData there), so bolting one onto the other's rendering
+// would mean constant special-casing both ways. 2026-12-26.
+// ══════════════════════════════════════════════════════════════════════
+let _liveState = { events: [], currentEventId: null, currentEvent: null, detailTab: 'pairings' };
+const LIVE_EVENT_DETAIL_TABS = [
+  { id: 'pairings', label: 'Pairings' },
+  { id: 'standings', label: 'Standings' },
+];
+
+function liveStatusBadge(status) {
+  if (status === 'live') return '<span style="color:var(--red);font-weight:bold">● LIVE</span>';
+  if (status === 'registration') return '<span style="color:var(--blue);font-weight:bold">📝 Registration</span>';
+  if (status === 'awaiting_coverage') return '<span style="color:var(--amber);font-weight:bold">⏳ Awaiting Coverage</span>';
+  if (status === 'finished') return '<span style="color:var(--green);font-weight:bold">✓ Finished</span>';
+  return '<span style="color:var(--muted)">' + _escapeHtml(status || '—') + '</span>';
+}
+
+async function liveEventsInit() {
+  document.getElementById('live-list-view').style.display = 'flex';
+  document.getElementById('live-detail-view').style.display = 'none';
+  document.getElementById('live-player-view').style.display = 'none';
+  const tbody = document.getElementById('live-list-tbody');
+  const emptyDiv = document.getElementById('live-list-empty');
+  emptyDiv.style.display = 'none';
+  tbody.innerHTML = '<tr><td colspan="5" style="padding:20px;color:var(--muted)">Loading…</td></tr>';
+  try {
+    const res = await fetch(API + '/live-events', { headers: authHeaders() });
+    const list = await res.json().catch(() => []);
+    if (!res.ok) throw new Error((list && list.error) || 'Failed to load live events');
+    _liveState.events = Array.isArray(list) ? list : [];
+  } catch (e) {
+    tbody.innerHTML = '';
+    emptyDiv.style.display = 'block';
+    emptyDiv.textContent = "Couldn't load live events: " + e.message;
+    st('Live events: ' + e.message, 'var(--red)');
+    return;
+  }
+  liveRenderList();
+}
+
+function liveRenderList() {
+  const tbody = document.getElementById('live-list-tbody');
+  const emptyDiv = document.getElementById('live-list-empty');
+  tbody.innerHTML = '';
+  if (!_liveState.events.length) {
+    emptyDiv.style.display = 'block';
+    emptyDiv.textContent = 'No live events yet.';
+    return;
+  }
+  emptyDiv.style.display = 'none';
+  // Most-actionable first: live, then registration, then awaiting coverage, then finished.
+  const order = { live: 0, registration: 1, awaiting_coverage: 2, finished: 3 };
+  const sorted = [..._liveState.events].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+  for (const ev of sorted) {
+    const tr = document.createElement('tr');
+    tr.style.cssText = 'border-bottom:1px solid var(--border);cursor:pointer';
+    tr.onmouseenter = () => { tr.style.background = 'var(--card2)'; };
+    tr.onmouseleave = () => { tr.style.background = ''; };
+    tr.onclick = () => liveOpenEvent(ev.eventId);
+    const roundLabel = ev.currentRound ? ('Round ' + ev.currentRound + (ev.totalRounds ? ('/' + ev.totalRounds) : '')) : '—';
+    tr.innerHTML =
+      '<td style="padding:8px"><b>' + _escapeHtml(ev.name || ev.eventId) + '</b>' +
+        '<div style="color:var(--muted);font-size:10px">' + _escapeHtml(ev.eventId) + '</div></td>' +
+      '<td style="padding:8px">' + _escapeHtml(ev.format || '—') + '</td>' +
+      '<td style="padding:8px">' + _escapeHtml(ev.tournamentType || '—') + '</td>' +
+      '<td style="padding:8px">' + _escapeHtml(roundLabel) + '</td>' +
+      '<td style="padding:8px">' + liveStatusBadge(ev.status) + '</td>';
+    tbody.appendChild(tr);
+  }
+}
+
+function liveBackToList() {
+  document.getElementById('live-list-view').style.display = 'flex';
+  document.getElementById('live-detail-view').style.display = 'none';
+  document.getElementById('live-player-view').style.display = 'none';
+  _liveState.currentEventId = null;
+  _liveState.currentEvent = null;
+}
+
+async function liveOpenEvent(eventId) {
+  document.getElementById('live-list-view').style.display = 'none';
+  document.getElementById('live-player-view').style.display = 'none';
+  document.getElementById('live-detail-view').style.display = 'flex';
+  _liveState.currentEventId = eventId;
+  document.getElementById('live-detail-title').textContent = 'Loading…';
+  document.getElementById('live-detail-body').innerHTML = '';
+  try {
+    const res = await fetch(API + '/live-events/' + encodeURIComponent(eventId), { headers: authHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Failed to load event');
+    _liveState.currentEvent = data;
+  } catch (e) {
+    document.getElementById('live-detail-title').textContent = eventId;
+    document.getElementById('live-detail-body').innerHTML = '<div style="color:var(--red)">Couldn\'t load this event: ' + _escapeHtml(e.message) + '</div>';
+    return;
+  }
+  const ev = _liveState.currentEvent;
+  document.getElementById('live-detail-title').innerHTML = _escapeHtml(ev.name || eventId) + ' &nbsp; ' + liveStatusBadge(ev.status);
+  liveRenderDetailTabs();
+  liveRenderDetailBody();
+}
+
+function liveRenderDetailTabs() {
+  const wrap = document.getElementById('live-detail-tabs');
+  wrap.innerHTML = '';
+  for (const t of LIVE_EVENT_DETAIL_TABS) {
+    const btn = document.createElement('button');
+    const active = _liveState.detailTab === t.id;
+    btn.textContent = t.label;
+    btn.style.cssText = 'background:' + (active ? 'var(--amber)' : 'none') + ';color:' + (active ? '#000' : 'var(--muted)') +
+      ';border:1px solid var(--border);font-family:monospace;font-size:11px;padding:4px 10px;border-radius:5px;cursor:pointer';
+    btn.onclick = () => liveSwitchDetailTab(t.id);
+    wrap.appendChild(btn);
+  }
+}
+
+function liveSwitchDetailTab(tab) {
+  _liveState.detailTab = tab;
+  liveRenderDetailTabs();
+  liveRenderDetailBody();
+}
+
+function nameOfLiveParticipant(event, discordId) {
+  const p = event.participants && event.participants[discordId];
+  return p ? (p.kdtPlayerName || p.dbUsername || discordId) : discordId;
+}
+
+function liveRenderDetailBody() {
+  const body = document.getElementById('live-detail-body');
+  const event = _liveState.currentEvent;
+  if (!event) { body.innerHTML = ''; return; }
+  if (_liveState.detailTab === 'standings') liveRenderStandings(body, event);
+  else liveRenderPairings(body, event);
+}
+
+function liveRenderPairings(body, event) {
+  const rounds = {};
+  (event.matches || []).forEach(m => { (rounds[m.round] = rounds[m.round] || []).push(m); });
+  const roundNums = Object.keys(rounds).map(Number).sort((a, b) => b - a); // most recent first
+  if (!roundNums.length) {
+    body.innerHTML = '<div style="color:var(--muted)">No rounds have started yet.</div>';
+    return;
+  }
+  let html = '';
+  for (const rn of roundNums) {
+    html += '<div style="font-weight:bold;color:var(--amber);margin:14px 0 6px">Round ' + rn + '</div>';
+    html += '<table style="width:100%;border-collapse:collapse;margin-bottom:6px">';
+    rounds[rn].forEach((m, i) => {
+      const p1 = nameOfLiveParticipant(event, m.player1DiscordId);
+      const p2name = m.player2DiscordId ? nameOfLiveParticipant(event, m.player2DiscordId) : null;
+      const p1Obj = event.participants && event.participants[m.player1DiscordId];
+      const p2Obj = m.player2DiscordId && event.participants && event.participants[m.player2DiscordId];
+      const dropTag = ' <span style="color:var(--red);font-weight:bold;font-size:10px">DROPPED</span>';
+      let resultLabel;
+      if (!p2name) resultLabel = '<span style="color:var(--muted)">BYE</span>';
+      else if (m.winnerDiscordId) {
+        const wName = nameOfLiveParticipant(event, m.winnerDiscordId);
+        resultLabel = '<span style="color:var(--green)">' + _escapeHtml(wName) + ' wins</span>' +
+          (m.replayId ? ' <a href="https://www.duelingbook.com/replay?id=' + encodeURIComponent(m.replayId) + '" target="_blank" style="color:var(--blue)">▶</a>' : '');
+      } else resultLabel = '<span style="color:var(--muted)">In progress</span>';
+      html += '<tr style="border-bottom:1px solid var(--border)">' +
+        '<td style="padding:6px 8px;width:24px;color:var(--muted)">' + (i + 1) + '</td>' +
+        '<td style="padding:6px 8px;cursor:pointer" onclick="livePlayerView(\'' + m.player1DiscordId + '\')">' + _escapeHtml(p1) + (p1Obj && p1Obj.dropped ? dropTag : '') + '</td>' +
+        '<td style="padding:6px 8px;color:var(--muted)">vs</td>' +
+        '<td style="padding:6px 8px;cursor:pointer" ' + (p2name ? ('onclick="livePlayerView(\'' + m.player2DiscordId + '\')"') : '') + '>' +
+          (p2name ? _escapeHtml(p2name) : '—') + (p2Obj && p2Obj.dropped ? dropTag : '') + '</td>' +
+        '<td style="padding:6px 8px">' + resultLabel + '</td>' +
+        '</tr>';
+    });
+    html += '</table>';
+  }
+  body.innerHTML = html;
+}
+
+function liveRenderStandings(body, event) {
+  const rows = event.standings || [];
+  if (!rows.length) { body.innerHTML = '<div style="color:var(--muted)">No standings yet.</div>'; return; }
+  let html = '<table style="width:100%;border-collapse:collapse">' +
+    '<thead><tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">' +
+    '<th style="padding:6px 8px">#</th><th style="padding:6px 8px">Player</th><th style="padding:6px 8px">Record</th>' +
+    '<th style="padding:6px 8px">Pts</th><th style="padding:6px 8px">OWP</th><th style="padding:6px 8px">OOWP</th></tr></thead><tbody>';
+  rows.forEach(r => {
+    html += '<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="livePlayerView(\'' + r.discordId + '\')">' +
+      '<td style="padding:6px 8px">' + r.rank + '</td>' +
+      '<td style="padding:6px 8px">' + _escapeHtml(r.name) + (r.dropped ? ' <span style="color:var(--red);font-weight:bold;font-size:10px">DROPPED</span>' : '') + '</td>' +
+      '<td style="padding:6px 8px">' + r.wins + '-' + r.losses + (r.ties ? ('-' + r.ties) : '') + '</td>' +
+      '<td style="padding:6px 8px">' + r.score + '</td>' +
+      '<td style="padding:6px 8px">' + (r.owp * 100).toFixed(1) + '%</td>' +
+      '<td style="padding:6px 8px">' + (r.oowp * 100).toFixed(1) + '%</td>' +
+      '</tr>';
+  });
+  html += '</tbody></table>';
+  body.innerHTML = html;
+}
+
+function liveBackToEventFromPlayer() {
+  document.getElementById('live-player-view').style.display = 'none';
+  document.getElementById('live-detail-view').style.display = 'flex';
+}
+
+// Renders one decklist section (Main/Extra/Side) as one tile per physical
+// copy — matches the existing deck-viewer's own renderGrid convention
+// elsewhere in this file (no quantity badges, duplicates shown as repeated
+// tiles) rather than inventing a different convention just for this page.
+function liveRenderDeckSection(passcodes, label) {
+  if (!passcodes || !passcodes.length) return '';
+  let html = '<div style="color:var(--muted);font-size:11px;margin:10px 0 4px">' + label + ' (' + passcodes.length + ')</div>';
+  html += '<div style="display:grid;grid-template-columns:repeat(10,64px);gap:5px;margin-bottom:4px">';
+  passcodes.forEach(pc => {
+    const name = (window._passcodeCache && window._passcodeCache[pc]) || '';
+    const imgId = (window._cardDataCache && window._cardDataCache[pc] && window._cardDataCache[pc].imageId) || pc;
+    html += '<img src="https://images.ygoprodeck.com/images/cards/' + imgId + '.jpg" title="' + _escapeHtml(name || ('#' + pc)) +
+      '" alt="' + _escapeHtml(name || ('#' + pc)) + '" loading="lazy" ' +
+      'style="width:100%;border-radius:3px;display:block;background:var(--card2)" onerror="this.style.opacity=0.3">';
+  });
+  html += '</div>';
+  return html;
+}
+
+async function livePlayerView(discordId) {
+  const event = _liveState.currentEvent;
+  if (!event) return;
+  const p = event.participants && event.participants[discordId];
+  if (!p) return;
+  document.getElementById('live-detail-view').style.display = 'none';
+  document.getElementById('live-player-view').style.display = 'flex';
+  document.getElementById('live-player-title').innerHTML = _escapeHtml(p.kdtPlayerName || p.dbUsername || discordId) +
+    (p.dropped ? ' <span style="color:var(--red);font-weight:bold;font-size:11px">DROPPED</span>' : '');
+  const body = document.getElementById('live-player-body');
+
+  const myMatches = (event.matches || [])
+    .filter(m => m.player1DiscordId === discordId || m.player2DiscordId === discordId)
+    .sort((a, b) => a.round - b.round);
+  let rowsHtml = '';
+  myMatches.forEach(m => {
+    const isP1 = m.player1DiscordId === discordId;
+    const oppId = isP1 ? m.player2DiscordId : m.player1DiscordId;
+    const oppName = oppId ? nameOfLiveParticipant(event, oppId) : null;
+    let result = '<span style="color:var(--muted)">In progress</span>';
+    if (!oppName) result = '<span style="color:var(--muted)">BYE (win)</span>';
+    else if (m.winnerDiscordId) result = m.winnerDiscordId === discordId ? '<span style="color:var(--green)">Win</span>' : '<span style="color:var(--red)">Loss</span>';
+    const replayLink = m.replayId ? ' <a href="https://www.duelingbook.com/replay?id=' + encodeURIComponent(m.replayId) + '" target="_blank" style="color:var(--blue)">▶</a>' : '';
+    rowsHtml += '<tr style="border-bottom:1px solid var(--border)">' +
+      '<td style="padding:6px 8px">' + m.round + '</td>' +
+      '<td style="padding:6px 8px">' + (oppName ? _escapeHtml(oppName) : '—') + '</td>' +
+      '<td style="padding:6px 8px">' + result + replayLink + '</td></tr>';
+  });
+
+  let html = '<div style="margin-bottom:10px;color:var(--muted)">DuelingBook: ' + _escapeHtml(p.dbUsername || '—') + '</div>';
+  html += '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><thead><tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">' +
+    '<th style="padding:6px 8px">Round</th><th style="padding:6px 8px">Opponent</th><th style="padding:6px 8px">Result</th></tr></thead><tbody>' +
+    (rowsHtml || '<tr><td colspan="3" style="padding:10px;color:var(--muted)">No matches yet.</td></tr>') + '</tbody></table>';
+  html += '<div style="font-weight:bold;color:var(--amber);margin-bottom:4px">Decklist' +
+    (p.decklistLegal === false ? ' <span style="color:var(--red);font-size:11px">(flagged illegal)</span>' : '') + '</div>';
+  html += '<div id="live-player-decklist">' + (p.decklistPasscodes ? 'Loading decklist…' : '<span style="color:var(--muted)">No decklist on file.</span>') + '</div>';
+  body.innerHTML = html;
+
+  // decklistPasscodes is {main:[ids], extra:[ids], side:[ids]} — the exact
+  // shape deckLegality.js's checkSubmittedDecklist/parseYdkText produce and
+  // the bot saves verbatim on the participant record.
+  const dl = p.decklistPasscodes;
+  if (!dl) return;
+  const deckDiv = document.getElementById('live-player-decklist');
+  const allIds = [...new Set([...(dl.main || []), ...(dl.extra || []), ...(dl.side || [])])];
+  try {
+    if (allIds.length) await lookupPasscodeNames(allIds);
+  } catch (e) { /* tiles fall back to #id text below — not fatal */ }
+  deckDiv.innerHTML =
+    liveRenderDeckSection(dl.main, 'Main Deck') +
+    liveRenderDeckSection(dl.extra, 'Extra Deck') +
+    liveRenderDeckSection(dl.side, 'Side Deck');
+}
 
 </script>
 </body>

@@ -1,0 +1,195 @@
+// /roundstart — admin-only. Advances a live event to its next round:
+// 1. Imports every reported match's replay from the round just finishing,
+//    IN PARALLEL (src/lib/replayImport.js) — explicit spec: "needs to BE
+//    DONE AS FAST AS FUCK." The reply is deferred immediately so this can
+//    never time out Discord's interaction window even on a slow round.
+// 2. Generates the next round's pairings (Swiss re-pairing by current
+//    standings/tiebreaks, SE/DE bracket advancement, or the next
+//    precomputed Round Robin round).
+// 3. DMs each participant their opponent + DB username (explicit spec).
+// 4. Starts the round timer if timed_rounds.
+'use strict';
+
+const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
+const kdt = require('../lib/kdtApi');
+const pairing = require('../lib/pairing');
+const { importRoundReplays } = require('../lib/replayImport');
+
+const data = new SlashCommandBuilder()
+  .setName('roundstart')
+  .setDescription('Import the previous round\'s replays and start the next round.')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setRequired(true))
+  .addBooleanOption(o => o.setName('force').setDescription('Advance even if not every match from this round has been reported yet'));
+
+function nameOf(participants, id) {
+  if (!id) return null;
+  const p = participants[id];
+  return (p && (p.kdtPlayerName || p.dbUsername)) || `<@${id}>`;
+}
+
+async function execute(interaction) {
+  await interaction.deferReply({ ephemeral: true });
+  const eventId = interaction.options.getString('eventid').trim().toUpperCase();
+  const force = interaction.options.getBoolean('force') || false;
+
+  let event;
+  try {
+    event = await kdt.getLiveEvent(eventId);
+  } catch (e) {
+    return interaction.editReply(`Couldn't find event \`${eventId}\`: ${e.message}`);
+  }
+  if (event.status !== 'live') {
+    return interaction.editReply(`\`${eventId}\` isn't live right now (status: ${event.status}).`);
+  }
+
+  const currentRound = event.currentRound;
+  // `round` is a real stored field on every match (server.js: `round: m.round`
+  // in the create-matches handler) — /eventstart and this command's own
+  // next-round creation both tag every match with the round it belongs to,
+  // so this round's matches are exactly the ones matching currentRound.
+  // Round Robin is the one format where ALL rounds' matches already exist
+  // (created in bulk upfront by /eventstart, since the schedule doesn't
+  // depend on results) — filtering by round still picks out just this one.
+  const allMatches = event.matches || [];
+  const matches = allMatches.filter(m => m.round === currentRound);
+  const unreported = matches.filter(m => m.player2DiscordId !== null && !m.winnerDiscordId);
+
+  if (unreported.length && !force) {
+    return interaction.editReply(
+      `${unreported.length} match(es) from this round haven't been reported yet. Re-run with \`force: true\` to advance anyway, ` +
+      `or wait for: ${unreported.map(m => `${nameOf(event.participants, m.player1DiscordId)} vs ${nameOf(event.participants, m.player2DiscordId)}`).join(', ')}`
+    );
+  }
+
+  // 1. Import this round's replays in parallel.
+  const importResults = await importRoundReplays(eventId, currentRound, matches, event.participants);
+  const okCount = importResults.filter(r => r.status === 'ok').length;
+  const errCount = importResults.filter(r => r.status === 'error').length;
+
+  // 2. Generate next round.
+  const activeParticipantIds = Object.keys(event.participants).filter(id => !event.participants[id].dropped);
+  let nextMatches = [];
+  let eventFinished = false;
+
+  if (event.tournamentType === 'swiss') {
+    if (currentRound >= event.totalRounds) {
+      eventFinished = true;
+    } else {
+      let standings;
+      try { standings = (await kdt.getStandings(eventId)); } catch (e) { standings = null; }
+      if (!standings) return interaction.editReply('Could not fetch current standings to build the next round — try again.');
+      const priorOpponents = new Map();
+      const priorByes = new Set();
+      matches.forEach((m) => {
+        if (!m.player2DiscordId) { priorByes.add(m.player1DiscordId); return; }
+        if (!priorOpponents.has(m.player1DiscordId)) priorOpponents.set(m.player1DiscordId, new Set());
+        if (!priorOpponents.has(m.player2DiscordId)) priorOpponents.set(m.player2DiscordId, new Set());
+        priorOpponents.get(m.player1DiscordId).add(m.player2DiscordId);
+        priorOpponents.get(m.player2DiscordId).add(m.player1DiscordId);
+      });
+      const standingsFiltered = standings.filter(s => activeParticipantIds.includes(s.discordId)).map(s => ({ id: s.discordId, score: s.score }));
+      const { matches: m, bye } = pairing.swissPairings(standingsFiltered, priorOpponents, priorByes);
+      nextMatches = m.map(x => ({ player1DiscordId: x.player1, player2DiscordId: x.player2 }));
+      if (bye) nextMatches.push({ player1DiscordId: bye, player2DiscordId: null });
+    }
+  } else if (event.tournamentType === 'se' || event.tournamentType === 'de') {
+    const prevForBracket = matches.map(m => ({
+      bracketSlot: m.bracketSlot, player1: m.player1DiscordId, player2: m.player2DiscordId, winner: m.winnerDiscordId,
+    }));
+    const advanced = pairing.advanceSeBracket(prevForBracket);
+    if (advanced.length === 1 && advanced[0].player2 === null) {
+      eventFinished = true; // single remaining player with no opponent = champion
+    } else {
+      nextMatches = advanced.map(m => ({ player1DiscordId: m.player1, player2DiscordId: m.player2, bracketSlot: m.bracketSlot }));
+      if (advanced.length === 1) eventFinished = false; // final round — still a real match to play
+    }
+  } else if (event.tournamentType === 'round_robin') {
+    if (currentRound >= event.totalRounds) {
+      eventFinished = true;
+    } else {
+      // /eventstart created every round's matches upfront (tagged with
+      // their real round numbers) since Round Robin's schedule doesn't
+      // depend on results — so the next round's pairings already exist in
+      // event.matches; no need to compute or create anything new here.
+      const already = allMatches.filter(m => m.round === currentRound + 1);
+      if (!already.length) {
+        return interaction.editReply(`Couldn't find round ${currentRound + 1}'s pairings on this event — they should have been created by /eventstart. This needs a look.`);
+      }
+      nextMatches = already.map(m => ({ player1DiscordId: m.player1DiscordId, player2DiscordId: m.player2DiscordId }));
+    }
+  }
+
+  if (eventFinished) {
+    try { await kdt.updateLiveEvent(eventId, { status: 'awaiting_coverage' }); } catch (e) { /* non-fatal */ }
+    const finishNote = (event.tournamentType === 'se' || event.tournamentType === 'de')
+      ? `the bracket is complete — a champion has been decided. Run \`/coverage\` to post final results.`
+      : `run \`/continueTOPcut\` to seed a top cut from standings, or \`/coverage\` if this event doesn't cut.`;
+    return interaction.editReply(
+      `Round ${currentRound} imported (${okCount} replay(s) ok${errCount ? `, ${errCount} failed` : ''}). ` +
+      `**${eventId}** has no more rounds to play — ${finishNote}`
+    );
+  }
+
+  const nextRound = currentRound + 1;
+  try {
+    // Round Robin's next-round matches already exist (created in bulk by
+    // /eventstart) — only Swiss/SE/DE need their freshly-computed pairings
+    // saved as new match records here.
+    if (event.tournamentType !== 'round_robin') {
+      await kdt.createMatches(eventId, nextMatches.map(m => ({ ...m, round: nextRound })));
+    }
+    await kdt.updateLiveEvent(eventId, { currentRound: nextRound });
+  } catch (e) {
+    return interaction.editReply(`Replays imported, but failed to save round ${nextRound}'s pairings: ${e.message}`);
+  }
+
+  // 3. DM each participant their opponent + DB username.
+  const guild = interaction.guild;
+  let dmFailures = 0;
+  await Promise.allSettled(nextMatches.map(async (m) => {
+    for (const [selfId, oppId] of [[m.player1DiscordId, m.player2DiscordId], [m.player2DiscordId, m.player1DiscordId]]) {
+      if (!selfId || !oppId) continue; // bye side has no DM to send
+      const oppP = event.participants[oppId];
+      try {
+        const user = await guild.members.fetch(selfId).then(mem => mem.user);
+        await user.send(`Round ${nextRound} of **${event.name}**: your opponent is **${nameOf(event.participants, oppId)}** (DuelingBook: \`${oppP ? oppP.dbUsername : '?'}\`).`);
+      } catch (e) {
+        dmFailures++;
+      }
+    }
+  }));
+
+  // 4. Post pairings + start timer.
+  const embed = new EmbedBuilder()
+    .setTitle(`Round ${nextRound}${event.totalRounds ? ` of ${event.totalRounds}` : ''} — ${event.name}`)
+    .setDescription(nextMatches.map((m, i) => {
+      const p1 = nameOf(event.participants, m.player1DiscordId);
+      const p2 = nameOf(event.participants, m.player2DiscordId);
+      return p2 ? `**Table ${i + 1}:** ${p1} vs ${p2}` : `**Table ${i + 1}:** ${p1} — **BYE**`;
+    }).join('\n'))
+    .setColor(0xffc24d);
+
+  if (event.mainChatChannelId) {
+    try {
+      const mainChat = await guild.channels.fetch(event.mainChatChannelId);
+      await mainChat.send({
+        content: event.playerRoleId ? `<@&${event.playerRoleId}> Round ${nextRound} pairings are up!` : `Round ${nextRound} pairings are up!`,
+        embeds: [embed],
+      });
+      if (event.timedRounds && event.roundMinutes) {
+        const t = setTimeout(() => {
+          mainChat.send((event.playerRoleId ? `<@&${event.playerRoleId}> ` : '') + `⏰ Time has been called for Round ${nextRound} of **${event.name}**!`).catch(() => {});
+        }, event.roundMinutes * 60 * 1000);
+        if (t.unref) t.unref();
+      }
+    } catch (e) { /* non-fatal — summarized below */ }
+  }
+
+  await interaction.editReply(
+    `Round ${currentRound} imported (${okCount} replay(s) ok${errCount ? `, ${errCount} failed` : ''}). ` +
+    `Round ${nextRound} is live${dmFailures ? ` — couldn't DM ${dmFailures} player(s) (DMs closed?)` : ''}.`
+  );
+}
+
+module.exports = { data, execute };

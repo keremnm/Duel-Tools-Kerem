@@ -86,8 +86,20 @@ function parseYdkText(text) {
 function decodeYdke(code) {
   try {
     const trimmed = String(code || '').trim();
-    if (!trimmed.startsWith('ydke:///')) return null;
-    const inner = trimmed.slice('ydke:///'.length);
+    // The scheme is "ydke://" (two slashes, like any other URI) — NOT a
+    // fixed "ydke:///" (three). A YDKe code often LOOKS like it has three
+    // slashes because the main section's own base64 data frequently
+    // happens to start with "/" (a valid base64 character) right after the
+    // two real scheme slashes. Treating that third "/" as part of a fixed
+    // prefix (confirmed broken against a real test deck: "ydke:///7pZB...")
+    // silently eats one real data character whenever a deck's encoding
+    // starts that way, shifting every subsequent 4-byte group and
+    // corrupting the entire decode into unrelated garbage ids — with no
+    // error thrown, since any 4-byte-aligned garbage still "decodes" to
+    // *some* number. Stripping exactly "ydke://" (7 chars) handles both
+    // cases correctly, whether or not the data itself starts with "/".
+    if (!trimmed.startsWith('ydke://')) return null;
+    const inner = trimmed.slice('ydke://'.length);
     const parts = inner.split('!');
     if (parts.length < 3) return null;
     const decodeSection = (b64) => {

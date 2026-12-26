@@ -1,0 +1,159 @@
+// /eventstart — admin-only. Locks registration, shuffles the registered
+// field 3x (explicit spec: "shuffle the pairings randomly 3 times then the
+// event will start"), generates round 1 (Swiss pairings / SE+DE bracket /
+// Round Robin schedule via src/lib/pairing.js), assigns the EventIDPlayer
+// role to everyone registered, posts pairings to the event's mainchat
+// channel, and — if timed_rounds — starts the round timer.
+//
+// Double Elimination note: this generates round 1 identically to Single
+// Elimination (everyone starts in the winners bracket — round 1 is the same
+// either way). Losers-bracket progression once a player takes their first
+// loss is NOT yet built — that's real additional work (tracking two
+// brackets, not one) flagged separately rather than silently skipped.
+'use strict';
+
+const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
+const kdt = require('../lib/kdtApi');
+const pairing = require('../lib/pairing');
+
+const data = new SlashCommandBuilder()
+  .setName('eventstart')
+  .setDescription('Lock registration and start round 1 of a live tournament.')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setRequired(true));
+
+function pairingsToText(matches, participants) {
+  const nameOf = (id) => id ? ((participants[id] && (participants[id].kdtPlayerName || participants[id].dbUsername)) || `<@${id}>`) : null;
+  return matches.map((m, i) => {
+    const p1 = nameOf(m.player1);
+    const p2 = nameOf(m.player2);
+    return p2 ? `**Table ${i + 1}:** ${p1} vs ${p2}` : `**Table ${i + 1}:** ${p1} — **BYE**`;
+  }).join('\n');
+}
+
+async function assignRoleToAll(guild, discordIds, roleId) {
+  const failures = [];
+  for (const id of discordIds) {
+    try {
+      const member = await guild.members.fetch(id);
+      await member.roles.add(roleId);
+    } catch (e) {
+      failures.push(id);
+    }
+  }
+  return failures;
+}
+
+async function execute(interaction) {
+  await interaction.deferReply({ ephemeral: true });
+  const eventId = interaction.options.getString('eventid').trim().toUpperCase();
+
+  let event;
+  try {
+    event = await kdt.getLiveEvent(eventId);
+  } catch (e) {
+    return interaction.editReply(`Couldn't find event \`${eventId}\`: ${e.message}`);
+  }
+  if (event.status !== 'registration') {
+    return interaction.editReply(`\`${eventId}\` has already been started (status: ${event.status}).`);
+  }
+
+  const discordIds = Object.keys(event.participants || {});
+  if (discordIds.length < 2) {
+    return interaction.editReply(`\`${eventId}\` only has ${discordIds.length} registered player(s) — need at least 2 to start.`);
+  }
+
+  // "shuffle 3 times" — mathematically one good shuffle is as random as
+  // three, but this is what the spec asked for and it costs nothing.
+  let order = discordIds;
+  order = pairing.shuffle(order);
+  order = pairing.shuffle(order);
+  order = pairing.shuffle(order);
+
+  let matches = [];
+  let totalRounds = 1;
+
+  if (event.tournamentType === 'swiss') {
+    totalRounds = pairing.roundCountForAttendance(order.length);
+    const standings = order.map(id => ({ id, score: 0 }));
+    const { matches: m, bye } = pairing.swissPairings(standings, new Map(), new Set());
+    matches = m.map(x => ({ round: 1, player1DiscordId: x.player1, player2DiscordId: x.player2 }));
+    if (bye) matches.push({ round: 1, player1DiscordId: bye, player2DiscordId: null });
+  } else if (event.tournamentType === 'se' || event.tournamentType === 'de') {
+    const bracket = pairing.buildSeBracket(order);
+    totalRounds = Math.log2(pairing.nextPowerOfTwo(order.length));
+    matches = bracket.map((m, i) => ({
+      round: 1, player1DiscordId: m.player1, player2DiscordId: m.player2, bracketSlot: i,
+    }));
+  } else if (event.tournamentType === 'round_robin') {
+    // Round Robin's full schedule is deterministic from the player list
+    // alone (not from results, unlike Swiss/SE), so it's generated ONCE
+    // here and every round's matches are created upfront, each tagged with
+    // its real round number — /roundstart then just advances currentRound
+    // and reads the already-existing matches for the next round, rather
+    // than needing the schedule persisted anywhere separately.
+    const schedule = pairing.buildRoundRobinSchedule(order);
+    totalRounds = schedule.length;
+    matches = schedule.flatMap((roundPairs, i) =>
+      roundPairs.map(([a, b]) => ({ round: i + 1, player1DiscordId: a, player2DiscordId: b }))
+    );
+  } else {
+    return interaction.editReply(`Unknown tournament type "${event.tournamentType}".`);
+  }
+
+  try {
+    await kdt.createMatches(eventId, matches);
+    // 'live' matches server.js's own documented status vocabulary
+    // (registration | live | finished — see the live-events section header
+    // comment) — the website's live-event UI will key its LIVE badge off
+    // this exact string, so every bot command needs to agree on it.
+    await kdt.updateLiveEvent(eventId, { status: 'live', currentRound: 1, totalRounds });
+  } catch (e) {
+    return interaction.editReply(`Failed to save round 1 to KDT: ${e.message}`);
+  }
+
+  const guild = interaction.guild;
+  let roleFailures = [];
+  if (event.playerRoleId) {
+    roleFailures = await assignRoleToAll(guild, discordIds, event.playerRoleId);
+  }
+
+  const embed = new EmbedBuilder()
+    .setTitle(`🏁 ${event.name} — Round 1`)
+    .setDescription(pairingsToText(matches, event.participants))
+    .setColor(0xffc24d);
+  if (event.timedRounds) {
+    embed.addFields({ name: 'Round length', value: `${event.roundMinutes} minutes`, inline: true });
+  }
+
+  let postedPairings = false;
+  if (event.mainChatChannelId) {
+    try {
+      const mainChat = await guild.channels.fetch(event.mainChatChannelId);
+      await mainChat.send({
+        content: event.playerRoleId ? `<@&${event.playerRoleId}> Round 1 pairings are up!` : 'Round 1 pairings are up!',
+        embeds: [embed],
+      });
+      postedPairings = true;
+
+      if (event.timedRounds && event.roundMinutes) {
+        const ms = event.roundMinutes * 60 * 1000;
+        const t = setTimeout(() => {
+          mainChat.send(
+            (event.playerRoleId ? `<@&${event.playerRoleId}> ` : '') + `⏰ Time has been called for Round 1 of **${event.name}**!`
+          ).catch(() => {});
+        }, ms);
+        if (t.unref) t.unref();
+      }
+    } catch (e) {
+      postedPairings = false;
+    }
+  }
+
+  let reply = `**${eventId}** started — Round 1 of ${totalRounds} is live.`;
+  if (!postedPairings) reply += '\n(Could not post pairings to the mainchat channel — post them manually.)';
+  if (roleFailures.length) reply += `\nCouldn't assign the player role to: ${roleFailures.map(id => `<@${id}>`).join(', ')}`;
+  await interaction.editReply(reply);
+}
+
+module.exports = { data, execute };
