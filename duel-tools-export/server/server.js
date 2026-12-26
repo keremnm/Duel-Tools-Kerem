@@ -197,7 +197,7 @@ let _pgBatchesLoaded = false;
 // 50,000 ids is well under 1MB serialized), so — unlike replayCache, whose
 // 2026-11 incident is the cautionary tale (see "NOT bulk-loaded anymore"
 // below) — this is safe to load/save as an ordinary whole-array key.
-let db = { batches: {}, players: {}, users: {}, gfwl: {}, eventDates: {}, replayCache: {}, overrides: {}, _changeLog: [], events: {}, emptyReplayIds: [] };
+let db = { batches: {}, players: {}, users: {}, gfwl: {}, eventDates: {}, replayCache: {}, overrides: {}, _changeLog: [], events: {}, emptyReplayIds: [], liveEvents: {} };
 
 // ── KNOWN_EVENT_DATES — authoritative Month/Year (+ expected replay count)
 // for a fixed roster of German Goat events, handed over directly by the
@@ -565,6 +565,7 @@ async function connectPostgres() {
   if (!db.overrides) db.overrides = {};
   if (!db._changeLog) db._changeLog = [];
   if (!db.events) db.events = {};
+  if (!db.liveEvents) db.liveEvents = {};
   // Handle PG client-level errors (e.g. connection dropped by server)
   // Without this, 'error' events on the pg client crash Node
   client.on('error', (err) => {
@@ -722,6 +723,7 @@ function loadFileDB() {
       if (!db.elo) db.elo = {};
       if (!db.eloAllTime) db.eloAllTime = {};
       if (!db.prepNotes) db.prepNotes = [];
+      if (!db.liveEvents) db.liveEvents = {};
     }
   } catch(e) { console.error('File DB load error:', e.message); }
 }
@@ -738,7 +740,7 @@ function loadFileDB() {
 // change to player aliases/teams was silently never persisted again.
 // Always-save-everything is simpler and can't silently drop data — these
 // four keys are small enough that resaving all of them every time is cheap.
-const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','eloAllTime','prepNotes'];
+const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','eloAllTime','prepNotes','liveEvents'];
 const _dirtyKeys = new Set(_ALWAYS_SAVE_KEYS);
 
 // Guards POST /api/events/backfill against being kicked off twice at once.
@@ -1300,7 +1302,14 @@ function verifyToken(token) {
     if (!user) return null;
     // If user has an activeSessionId, the token's sessionId must match.
     // A mismatch means someone logged in elsewhere and kicked this session.
-    if (user.activeSessionId && sessionId && user.activeSessionId !== sessionId) {
+    // 2026-12-25, explicit request ("admins should be allowed multiple
+    // logins"): admin accounts are exempt from the single-session kick —
+    // needed so a dedicated service account (e.g. the Discord bot's own
+    // KDT login) can stay signed in indefinitely without a human admin
+    // logging into their own account elsewhere silently invalidating it,
+    // and vice versa. Every other role keeps the original one-session
+    // behavior unchanged.
+    if (user.role !== 'admin' && user.activeSessionId && sessionId && user.activeSessionId !== sessionId) {
       return null; // session was superseded — treat as logged out
     }
     return user;
@@ -3601,11 +3610,29 @@ const server = http.createServer(async (req, res) => {
   if (parts[0]==='auth' && parts[1]==='login' && method==='POST') {
     return readBody(req, async data => {
       try {
-      const email = (data.email||'').toLowerCase().trim();
-      const pw    = (data.password||'').trim();
-      if (!email || !pw) return json(res, 400, { error: 'Email and password required' });
-      const user = Object.values(db.users).find(u => u.email === email);
-      if (!user || user.password !== hashPassword(pw)) return json(res, 401, { error: 'Invalid email or password' });
+      // 2026-12-25, explicit request ("for sign in allow username or email"):
+      // the login field now accepts either. An "@" in the submitted value is
+      // treated as an email (unchanged behavior, exact match on user.email);
+      // anything else is matched against user.name instead (case-insensitive
+      // — name isn't normalized to lowercase at signup like email is). Since
+      // signup never enforced name uniqueness (only email), more than one
+      // account could share a display name — if a username match is
+      // ambiguous (2+ accounts), this deliberately fails the same as a
+      // not-found login rather than guessing which account was meant; that
+      // account's owner can still always sign in with their email.
+      const loginField = (data.email||'').trim();
+      const pw = (data.password||'').trim();
+      if (!loginField || !pw) return json(res, 400, { error: 'Username/email and password required' });
+      let user;
+      if (loginField.includes('@')) {
+        const email = loginField.toLowerCase();
+        user = Object.values(db.users).find(u => u.email === email);
+      } else {
+        const uname = loginField.toLowerCase();
+        const matches = Object.values(db.users).filter(u => (u.name||'').toLowerCase() === uname);
+        user = matches.length === 1 ? matches[0] : null;
+      }
+      if (!user || user.password !== hashPassword(pw)) return json(res, 401, { error: 'Invalid username/email or password' });
       if (!user.approved) return json(res, 403, { error: 'Account pending approval. Contact the admin.' });
       const sessionId = crypto.randomUUID();
       const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
@@ -3623,7 +3650,7 @@ const server = http.createServer(async (req, res) => {
       const token = makeToken(user.id, sessionId);
       setAuthCookie(res, token);
       console.log('[Auth] Login:', user.email, '('+user.role+')', 'from', ip);
-      return json(res, 200, { token, role: user.role, email: user.email, name: user.name||email.split('@')[0] });
+      return json(res, 200, { token, role: user.role, email: user.email, name: user.name||user.email.split('@')[0] });
       } catch(e) {
         console.error('[Auth] Login error:', e.message, e.stack);
         return json(res, 500, { error: 'Login error: ' + e.message });
@@ -5796,6 +5823,236 @@ const server = http.createServer(async (req, res) => {
   if (parts[0]==='events' && parts[1]==='backfill' && parts[2]==='status' && method==='GET') {
     if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
     return json(res, 200, { running: _eventsBackfillRunning });
+  }
+
+  // Standard Swiss tie-break math: match-win percentage (MWP) floored at 1/3
+  // (so dropping/losing on purpose can't drag an opponent's own tie-breaks
+  // down below what a min-effort player would score) — a bye counts as a win
+  // for the player who received it but isn't a real opponent for anyone
+  // else's OWP/OOWP. Works fine for SE/DE/Round Robin too (OWP/OOWP just
+  // won't be the primary sort key the UI uses for those formats).
+  function computeLiveEventStandings(evt) {
+    const pIds = Object.keys(evt.participants);
+    const stats = {};
+    pIds.forEach(id => { stats[id] = { wins: 0, losses: 0, ties: 0, opponents: [] }; });
+
+    for (const m of evt.matches) {
+      if (!m.player1DiscordId) continue;
+      if (!m.player2DiscordId) { // bye
+        if (stats[m.player1DiscordId]) stats[m.player1DiscordId].wins++;
+        continue;
+      }
+      if (stats[m.player1DiscordId]) stats[m.player1DiscordId].opponents.push(m.player2DiscordId);
+      if (stats[m.player2DiscordId]) stats[m.player2DiscordId].opponents.push(m.player1DiscordId);
+      if (!m.winnerDiscordId) continue; // not yet reported — doesn't count toward W/L yet
+      if (stats[m.winnerDiscordId]) stats[m.winnerDiscordId].wins++;
+      if (stats[m.loserDiscordId]) stats[m.loserDiscordId].losses++;
+    }
+
+    const mwp = (id) => {
+      const s = stats[id];
+      if (!s) return 1 / 3;
+      const played = s.wins + s.losses + s.ties;
+      if (!played) return 1 / 3;
+      return Math.max((s.wins + s.ties * 0.5) / played, 1 / 3);
+    };
+
+    const owp = {};
+    pIds.forEach((id) => {
+      const opps = stats[id].opponents;
+      owp[id] = opps.length ? opps.reduce((sum, o) => sum + mwp(o), 0) / opps.length : 0;
+    });
+
+    const oowp = {};
+    pIds.forEach((id) => {
+      const opps = stats[id].opponents;
+      oowp[id] = opps.length ? opps.reduce((sum, o) => sum + (owp[o] || 0), 0) / opps.length : 0;
+    });
+
+    const rows = pIds.map((id) => {
+      const p = evt.participants[id];
+      const s = stats[id];
+      return {
+        discordId: id, name: p.kdtPlayerName || p.dbUsername, dropped: p.dropped,
+        score: s.wins + s.ties * 0.5, wins: s.wins, losses: s.losses, ties: s.ties,
+        owp: owp[id], oowp: oowp[id],
+      };
+    });
+    rows.sort((a, b) => b.score - a.score || b.owp - a.owp || b.oowp - a.oowp);
+    rows.forEach((r, i) => { r.rank = i + 1; });
+    return rows;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // LIVE EVENTS — Discord tournament bot support. 2026-12-25, explicit
+  // design decision: this data lives HERE in server.js's own store
+  // (db.liveEvents, same pattern as db.gfwl), not in a separate database the
+  // bot owns — chosen specifically so that once a tournament finishes
+  // (/coverage), its EventID is already just a normal KDT event tag and
+  // nothing needs to be migrated/imported from anywhere else. The bot is a
+  // thin client against these endpoints, using a dedicated admin account's
+  // token (KDT_ADMIN_TOKEN) — see discord-bot/README.md for the full picture.
+  // Reads are public (same convention as GFWL — the site's Live Events/
+  // bracket page needs to show this to every visitor); writes require admin.
+  // ══════════════════════════════════════════════════════════════════════
+
+  if (parts[0]==='live-events' && !parts[1] && method==='GET') {
+    // Summary list only (no participants/matches payload) — enough for the
+    // Events tab's LIVE/ACTIVE badges and /destroy's "pick one" list.
+    const list = Object.values(db.liveEvents).map(e => ({
+      eventId: e.eventId, name: e.name, format: e.format, tournamentType: e.tournamentType,
+      status: e.status, currentRound: e.currentRound, totalRounds: e.totalRounds, startAt: e.startAt,
+    }));
+    return json(res, 200, list);
+  }
+
+  if (parts[0]==='live-events' && !parts[1] && method==='POST') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    return readBody(req, async data => {
+      const eventId = (data.eventId||'').trim();
+      if (!eventId) return json(res, 400, { error:'eventId required' });
+      if (db.liveEvents[eventId]) return json(res, 409, { error:'An event with that EventID already exists.' });
+      if (!['swiss','se','de','round_robin'].includes(data.tournamentType)) {
+        return json(res, 400, { error:'tournamentType must be one of: swiss, se, de, round_robin' });
+      }
+      db.liveEvents[eventId] = {
+        eventId, name: (data.name||eventId).trim(), format: (data.format||'GOAT').trim(),
+        tournamentType: data.tournamentType,
+        timedRounds: !!data.timedRounds, roundMinutes: data.roundMinutes || null,
+        startAt: data.startAt || null,
+        status: 'registration', // registration | live | finished
+        currentRound: 0, totalRounds: null,
+        categoryChannelId: data.categoryChannelId || null,
+        mainChatChannelId: data.mainChatChannelId || null,
+        judgeCallChannelId: data.judgeCallChannelId || null,
+        botCommandsChannelId: data.botCommandsChannelId || null,
+        playerRoleId: data.playerRoleId || null,
+        participants: {},   // keyed by discordId
+        matches: [],        // [{id, round, player1DiscordId, player2DiscordId, winnerDiscordId, loserDiscordId, replayId, replayUrl, reportedLossAt, reportedWinAt, bracketSlot}]
+        createdAt: Date.now(),
+      };
+      await saveDB('liveEvents');
+      return json(res, 201, db.liveEvents[eventId]);
+    });
+  }
+
+  if (parts[0]==='live-events' && parts[1] && !parts[2] && method==='GET') {
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    return json(res, 200, { ...evt, standings: computeLiveEventStandings(evt) });
+  }
+
+  if (parts[0]==='live-events' && parts[1] && !parts[2] && method==='PATCH') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    return readBody(req, async data => {
+      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt'];
+      for (const k of patchable) if (data[k] !== undefined) evt[k] = data[k];
+      await saveDB('liveEvents');
+      return json(res, 200, evt);
+    });
+  }
+
+  if (parts[0]==='live-events' && parts[1] && !parts[2] && method==='DELETE') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    if (!db.liveEvents[parts[1]]) return json(res, 404, { error:'No such event' });
+    delete db.liveEvents[parts[1]];
+    await saveDB('liveEvents');
+    return json(res, 200, { ok:true });
+  }
+
+  // ── Participants ─────────────────────────────────────────────────────────
+  if (parts[0]==='live-events' && parts[1] && parts[2]==='participants' && !parts[3] && method==='POST') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    return readBody(req, async data => {
+      const discordId = (data.discordId||'').trim();
+      if (!discordId || !data.dbUsername) return json(res, 400, { error:'discordId and dbUsername required' });
+      evt.participants[discordId] = {
+        discordId, dbUsername: data.dbUsername, kdtPlayerName: data.kdtPlayerName || null,
+        formatConfirmed: !!data.formatConfirmed,
+        decklistSource: data.decklistSource || null, decklistPasscodes: data.decklistPasscodes || null,
+        decklistLegal: data.decklistLegal != null ? !!data.decklistLegal : null,
+        dropped: false, droppedAt: null,
+        registeredAt: Date.now(),
+      };
+      await saveDB('liveEvents');
+      return json(res, 201, evt.participants[discordId]);
+    });
+  }
+
+  if (parts[0]==='live-events' && parts[1] && parts[2]==='participants' && parts[3] && method==='PATCH') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    const p = evt.participants[parts[3]];
+    if (!p) return json(res, 404, { error:'No such participant' });
+    return readBody(req, async data => {
+      const patchable = ['dbUsername','kdtPlayerName','formatConfirmed','decklistSource','decklistPasscodes','decklistLegal'];
+      for (const k of patchable) if (data[k] !== undefined) p[k] = data[k];
+      if (data.dropped === true && !p.dropped) { p.dropped = true; p.droppedAt = Date.now(); }
+      if (data.dropped === false && p.dropped) { p.dropped = false; p.droppedAt = null; }
+      await saveDB('liveEvents');
+      return json(res, 200, p);
+    });
+  }
+
+  // ── Matches / pairings ───────────────────────────────────────────────────
+  // Bulk-create — one call per round-start with every pairing for that round
+  // (including a bye, player2DiscordId:null).
+  if (parts[0]==='live-events' && parts[1] && parts[2]==='matches' && !parts[3] && method==='POST') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    return readBody(req, async data => {
+      const incoming = Array.isArray(data.matches) ? data.matches : [];
+      const created = incoming.map(m => {
+        const id = crypto.randomUUID();
+        const rec = {
+          id, round: m.round, player1DiscordId: m.player1DiscordId || null,
+          player2DiscordId: m.player2DiscordId || null, // null = bye
+          winnerDiscordId: null, loserDiscordId: null,
+          replayId: null, replayUrl: null,
+          reportedLossAt: null, reportedWinAt: null,
+          bracketSlot: m.bracketSlot || null,
+          createdAt: Date.now(),
+        };
+        evt.matches.push(rec);
+        return rec;
+      });
+      await saveDB('liveEvents');
+      return json(res, 201, created);
+    });
+  }
+
+  if (parts[0]==='live-events' && parts[1] && parts[2]==='matches' && parts[3] && method==='PATCH') {
+    if (!isAdmin(req)) return json(res, 403, { error:'Admin only' });
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    const m = evt.matches.find(x => x.id === parts[3]);
+    if (!m) return json(res, 404, { error:'No such match' });
+    return readBody(req, async data => {
+      // Enforce "/loss before /won" at the data layer too, not just in the
+      // bot's own command handler — a loser's report must exist before a
+      // winner's report is accepted for the SAME match.
+      if (data.winnerDiscordId && !m.reportedLossAt) {
+        return json(res, 409, { error:'The loser must report with /loss before the winner can report with /won.' });
+      }
+      const patchable = ['winnerDiscordId','loserDiscordId','replayId','replayUrl'];
+      for (const k of patchable) if (data[k] !== undefined) m[k] = data[k];
+      if (data.reportedLoss === true) m.reportedLossAt = Date.now();
+      if (data.reportedWin === true) m.reportedWinAt = Date.now();
+      await saveDB('liveEvents');
+      return json(res, 200, m);
+    });
+  }
+
+  if (parts[0]==='live-events' && parts[1] && parts[2]==='standings' && method==='GET') {
+    const evt = db.liveEvents[parts[1]];
+    if (!evt) return json(res, 404, { error:'No such event' });
+    return json(res, 200, computeLiveEventStandings(evt));
   }
 
   // ── POST /api/gfwl/:season/bulk-import — import full season teams+schedule ──
