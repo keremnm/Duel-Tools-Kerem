@@ -50,7 +50,29 @@ async function handleDirectMessage(message, client) {
   if (!session) return; // not something we're waiting on — ignore silently
   scheduleTimeout(userId);
 
-  const text = message.content.trim();
+  let text = message.content.trim();
+
+  // A decklist is often sent as an actual uploaded .ydk/.txt file rather than
+  // pasted as message text -- user request 2026-12-26: "i sent a ydk file
+  // and it couldn't accept that, it should be able to." Discord puts an
+  // uploaded file's content in message.attachments, not message.content, so
+  // without this the bot saw an empty message at the decklist step and told
+  // the player to "send the decklist as text" even though they'd just sent
+  // exactly that, as a file. Only matters at the decklist step -- the
+  // username/confirm steps are always short plain replies, never a file.
+  // Prefers the attachment over any typed caption when both are present,
+  // since a caption alongside a real decklist file isn't itself a decklist.
+  if (session.step === 'await_decklist' && message.attachments.size > 0) {
+    const attachment = message.attachments.first();
+    try {
+      const res = await fetch(attachment.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      text = (await res.text()).trim();
+    } catch (e) {
+      await message.channel.send(`Couldn't download that file: ${e.message}. Try pasting the decklist as text instead.`);
+      return;
+    }
+  }
 
   try {
     if (session.step === 'await_username') {

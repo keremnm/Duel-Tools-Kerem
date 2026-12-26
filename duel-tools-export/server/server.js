@@ -493,7 +493,7 @@ async function connectPostgres() {
   // reconnect-triggered stall with no loss of correctness.
   if (!_pgEverLoaded) {
     try {
-      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','eloAllTime','prepNotes')");
+      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','eloAllTime','prepNotes','liveEvents')");
       for (const row of res.rows) { db[row.key] = row.value; }
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
       // ELO ratings (2026-12-20) — { [year]: { [lowerPlayerKey]: {name, rating, startRating, matches, rank} } }.
@@ -5953,7 +5953,25 @@ const server = http.createServer(async (req, res) => {
   if (parts[0]==='live-events' && parts[1] && !parts[2] && method==='GET') {
     const evt = db.liveEvents[parts[1]];
     if (!evt) return json(res, 404, { error:'No such event' });
-    return json(res, 200, { ...evt, standings: computeLiveEventStandings(evt) });
+    // Decklists are only public once the event is actually finished
+    // (/coverage) -- user request 2026-12-26: "decklists... should not be
+    // public until after the event is /coverage". Before that, this read
+    // stays public (same convention as the rest of this endpoint — the
+    // site's Live Events page needs to show pairings/standings/who's
+    // registered to every visitor) but strips decklistSource/
+    // decklistPasscodes from each participant, since those are the actual
+    // card contents an opponent could otherwise look up before ever playing
+    // you. decklistLegal (a plain yes/no, not the list itself) stays visible
+    // either way. Admins (including the bot's own KDT_ADMIN_TOKEN account)
+    // always get the real decklist, since judges/admins need it during the
+    // event to adjudicate.
+    const redact = evt.status !== 'finished' && !isAdmin(req);
+    const participants = redact
+      ? Object.fromEntries(Object.entries(evt.participants).map(
+          ([id, p]) => [id, { ...p, decklistSource: null, decklistPasscodes: null }]
+        ))
+      : evt.participants;
+    return json(res, 200, { ...evt, participants, standings: computeLiveEventStandings(evt) });
   }
 
   if (parts[0]==='live-events' && parts[1] && !parts[2] && method==='PATCH') {

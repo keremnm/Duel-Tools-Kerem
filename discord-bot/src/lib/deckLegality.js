@@ -230,7 +230,10 @@ async function checkSubmittedDecklist(input, formatKey, kdtApiBase) {
   let passcodes = null;
   let source = null;
 
-  if (raw.startsWith('ydke:///')) {
+  if (raw.startsWith('ydke://')) {
+    // Two slashes, not three -- see decodeYdke()'s own comment above for why
+    // requiring "ydke:///" here would silently reject/misroute any valid
+    // code whose main-section data doesn't happen to start with "/".
     passcodes = decodeYdke(raw);
     source = 'ydke';
     if (!passcodes) {
