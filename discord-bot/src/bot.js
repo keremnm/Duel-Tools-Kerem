@@ -98,6 +98,27 @@ client.on('interactionCreate', async (interaction) => {
         await interaction.reply(payload).catch(() => {});
       }
     }
+    return;
+  }
+
+  // Dropdown picker steps (e.g. /create's date/time/round-length selects
+  // after its modal). Same "<commandName>:..." customId convention as
+  // modals above.
+  if (interaction.isStringSelectMenu()) {
+    const commandName = interaction.customId.split(':')[0];
+    const command = client.commands.get(commandName);
+    if (!command || !command.handleSelectMenu) return;
+    try {
+      await command.handleSelectMenu(interaction, client);
+    } catch (e) {
+      console.error(`[select:${interaction.customId}] failed:`, e);
+      const payload = { content: `Something went wrong: ${e.message}`, ephemeral: true };
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(payload).catch(() => {});
+      } else {
+        await interaction.reply(payload).catch(() => {});
+      }
+    }
   }
 });
 
