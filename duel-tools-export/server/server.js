@@ -5839,16 +5839,34 @@ const server = http.createServer(async (req, res) => {
   function computeLiveEventStandings(evt) {
     const pIds = Object.keys(evt.participants);
     const stats = {};
-    pIds.forEach(id => { stats[id] = { wins: 0, losses: 0, ties: 0, opponents: [], lastLossRound: -Infinity }; });
+    pIds.forEach(id => { stats[id] = { wins: 0, losses: 0, ties: 0, byeWins: 0, opponents: [], lastLossRound: -Infinity }; });
 
     for (const m of evt.matches) {
       if (!m.player1DiscordId) continue;
       if (!m.player2DiscordId) { // bye
-        if (stats[m.player1DiscordId]) stats[m.player1DiscordId].wins++;
+        // User correction 2026-12-26: "Byes shouldnt count here as 1-0" — a
+        // bye still earns full match points for ranking/pairing purposes
+        // (standard Swiss convention; see byeWins folded into `score` below)
+        // so a player isn't penalized for a pairing they had no control
+        // over, but it's not a REAL match result, so it's kept out of the
+        // wins/losses the Standings table's "Record" column displays —
+        // tracked separately here instead of incrementing `wins` directly.
+        if (stats[m.player1DiscordId]) stats[m.player1DiscordId].byeWins++;
         continue;
       }
       if (stats[m.player1DiscordId]) stats[m.player1DiscordId].opponents.push(m.player2DiscordId);
       if (stats[m.player2DiscordId]) stats[m.player2DiscordId].opponents.push(m.player1DiscordId);
+      // /doublematchloss — both players failed to schedule/play, so both get
+      // a loss and nobody gets a win (opponents are still recorded above,
+      // same as any other decided match, so OWP/OOWP stay accurate).
+      if (m.doubleLoss) {
+        [m.player1DiscordId, m.player2DiscordId].forEach(id => {
+          if (!stats[id]) return;
+          stats[id].losses++;
+          if (typeof m.round === 'number' && m.round > stats[id].lastLossRound) stats[id].lastLossRound = m.round;
+        });
+        continue;
+      }
       if (!m.winnerDiscordId) continue; // not yet reported — doesn't count toward W/L yet
       if (stats[m.winnerDiscordId]) stats[m.winnerDiscordId].wins++;
       if (stats[m.loserDiscordId]) {
@@ -5866,9 +5884,12 @@ const server = http.createServer(async (req, res) => {
     const mwp = (id) => {
       const s = stats[id];
       if (!s) return 1 / 3;
-      const played = s.wins + s.losses + s.ties;
+      // byeWins still counts as a win-equivalent HERE (and in `score` below)
+      // for ranking/tiebreaker purposes — only the Standings table's visible
+      // Record column excludes it (see the bye-handling comment above).
+      const played = s.wins + s.byeWins + s.losses + s.ties;
       if (!played) return 1 / 3;
-      return Math.max((s.wins + s.ties * 0.5) / played, 1 / 3);
+      return Math.max((s.wins + s.byeWins + s.ties * 0.5) / played, 1 / 3);
     };
 
     const owp = {};
@@ -5888,7 +5909,10 @@ const server = http.createServer(async (req, res) => {
       const s = stats[id];
       return {
         discordId: id, name: p.kdtPlayerName || p.dbUsername, dropped: p.dropped,
-        score: s.wins + s.ties * 0.5, wins: s.wins, losses: s.losses, ties: s.ties,
+        // score keeps crediting a bye as a full win for ranking purposes
+        // (standard Swiss convention); wins/losses (the Record column) are
+        // real matches only — see the bye-handling comment above.
+        score: s.wins + s.byeWins + s.ties * 0.5, wins: s.wins, losses: s.losses, ties: s.ties, byeWins: s.byeWins,
         owp: owp[id], oowp: oowp[id], lastLossRound: s.lastLossRound,
       };
     });
@@ -6072,10 +6096,24 @@ const server = http.createServer(async (req, res) => {
       if (data.winnerDiscordId && !m.reportedLossAt) {
         return json(res, 409, { error:'The loser must report with /loss before the winner can report with /won.' });
       }
-      const patchable = ['winnerDiscordId','loserDiscordId','replayId','replayUrl'];
+      // 'parsed' is the small, trimmed per-match scrape summary the Live
+      // Events page computes client-side once (loadReplay()+parseMatch(),
+      // the same machinery the Replay Scraper page uses) and saves back here
+      // so nobody else ever has to re-fetch/re-parse that same replay again
+      // — per explicit instruction: "it shouldnt need you to scrape the
+      // replay... once a player adds that replay to the bot kdt should
+      // scrape and save it here." Deliberately NOT the full raw play-by-play
+      // (that stays fetchable from DuelingBook by replayId on demand) —
+      // keeping this small avoids repeating the JSONB-size problem that
+      // already forced batches/replays into their own normalized table.
+      // 'doubleLoss' backs /doublematchloss — both players failed to
+      // schedule/play, so neither gets a winnerDiscordId; computeLiveEventStandings
+      // and /roundstart's "unreported match" check both treat it as resolved.
+      const patchable = ['winnerDiscordId','loserDiscordId','replayId','replayUrl','parsed','doubleLoss'];
       for (const k of patchable) if (data[k] !== undefined) m[k] = data[k];
       if (data.reportedLoss === true) m.reportedLossAt = Date.now();
       if (data.reportedWin === true) m.reportedWinAt = Date.now();
+      if (data.doubleLoss === true) m.doubleLossAt = Date.now();
       await saveDB('liveEvents');
       return json(res, 200, m);
     });

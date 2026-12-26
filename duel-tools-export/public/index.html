@@ -49993,14 +49993,16 @@ function _liveMatchCardHtml(event, m, matchNum) {
   const row = (discordId, name, obj, isWinner) => {
     if (!discordId) return '';
     const dropped = obj && obj.dropped;
+    const scorePill = m.doubleLoss
+      ? '<span style="flex-shrink:0;min-width:18px;text-align:center;font-weight:bold;font-size:11px;padding:2px 7px;border-radius:4px;background:var(--red);color:#fff">L</span>'
+      : '<span id="live-mscore-' + m.id + '-' + discordId + '" style="flex-shrink:0;min-width:18px;text-align:center;font-weight:bold;font-size:11px;padding:2px 7px;border-radius:4px;background:var(--border);color:var(--muted)"></span>';
     return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px' +
       (isWinner ? ';background:rgba(255,191,0,.07)' : '') + '">' +
       '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
       '<span style="cursor:pointer' + (dropped ? ';color:var(--muted);text-decoration:line-through' : '') + '" onclick="livePlayerView(\'' + discordId + '\')">' + _escapeHtml(name) + '</span>' +
       (dropped ? ' <span style="color:var(--red);font-weight:bold;font-size:9px">DROPPED</span>' : '') +
       ' <span class="live-dt-' + discordId + '" style="display:none;font-size:9px;color:var(--blue);border:1px solid var(--blue);border-radius:3px;padding:0 5px;margin-left:4px;white-space:nowrap"></span>' +
-      '</span>' +
-      '<span id="live-mscore-' + m.id + '-' + discordId + '" style="flex-shrink:0;min-width:18px;text-align:center;font-weight:bold;font-size:11px;padding:2px 7px;border-radius:4px;background:var(--border);color:var(--muted)"></span>' +
+      '</span>' + scorePill +
       '</div>';
   };
 
@@ -50016,7 +50018,9 @@ function _liveMatchCardHtml(event, m, matchNum) {
       row(m.player2DiscordId, p2Name, p2Obj, p2Win);
   }
 
-  const replayLink = m.replayId
+  const replayLink = m.doubleLoss
+    ? '<span style="color:var(--red);font-size:9px;font-weight:bold">⚠ double loss</span>'
+    : m.replayId
     ? '<a href="https://www.duelingbook.com/replay?id=' + encodeURIComponent(m.replayId) + '" target="_blank" style="color:var(--blue);font-size:9px;text-decoration:none">▶ replay</a>'
     : '<span style="color:var(--muted);font-size:9px">in progress</span>';
 
@@ -50122,12 +50126,30 @@ async function liveOpenPlayerScrape(discordId) {
 // Replay Scraper's own Merged Decklist panel: header (deck-type badge +
 // matchup dropdown + YDK download) above a merged card grid (left) and a
 // replay list (right), each row expandable into a per-game card breakdown.
-function liveRenderScrapeModal(modal, playerName, recs, matchupFilter) {
+// Swaps a rec's "mine"/"opp" orientation (card pools AND the per-game
+// breakdown) — the SAME transform liveRecForPlayer already applies when
+// DuelingBook's raw player1/player2 doesn't match the target player, reused
+// here to let the modal show the OPPONENT's merged decklist on demand
+// ("you should be able to look at the opponents deck list as well here")
+// without needing a second, parallel copy of the merge/classify/G-label
+// logic — everything downstream (classifyFromCards, _scraperMergedGameLabel,
+// mergeCardsFromMatches) just sees a normally-shaped rec either way.
+function liveSwapRecSide(rec) {
+  return {
+    ...rec, allMine: rec.allOpp, allOpp: rec.allMine,
+    myW: rec.oppW, oppW: rec.myW,
+    games: (rec.games || []).map(g => ({ ...g, mine: g.opp, opp: g.mine })),
+  };
+}
+
+function liveRenderScrapeModal(modal, playerName, recs, matchupFilter, side) {
+  side = side === 'opp' ? 'opp' : 'mine';
   const oppDc = (rec) => { const c = classifyFromCards(rec.allOpp || []); return c ? c.dc : 'Unknown'; };
   const filtered = matchupFilter ? recs.filter(r => oppDc(r) === matchupFilter) : recs;
+  const viewRecs = side === 'opp' ? filtered.map(liveSwapRecSide) : filtered;
 
   const combined = {};
-  filtered.forEach(r => (r.allMine || []).forEach(c => {
+  viewRecs.forEach(r => (r.allMine || []).forEach(c => {
     if (!combined[c.name] || c.raw > combined[c.name].raw) combined[c.name] = { ...c };
   }));
   const cards = Object.values(combined);
@@ -50137,9 +50159,13 @@ function liveRenderScrapeModal(modal, playerName, recs, matchupFilter) {
 
   // Matchup dropdown options built from the FULL (unfiltered) rec set so
   // switching matchups never makes the other matchups disappear from it.
+  // Matchup filtering is always "the opponent played X" regardless of which
+  // side's decklist is currently being viewed.
   const oppTypeCounts = {};
   recs.forEach(r => { const dc = oppDc(r); oppTypeCounts[dc] = (oppTypeCounts[dc] || 0) + 1; });
   const matchupOptions = Object.keys(oppTypeCounts).sort((a, b) => oppTypeCounts[b] - oppTypeCounts[a]);
+
+  const sideBtn = (val, label) => `<button class="live-scrape-side-btn" data-side="${val}" style="background:${side === val ? 'var(--amber)' : 'var(--card2)'};color:${side === val ? '#050508' : 'var(--text)'};border:1px solid var(--border);border-radius:5px 0 0 5px;padding:5px 12px;font-family:monospace;font-size:11px;cursor:pointer">${label}</button>`;
 
   modal.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border)">
@@ -50153,6 +50179,10 @@ function liveRenderScrapeModal(modal, playerName, recs, matchupFilter) {
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:10px;padding:10px 20px;border-bottom:1px solid var(--border)">
+      <div style="display:flex">
+        <button class="live-scrape-side-btn" data-side="mine" style="background:${side === 'mine' ? 'var(--amber)' : 'var(--card2)'};color:${side === 'mine' ? '#050508' : 'var(--text)'};border:1px solid var(--border);border-right:none;border-radius:5px 0 0 5px;padding:5px 12px;font-family:monospace;font-size:11px;cursor:pointer">${_escapeHtml(playerName)}'s Deck</button>
+        <button class="live-scrape-side-btn" data-side="opp" style="background:${side === 'opp' ? 'var(--amber)' : 'var(--card2)'};color:${side === 'opp' ? '#050508' : 'var(--text)'};border:1px solid var(--border);border-radius:0 5px 5px 0;padding:5px 12px;font-family:monospace;font-size:11px;cursor:pointer">Opponent's Deck</button>
+      </div>
       <select id="live-scrape-matchup" style="font-size:11px;padding:5px 8px;background:var(--card2);border:1px solid var(--border);border-radius:5px;color:var(--text)">
         <option value="">All Matchups (${recs.length})</option>
         ${matchupOptions.map(dc => `<option value="${_escapeHtml(dc)}" ${dc === matchupFilter ? 'selected' : ''}>${_escapeHtml(dc)} (${oppTypeCounts[dc]})</option>`).join('')}
@@ -50165,7 +50195,7 @@ function liveRenderScrapeModal(modal, playerName, recs, matchupFilter) {
     </div>
   `;
 
-  buildGrid(document.getElementById('live-scrape-grid'), sortedCards, 'M', false, (card) => _scraperMergedGameLabel(card.name, filtered));
+  buildGrid(document.getElementById('live-scrape-grid'), sortedCards, 'M', false, (card) => _scraperMergedGameLabel(card.name, viewRecs));
 
   const listEl = document.getElementById('live-scrape-replaylist');
   listEl.innerHTML = filtered.map((r, i) => liveScrapeReplayRowHtml(r, i, oppDc(r))).join('') || '<div style="color:var(--muted);font-size:11px;padding:10px">No replays in this matchup.</div>';
@@ -50176,8 +50206,11 @@ function liveRenderScrapeModal(modal, playerName, recs, matchupFilter) {
 
   document.getElementById('live-scrape-close-btn').onclick = liveCloseScrapeModal;
   document.getElementById('live-scrape-back-btn').onclick = liveCloseScrapeModal;
-  document.getElementById('live-scrape-matchup').onchange = (e) => liveRenderScrapeModal(modal, playerName, recs, e.target.value || null);
-  document.getElementById('live-scrape-ydk-btn').onclick = () => liveDownloadScrapeYdk(playerName, filtered, matchupFilter);
+  document.getElementById('live-scrape-matchup').onchange = (e) => liveRenderScrapeModal(modal, playerName, recs, e.target.value || null, side);
+  document.getElementById('live-scrape-ydk-btn').onclick = () => liveDownloadScrapeYdk(side === 'opp' ? 'Opponent' : playerName, viewRecs, matchupFilter);
+  modal.querySelectorAll('.live-scrape-side-btn').forEach(btn => {
+    btn.onclick = () => liveRenderScrapeModal(modal, playerName, recs, matchupFilter, btn.dataset.side);
+  });
 }
 
 function liveScrapeReplayRowHtml(r, i, oppDeckType) {
@@ -50196,11 +50229,13 @@ function liveScrapeReplayRowHtml(r, i, oppDeckType) {
   `;
 }
 
-// Expands one replay row into "Entire Match / G1 / G2 / G3" tabs, each
-// showing that slice's card grid — same game-by-game idea as the Replay
-// Scraper's own per-match detail view, scoped to the target player's own
-// side only (their opponent's full deck is already summarized by the badge
-// above, and this popup's whole framing is "what has THIS player played").
+// Expands one replay row into a Mine/Opponent toggle over "Entire Match /
+// G1 / G2 / G3" tabs, each showing that slice's card grid — same
+// game-by-game idea as the Replay Scraper's own per-match detail view.
+// User request 2026-12-26 ("you should be able to look at the opponents
+// deck list as well here"): includes the opponent's side too, not just the
+// target player's own — reuses liveSwapRecSide so this never duplicates the
+// mine/opp card-pool logic.
 function liveToggleScrapeReplayDetail(i, rec) {
   const detail = document.getElementById('live-scrape-detail-' + i);
   if (!detail) return;
@@ -50209,25 +50244,44 @@ function liveToggleScrapeReplayDetail(i, rec) {
   if (detail.dataset.built) return;
   detail.dataset.built = '1';
   const getType = c => (c.id && window._cardDataCache && window._cardDataCache[c.id]) ? window._cardDataCache[c.id].card_type : '';
-  const tabs = ['Entire Match', ...(rec.games || []).map(g => 'G' + g.gameNum)];
+  let side = 'mine';
+  let tabIndex = 0;
   detail.innerHTML = `
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
-      ${tabs.map((t, ti) => `<button class="live-scrape-gametab" data-ti="${ti}" style="background:${ti === 0 ? 'var(--amber)' : 'var(--card2)'};color:${ti === 0 ? '#050508' : 'var(--text)'};border:1px solid var(--border);border-radius:4px;padding:3px 8px;font-size:10px;cursor:pointer">${t}</button>`).join('')}
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+      <button class="live-scrape-detail-side" data-side="mine" style="background:var(--amber);color:#050508;border:1px solid var(--border);border-radius:4px 0 0 4px;padding:3px 10px;font-size:10px;cursor:pointer">Mine</button>
+      <button class="live-scrape-detail-side" data-side="opp" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-left:none;border-radius:0 4px 4px 0;padding:3px 10px;font-size:10px;cursor:pointer">Opponent</button>
     </div>
+    <div class="live-scrape-gametabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"></div>
     <div id="live-scrape-gamegrid-${i}"></div>
   `;
-  const showGame = (ti) => {
-    detail.querySelectorAll('.live-scrape-gametab').forEach((btn, bi) => {
-      btn.style.background = bi === ti ? 'var(--amber)' : 'var(--card2)';
-      btn.style.color = bi === ti ? '#050508' : 'var(--text)';
+  const renderTabs = () => {
+    const tabs = ['Entire Match', ...(rec.games || []).map(g => 'G' + g.gameNum)];
+    detail.querySelector('.live-scrape-gametabs').innerHTML = tabs.map((t, ti) =>
+      `<button class="live-scrape-gametab" data-ti="${ti}" style="background:${ti === tabIndex ? 'var(--amber)' : 'var(--card2)'};color:${ti === tabIndex ? '#050508' : 'var(--text)'};border:1px solid var(--border);border-radius:4px;padding:3px 8px;font-size:10px;cursor:pointer">${t}</button>`
+    ).join('');
+    detail.querySelectorAll('.live-scrape-gametab').forEach(btn => {
+      btn.onclick = (e) => { e.stopPropagation(); tabIndex = parseInt(btn.dataset.ti, 10); renderTabs(); renderGrid(); };
     });
-    const gameCards = ti === 0 ? (rec.allMine || []) : ((rec.games || [])[ti - 1] ? (rec.games[ti - 1].mine || []) : []);
+  };
+  const renderGrid = () => {
+    const viewRec = side === 'opp' ? liveSwapRecSide(rec) : rec;
+    const gameCards = tabIndex === 0 ? (viewRec.allMine || []) : ((viewRec.games || [])[tabIndex - 1] ? (viewRec.games[tabIndex - 1].mine || []) : []);
     buildGrid(document.getElementById('live-scrape-gamegrid-' + i), sortCardsByTypeThenName(gameCards, getType), 'S', false, null);
   };
-  detail.querySelectorAll('.live-scrape-gametab').forEach(btn => {
-    btn.onclick = (e) => { e.stopPropagation(); showGame(parseInt(btn.dataset.ti, 10)); };
+  detail.querySelectorAll('.live-scrape-detail-side').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      side = btn.dataset.side;
+      detail.querySelectorAll('.live-scrape-detail-side').forEach(b => {
+        const active = b.dataset.side === side;
+        b.style.background = active ? 'var(--amber)' : 'var(--card2)';
+        b.style.color = active ? '#050508' : 'var(--text)';
+      });
+      renderGrid();
+    };
   });
-  showGame(0);
+  renderTabs();
+  renderGrid();
 }
 
 async function liveDownloadScrapeYdk(playerName, recs, matchupFilter) {
@@ -50248,6 +50302,14 @@ async function liveDownloadScrapeYdk(playerName, recs, matchupFilter) {
   st('Downloaded: ' + fname, 'var(--green)');
 }
 
+// User request 2026-12-26 (screenshot of a real Profile page's REPLAYS +
+// MATCHUPS BY DECK TYPE tables — see eventsRenderMatchupStats, the
+// Format-Library-event analog this mirrors): "this section here should
+// breakdown like this when looking at a specific player." Scoped to
+// replay-backed matches only (same as the reference), sourced from
+// liveRecForPlayer (shared with the score pills/deck-type badges/scrape
+// modal above) instead of a saved batch's .replays — a live event has no
+// batch data of its own yet (nothing writes to profiles until /coverage).
 async function livePlayerView(discordId) {
   const event = _liveState.currentEvent;
   if (!event) return;
@@ -50262,31 +50324,35 @@ async function livePlayerView(discordId) {
   const myMatches = (event.matches || [])
     .filter(m => m.player1DiscordId === discordId || m.player2DiscordId === discordId)
     .sort((a, b) => a.round - b.round);
-  let rowsHtml = '';
-  myMatches.forEach(m => {
+
+  // Matches with no replay yet still need SOME visibility (bye, in progress,
+  // a /doublematchloss) — shown as a compact line above the REPLAYS table
+  // rather than folded into it, since the reference table is scoped to
+  // replay-backed matches only.
+  const otherLines = [];
+  myMatches.filter(m => !m.replayId).forEach(m => {
     const isP1 = m.player1DiscordId === discordId;
     const oppId = isP1 ? m.player2DiscordId : m.player1DiscordId;
     const oppName = oppId ? nameOfLiveParticipant(event, oppId) : null;
-    let result = '<span style="color:var(--muted)">In progress</span>';
-    if (!oppName) result = '<span style="color:var(--muted)">BYE (win)</span>';
-    else if (m.winnerDiscordId) result = m.winnerDiscordId === discordId ? '<span style="color:var(--green)">Win</span>' : '<span style="color:var(--red)">Loss</span>';
-    const replayLink = m.replayId ? ' <a href="https://www.duelingbook.com/replay?id=' + encodeURIComponent(m.replayId) + '" target="_blank" style="color:var(--blue)">▶</a>' : '';
-    rowsHtml += '<tr style="border-bottom:1px solid var(--border)">' +
-      '<td style="padding:6px 8px">' + m.round + '</td>' +
-      '<td style="padding:6px 8px">' + (oppName ? _escapeHtml(oppName) : '—') + '</td>' +
-      '<td style="padding:6px 8px">' + result + replayLink + '</td></tr>';
+    let label;
+    if (!oppName) label = '<span style="color:var(--green)">BYE (win)</span>';
+    else if (m.doubleLoss) label = '<span style="color:var(--red)">Double Loss vs ' + _escapeHtml(oppName) + '</span>';
+    else if (m.winnerDiscordId) label = (m.winnerDiscordId === discordId ? '<span style="color:var(--green)">Win</span>' : '<span style="color:var(--red)">Loss</span>') + ' vs ' + _escapeHtml(oppName) + ' <span style="color:var(--muted)">(no replay)</span>';
+    else label = '<span style="color:var(--muted)">In progress vs ' + _escapeHtml(oppName) + '</span>';
+    otherLines.push('Round ' + m.round + ': ' + label);
   });
 
   let html = '<div style="margin-bottom:10px;color:var(--muted)">DuelingBook: ' + _escapeHtml(p.dbUsername || '—') + '</div>';
-  html += '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><thead><tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">' +
-    '<th style="padding:6px 8px">Round</th><th style="padding:6px 8px">Opponent</th><th style="padding:6px 8px">Result</th></tr></thead><tbody>' +
-    (rowsHtml || '<tr><td colspan="3" style="padding:10px;color:var(--muted)">No matches yet.</td></tr>') + '</tbody></table>';
+  if (otherLines.length) {
+    html += '<div style="font-size:11px;color:var(--muted);margin-bottom:16px;line-height:1.8">' + otherLines.join('<br>') + '</div>';
+  }
+  html += '<div id="live-player-replays-wrap" style="margin-bottom:20px"><div style="color:var(--muted);font-size:12px">Loading replay history…</div></div>';
 
   // Deliberately NEVER the raw registered decklist (p.decklistPasscodes)
   // while the event is live — that's only shown post-/coverage elsewhere.
-  // This button auto-scrapes this player's own match replays so far and
-  // opens the real Deck Viewer (merged decklist from what's actually been
-  // played/seen), exactly like the Replay Scraper page's own output.
+  // This button opens the scraped-decklist popup (merged decklist from what
+  // has actually been played/seen), exactly like the Replay Scraper's own
+  // output.
   const scrapeableCount = myMatches.filter(m => m.replayId).length;
   html += '<div style="font-weight:bold;color:var(--amber);margin-bottom:4px">Scraped Decklist</div>';
   html += '<div style="color:var(--muted);font-size:11px;margin-bottom:10px">Built from this player\'s own replays in this event — not their submitted decklist.</div>';
@@ -50296,6 +50362,89 @@ async function livePlayerView(discordId) {
     html += '<span style="color:var(--muted)">No replays scraped for this player yet.</span>';
   }
   body.innerHTML = html;
+
+  liveRenderPlayerReplaysAndMatchups(document.getElementById('live-player-replays-wrap'), event, discordId);
+}
+
+// Builds the REPLAYS + MATCHUPS BY DECK TYPE tables for one player's
+// replay-backed matches this event — same shape as eventsRenderMatchupStats'
+// REPLAYS/MATCHUPS BY DECK TYPE columns (Round/Result/Opponent/Matchup, then
+// Deck Type/Result/Win%), sourced from liveRecForPlayer instead of a saved
+// batch's .replays. Per-match "my deck"/"opponent deck" are classified from
+// THAT one match's own card pool (classifyFromCards on liveRecForPlayer's
+// allMine/allOpp) rather than a single whole-event fallback, since a live
+// event has no separately-stored per-replay deck-type field to read.
+async function liveRenderPlayerReplaysAndMatchups(container, event, discordId) {
+  const replayIds = liveReplayIdsForPlayer(event, discordId);
+  if (!replayIds.length) { container.innerHTML = ''; return; }
+
+  const recs = [];
+  for (const id of replayIds) {
+    const m = (event.matches || []).find(x => x.replayId === id && (x.player1DiscordId === discordId || x.player2DiscordId === discordId));
+    if (!m) continue;
+    let rec;
+    try { rec = await liveRecForPlayer(event, m, discordId); } catch (e) { continue; }
+    if (rec) recs.push(rec);
+  }
+  if (!document.body.contains(container)) return; // navigated away while loading
+  if (!recs.length) { container.innerHTML = ''; return; }
+
+  const myDc = (rec) => { const c = classifyFromCards(rec.allMine || []); return c ? c.dc : '—'; };
+  const oppDc = (rec) => { const c = classifyFromCards(rec.allOpp || []); return c ? c.dc : 'Unknown'; };
+
+  const byOppDeck = {};
+  recs.forEach(r => {
+    const dk = oppDc(r);
+    if (!byOppDeck[dk]) byOppDeck[dk] = { w: 0, l: 0 };
+    if (r.myW > r.oppW) byOppDeck[dk].w++; else if (r.oppW > r.myW) byOppDeck[dk].l++;
+  });
+
+  const sorted = [...recs].sort((a, b) => (Number(a.round) || 0) - (Number(b.round) || 0));
+  const replaysRows = sorted.map(r => {
+    const isWin = r.myW > r.oppW, isLoss = r.oppW > r.myW;
+    const resColor = isWin ? 'var(--green)' : isLoss ? 'var(--red)' : 'var(--muted)';
+    const score = r.myW + '-' + r.oppW + (r.draws ? ('-' + r.draws) : '');
+    const replayUrl = 'https://www.duelingbook.com/replay?id=' + encodeURIComponent(r.replayId);
+    return '<tr style="border-bottom:1px solid var(--border)">' +
+      '<td style="padding:6px 8px;color:var(--muted)">' + (r.round != null ? 'Round ' + r.round : '—') + '</td>' +
+      '<td style="padding:6px 8px;font-weight:bold;color:' + resColor + '">' + _escapeHtml(score) + '</td>' +
+      '<td style="padding:6px 8px">' + _escapeHtml(r.oppName || 'Unknown') + '</td>' +
+      '<td style="padding:6px 8px;color:var(--muted)">' + _escapeHtml(myDc(r)) + ' <span style="color:var(--dim)">vs</span> ' + _escapeHtml(oppDc(r)) + '</td>' +
+      '<td style="padding:6px 8px;text-align:right"><a href="' + replayUrl + '" target="_blank" rel="noopener" style="color:var(--amber);font-size:11px;font-weight:bold;text-decoration:none">View ↗</a></td>' +
+      '</tr>';
+  }).join('');
+
+  const pct = (w, total) => total ? Math.round(w / total * 100) : null;
+  const deckEntries = Object.entries(byOppDeck).sort((a, b) => (b[1].w + b[1].l) - (a[1].w + a[1].l) || a[0].localeCompare(b[0]));
+  const matchupRows = deckEntries.map(([deckName, rec]) => {
+    const p3 = pct(rec.w, rec.w + rec.l);
+    const col = rec.w > rec.l ? 'var(--green)' : rec.l > rec.w ? 'var(--red)' : 'var(--muted)';
+    return '<tr style="border-bottom:1px solid var(--border)">' +
+      '<td style="padding:6px 8px;font-weight:bold">' + _escapeHtml(deckName) + '</td>' +
+      '<td style="padding:6px 8px;color:' + col + '">' + rec.w + '-' + rec.l + '</td>' +
+      '<td style="padding:6px 8px;color:' + (p3 == null ? 'var(--muted)' : col) + '">' + (p3 == null ? '—' : p3 + '%') + '</td>' +
+      '</tr>';
+  }).join('');
+
+  container.innerHTML =
+    '<div style="font-size:10px;color:var(--muted);letter-spacing:.06em;margin-bottom:4px">REPLAYS (' + recs.length + ')</div>' +
+    '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:20px">' +
+    '<thead><tr style="border-bottom:1px solid var(--border2,var(--border));text-align:left">' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">ROUND</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">RESULT</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">OPPONENT</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">MATCHUP</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em"></th>' +
+    '</tr></thead><tbody>' + replaysRows + '</tbody></table>' +
+    (deckEntries.length
+      ? '<div style="font-size:10px;color:var(--muted);letter-spacing:.06em;margin-bottom:4px">MATCHUPS BY DECK TYPE</div>' +
+        '<table style="width:100%;border-collapse:collapse;font-size:12px">' +
+        '<thead><tr style="border-bottom:1px solid var(--border2,var(--border));text-align:left">' +
+        '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">DECK TYPE</th>' +
+        '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">RESULT</th>' +
+        '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">WIN %</th>' +
+        '</tr></thead><tbody>' + matchupRows + '</tbody></table>'
+      : '');
 }
 
 </script>

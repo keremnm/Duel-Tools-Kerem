@@ -1,20 +1,27 @@
 // /roundstart — admin-only. Advances a live event to its next round:
-// 1. Imports every reported match's replay from the round just finishing,
-//    IN PARALLEL (src/lib/replayImport.js) — explicit spec: "needs to BE
-//    DONE AS FAST AS FUCK." The reply is deferred immediately so this can
-//    never time out Discord's interaction window even on a slow round.
-// 2. Generates the next round's pairings (Swiss re-pairing by current
+// 1. Generates the next round's pairings (Swiss re-pairing by current
 //    standings/tiebreaks, SE/DE bracket advancement, or the next
 //    precomputed Round Robin round).
-// 3. DMs each participant their opponent + DB username (explicit spec).
-// 4. Starts the round timer if timed_rounds.
+// 2. DMs each participant their opponent + DB username (explicit spec).
+// 3. Starts the round timer if timed_rounds.
+//
+// User correction 2026-12-26 ("It should save here and not on a players
+// profile UNTIL /coverage is done"): this used to ALSO import every reported
+// match's replay straight into the winner's permanent profile batch here,
+// every single round (src/lib/replayImport.js, still used by /coverage for
+// its own end-of-event import — see that file's own comments). That
+// directly conflicted with the live event's own data staying separate from
+// permanent player history until /coverage runs, so that call was removed
+// from here. Replays are still fully visible live — the site's Live Events
+// page scrapes+displays them on demand (index.html: liveGetMatchParsed) and
+// persists the parsed summary onto the match record itself, not onto any
+// player's profile.
 'use strict';
 
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
 const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const pairing = require('../lib/pairing');
-const { importRoundReplays } = require('../lib/replayImport');
 
 const data = new SlashCommandBuilder()
   .setName('roundstart')
@@ -54,7 +61,9 @@ async function execute(interaction) {
   // depend on results) — filtering by round still picks out just this one.
   const allMatches = event.matches || [];
   const matches = allMatches.filter(m => m.round === currentRound);
-  const unreported = matches.filter(m => m.player2DiscordId !== null && !m.winnerDiscordId);
+  // A /doublematchloss match has no winner (both players lost) but IS
+  // resolved — it shouldn't still block /roundstart as "unreported".
+  const unreported = matches.filter(m => m.player2DiscordId !== null && !m.winnerDiscordId && !m.doubleLoss);
 
   if (unreported.length && !force) {
     return interaction.editReply(
@@ -63,12 +72,7 @@ async function execute(interaction) {
     );
   }
 
-  // 1. Import this round's replays in parallel.
-  const importResults = await importRoundReplays(eventId, currentRound, matches, event.participants);
-  const okCount = importResults.filter(r => r.status === 'ok').length;
-  const errCount = importResults.filter(r => r.status === 'error').length;
-
-  // 2. Generate next round.
+  // 1. Generate next round.
   const activeParticipantIds = Object.keys(event.participants).filter(id => !event.participants[id].dropped);
   let nextMatches = [];
   let eventFinished = false;
@@ -159,10 +163,7 @@ async function execute(interaction) {
     const finishNote = (event.tournamentType === 'se' || event.tournamentType === 'de')
       ? `the bracket is complete — a champion has been decided. Run \`/coverage\` to post final results.`
       : `run \`/continueTOPcut\` to seed a top cut from standings, or \`/coverage\` if this event doesn't cut.`;
-    return interaction.editReply(
-      `Round ${currentRound} imported (${okCount} replay(s) ok${errCount ? `, ${errCount} failed` : ''}). ` +
-      `**${eventId}** has no more rounds to play — ${finishNote}`
-    );
+    return interaction.editReply(`**${eventId}** has no more rounds to play — ${finishNote}`);
   }
 
   const nextRound = currentRound + 1;
@@ -175,7 +176,7 @@ async function execute(interaction) {
     }
     await kdt.updateLiveEvent(eventId, { currentRound: nextRound });
   } catch (e) {
-    return interaction.editReply(`Replays imported, but failed to save round ${nextRound}'s pairings: ${e.message}`);
+    return interaction.editReply(`Failed to save round ${nextRound}'s pairings: ${e.message}`);
   }
 
   // 3. DM each participant their opponent + DB username.
@@ -221,7 +222,6 @@ async function execute(interaction) {
   }
 
   await interaction.editReply(
-    `Round ${currentRound} imported (${okCount} replay(s) ok${errCount ? `, ${errCount} failed` : ''}). ` +
     `Round ${nextRound} is live${dmFailures ? ` — couldn't DM ${dmFailures} player(s) (DMs closed?)` : ''}.`
   );
 }
