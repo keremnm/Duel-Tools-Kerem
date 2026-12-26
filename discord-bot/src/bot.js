@@ -62,18 +62,41 @@ client.once('ready', async () => {
 });
 
 client.on('interactionCreate', async (interaction) => {
-  if (!interaction.isChatInputCommand()) return;
-  const command = client.commands.get(interaction.commandName);
-  if (!command) return;
-  try {
-    await command.execute(interaction, client);
-  } catch (e) {
-    console.error(`[command:${interaction.commandName}] failed:`, e);
-    const payload = { content: `Something went wrong running /${interaction.commandName}: ${e.message}`, ephemeral: true };
-    if (interaction.deferred || interaction.replied) {
-      await interaction.editReply(payload).catch(() => {});
-    } else {
-      await interaction.reply(payload).catch(() => {});
+  if (interaction.isChatInputCommand()) {
+    const command = client.commands.get(interaction.commandName);
+    if (!command) return;
+    try {
+      await command.execute(interaction, client);
+    } catch (e) {
+      console.error(`[command:${interaction.commandName}] failed:`, e);
+      const payload = { content: `Something went wrong running /${interaction.commandName}: ${e.message}`, ephemeral: true };
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(payload).catch(() => {});
+      } else {
+        await interaction.reply(payload).catch(() => {});
+      }
+    }
+    return;
+  }
+
+  // Modal popups (e.g. /create's "fill in the rest" form). A modal's
+  // customId is "<commandName>:<...anything the command needs to carry
+  // over from its own options>" — the part before the first ":" says
+  // which loaded command's handleModalSubmit() should handle it.
+  if (interaction.isModalSubmit()) {
+    const commandName = interaction.customId.split(':')[0];
+    const command = client.commands.get(commandName);
+    if (!command || !command.handleModalSubmit) return;
+    try {
+      await command.handleModalSubmit(interaction, client);
+    } catch (e) {
+      console.error(`[modal:${interaction.customId}] failed:`, e);
+      const payload = { content: `Something went wrong: ${e.message}`, ephemeral: true };
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(payload).catch(() => {});
+      } else {
+        await interaction.reply(payload).catch(() => {});
+      }
     }
   }
 });
