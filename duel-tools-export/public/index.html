@@ -49577,10 +49577,42 @@ function updateNavTabsScrollArrows() {
 // would mean constant special-casing both ways. 2026-12-26.
 // ══════════════════════════════════════════════════════════════════════
 let _liveState = { events: [], currentEventId: null, currentEvent: null, detailTab: 'pairings' };
-const LIVE_EVENT_DETAIL_TABS = [
-  { id: 'pairings', label: 'Pairings' },
-  { id: 'standings', label: 'Standings' },
-];
+
+// True once this event has gone through a Swiss/Round-Robin -> Top Cut
+// conversion (discord-bot's /continueTOPcut) — detected by the presence of
+// BOTH bracket matches (bracketSlot set, every top-cut match is tagged this
+// way by /continueTOPcut and /roundstart's bracket-advance branch) AND
+// non-bracket matches (the Swiss/RR rounds that came before it). A event
+// created as a NATIVE SE/DE bracket from round 1 has bracketSlot on every
+// single match and no non-bracket ones, so it reads false here and keeps the
+// old simple flat view below — only a mid-event conversion gets the new
+// Swiss Pairings / Top Cut Bracket split. 2026-12-26.
+function liveEventHasTopCut(event) {
+  const matches = event.matches || [];
+  const hasBracketMatch = matches.some(m => m.bracketSlot !== undefined && m.bracketSlot !== null);
+  const hasNonBracketMatch = matches.some(m => m.bracketSlot === undefined || m.bracketSlot === null);
+  return hasBracketMatch && hasNonBracketMatch;
+}
+
+function liveDetailTabsFor(event) {
+  const hasTopCut = liveEventHasTopCut(event);
+  const tabs = [{ id: 'pairings', label: hasTopCut ? 'Swiss Pairings' : 'Pairings' }];
+  if (hasTopCut) tabs.push({ id: 'bracket', label: 'Top Cut Bracket' });
+  tabs.push({ id: 'standings', label: 'Standings' });
+  return tabs;
+}
+
+// Round label for one match: Swiss/Round-Robin matches stay "Round N"; a
+// bracket (Top Cut) match is labeled by how many entrants STARTED that
+// bracket round (every match sharing its round number is in the same
+// bracket round, so entrants = that many matches * 2) — "Top 8", "Top 4",
+// down to "Finals" once only one match remains. 2026-12-26.
+function liveRoundLabel(event, round, bracketSlot) {
+  if (bracketSlot === undefined || bracketSlot === null) return 'Round ' + round;
+  const count = (event.matches || []).filter(x => x.round === round && x.bracketSlot !== undefined && x.bracketSlot !== null).length;
+  const entrants = count * 2;
+  return entrants <= 2 ? 'Finals' : ('Top ' + entrants);
+}
 
 function liveStatusBadge(status) {
   if (status === 'live') return '<span style="color:var(--red);font-weight:bold">● LIVE</span>';
@@ -49684,7 +49716,9 @@ async function liveOpenEvent(eventId) {
 function liveRenderDetailTabs() {
   const wrap = document.getElementById('live-detail-tabs');
   wrap.innerHTML = '';
-  for (const t of LIVE_EVENT_DETAIL_TABS) {
+  const event = _liveState.currentEvent;
+  const tabs = event ? liveDetailTabsFor(event) : [{ id: 'pairings', label: 'Pairings' }, { id: 'standings', label: 'Standings' }];
+  for (const t of tabs) {
     const btn = document.createElement('button');
     const active = _liveState.detailTab === t.id;
     btn.textContent = t.label;
@@ -49711,6 +49745,7 @@ function liveRenderDetailBody() {
   const event = _liveState.currentEvent;
   if (!event) { body.innerHTML = ''; return; }
   if (_liveState.detailTab === 'standings') liveRenderStandings(body, event);
+  else if (_liveState.detailTab === 'bracket') liveRenderTopCutBracket(body, event);
   else liveRenderPairings(body, event);
 }
 
@@ -49896,16 +49931,21 @@ async function liveResolveMatchScore(event, m) {
 
 // Pairings dispatcher — Swiss/round robin get the new Challonge-style grid
 // of match cards (per explicit request, screenshot of challonge.com's own
-// Swiss pairings view). Single/Double Elimination keep the old simple table
-// for now — a real connected bracket-tree view (per the separate challonge
-// bracket screenshot) is a bigger, separately-scoped piece of work still to
-// come, and DE's own losers-bracket advancement has a pre-existing backlog
-// bug besides.
+// Swiss pairings view). A NATIVE Single/Double Elimination event (bracketed
+// from round 1, never ran Swiss) keeps the old simple flat table for now —
+// a real connected bracket-tree view for THAT case is a bigger, separately
+// -scoped piece of work still to come, and DE's own losers-bracket
+// advancement has a pre-existing backlog bug besides. An event that
+// converted mid-way via /continueTOPcut gets the new tree view instead, but
+// under the "Top Cut Bracket" tab (liveRenderTopCutBracket) — this tab
+// (renamed "Swiss Pairings" once that's happened) shows ONLY the rounds that
+// came before the cut. 2026-12-26.
 function liveRenderPairings(body, event) {
-  if (event.tournamentType === 'se' || event.tournamentType === 'de') {
+  const hasTopCut = liveEventHasTopCut(event);
+  if ((event.tournamentType === 'se' || event.tournamentType === 'de') && !hasTopCut) {
     liveRenderPairingsSimple(body, event);
   } else {
-    liveRenderPairingsSwiss(body, event);
+    liveRenderPairingsSwiss(body, event, hasTopCut);
   }
 }
 
@@ -49948,9 +49988,15 @@ function liveRenderPairingsSimple(body, event) {
   body.innerHTML = html;
 }
 
-function liveRenderPairingsSwiss(body, event) {
+// `swissOnly` (set when this event has since converted to a Top Cut bracket
+// via /continueTOPcut) restricts this grid to the non-bracket rounds — the
+// bracket rounds get their own tab/view (liveRenderTopCutBracket) instead.
+function liveRenderPairingsSwiss(body, event, swissOnly) {
+  const sourceMatches = swissOnly
+    ? (event.matches || []).filter(m => m.bracketSlot === undefined || m.bracketSlot === null)
+    : (event.matches || []);
   const rounds = {};
-  (event.matches || []).forEach(m => { (rounds[m.round] = rounds[m.round] || []).push(m); });
+  sourceMatches.forEach(m => { (rounds[m.round] = rounds[m.round] || []).push(m); });
   const roundNums = Object.keys(rounds).map(Number).sort((a, b) => b - a); // most recent first
   if (!roundNums.length) {
     body.innerHTML = '<div style="color:var(--muted)">No rounds have started yet.</div>';
@@ -49974,9 +50020,107 @@ function liveRenderPairingsSwiss(body, event) {
   // Progressive enhancement — each match's score pills and each player's
   // deck-type badge resolve independently after the initial render, so the
   // grid itself never waits on a replay fetch to appear.
-  (event.matches || []).forEach(m => { if (m.replayId) liveResolveMatchScore(event, m); });
+  sourceMatches.forEach(m => { if (m.replayId) liveResolveMatchScore(event, m); });
   const seenPlayers = new Set();
-  (event.matches || []).forEach(m => {
+  sourceMatches.forEach(m => {
+    [m.player1DiscordId, m.player2DiscordId].forEach(id => {
+      if (id && !seenPlayers.has(id)) { seenPlayers.add(id); liveResolvePlayerDeckType(event, id); }
+    });
+  });
+}
+
+// ── Top Cut Bracket tab ──────────────────────────────────────────────────
+// Groups every bracket match (bracketSlot set) by round, sorted earliest
+// (most entrants) first, each round's matches sorted by bracketSlot so
+// adjacent slots (0&1, 2&3, ...) — the ones advanceSeBracket pairs together
+// into the next round — land next to each other.
+function liveBracketRounds(event) {
+  const matches = (event.matches || []).filter(m => m.bracketSlot !== undefined && m.bracketSlot !== null);
+  const byRound = {};
+  matches.forEach(m => { (byRound[m.round] = byRound[m.round] || []).push(m); });
+  const roundNums = Object.keys(byRound).map(Number).sort((a, b) => a - b);
+  return roundNums.map(rn => {
+    const rmatches = byRound[rn].slice().sort((a, b) => a.bracketSlot - b.bracketSlot);
+    return { round: rn, matches: rmatches, label: liveRoundLabel(event, rn, rmatches[0].bracketSlot) };
+  });
+}
+
+// Single-elimination bracket tree, one column per round (earliest/most
+// entrants on the left, Finals on the right), reusing the exact same match
+// card as Swiss Pairings (_liveMatchCardHtml) so score pills, deck-type
+// badges, replay links and double-loss styling all just work unmodified.
+// Each round's matches are wrapped in an equal-flex column stretched to the
+// tallest (first) round's height, so round 2's cards naturally center
+// between the two round-1 cards that feed them — no manual pixel math.
+// Seed numbers (from this event's own final Swiss standings) are shown only
+// on the first bracket round, where "seed" is still a meaningful idea.
+// Below the tree, a flat summary table lists every bracket match for quick
+// scanning/export — same information, tabular. 2026-12-26.
+function liveRenderTopCutBracket(body, event) {
+  const rounds = liveBracketRounds(event);
+  if (!rounds.length) { body.innerHTML = '<div style="color:var(--muted)">Top cut hasn\'t been seeded yet — run /continueTOPcut once Swiss rounds are done.</div>'; return; }
+
+  const seedOf = {};
+  (event.standings || []).forEach(s => { seedOf[s.discordId] = s.rank; });
+
+  let html = '<div style="color:var(--muted);font-size:11px;margin-bottom:14px">💡 Click a player\'s name to view their replays and scraped decklist from this event.</div>';
+  html += '<div style="display:flex;gap:28px;overflow-x:auto;align-items:stretch;padding-bottom:16px">';
+  rounds.forEach((r, ri) => {
+    html += '<div style="display:flex;flex-direction:column;min-width:230px;flex:1">';
+    html += '<div style="font-weight:bold;color:var(--amber);text-align:center;margin-bottom:10px">' + _escapeHtml(r.label) + '</div>';
+    html += '<div style="flex:1;display:flex;flex-direction:column;justify-content:space-around;gap:10px">';
+    r.matches.forEach(m => {
+      const seed1 = seedOf[m.player1DiscordId], seed2 = m.player2DiscordId ? seedOf[m.player2DiscordId] : null;
+      const seedLine = (ri === 0 && (seed1 || seed2))
+        ? '<div style="text-align:center;font-size:10px;color:var(--muted);margin-bottom:3px">Seed ' + (seed1 || '?') + (m.player2DiscordId ? (' vs Seed ' + (seed2 || '?')) : '') + '</div>'
+        : '';
+      html += '<div style="flex:1;display:flex;flex-direction:column;justify-content:center">' + seedLine + _liveMatchCardHtml(event, m, m.bracketSlot + 1) + '</div>';
+    });
+    html += '</div></div>';
+  });
+  html += '</div>';
+
+  html += '<div style="font-size:10px;color:var(--muted);letter-spacing:.06em;margin:16px 0 4px">TOP CUT MATCHES</div>';
+  html += '<table style="width:100%;border-collapse:collapse;font-size:12px">' +
+    '<thead><tr style="border-bottom:1px solid var(--border);text-align:left">' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">ROUND</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">PLAYER 1</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">PLAYER 2</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">RESULT</th>' +
+    '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em"></th>' +
+    '</tr></thead><tbody>';
+  const bracketMatches = [];
+  rounds.forEach(r => {
+    r.matches.forEach(m => {
+      bracketMatches.push(m);
+      const p1Name = nameOfLiveParticipant(event, m.player1DiscordId);
+      const p2Name = m.player2DiscordId ? nameOfLiveParticipant(event, m.player2DiscordId) : null;
+      const dtBadge = (id) => '<span class="live-dt-' + id + '" style="display:none;font-size:9px;color:var(--blue);border:1px solid var(--blue);border-radius:3px;padding:0 5px;margin-left:4px"></span>';
+      let resultHtml;
+      if (!p2Name) resultHtml = '<span style="color:var(--muted)">BYE</span>';
+      else if (m.doubleLoss) resultHtml = '<span style="color:var(--red);font-weight:bold">Double Loss</span>';
+      else if (m.winnerDiscordId) resultHtml = '<span style="color:var(--green);font-weight:bold">' + _escapeHtml(nameOfLiveParticipant(event, m.winnerDiscordId)) + ' wins</span>';
+      else resultHtml = '<span style="color:var(--muted)">In progress</span>';
+      const replayCell = m.replayId
+        ? '<a href="https://www.duelingbook.com/replay?id=' + encodeURIComponent(m.replayId) + '" target="_blank" rel="noopener" style="color:var(--amber);font-size:11px;font-weight:bold;text-decoration:none">View ↗</a>'
+        : '';
+      html += '<tr style="border-bottom:1px solid var(--border)">' +
+        '<td style="padding:6px 8px;color:var(--muted)">' + _escapeHtml(r.label) + '</td>' +
+        '<td style="padding:6px 8px;cursor:pointer" onclick="livePlayerView(\'' + m.player1DiscordId + '\')">' + _escapeHtml(p1Name) + dtBadge(m.player1DiscordId) + '</td>' +
+        '<td style="padding:6px 8px' + (p2Name ? ';cursor:pointer' : '') + '"' + (p2Name ? (' onclick="livePlayerView(\'' + m.player2DiscordId + '\')"') : '') + '>' +
+          (p2Name ? (_escapeHtml(p2Name) + dtBadge(m.player2DiscordId)) : '<span style="color:var(--muted)">—</span>') + '</td>' +
+        '<td style="padding:6px 8px">' + resultHtml + '</td>' +
+        '<td style="padding:6px 8px;text-align:right">' + replayCell + '</td>' +
+        '</tr>';
+    });
+  });
+  html += '</tbody></table>';
+
+  body.innerHTML = html;
+
+  bracketMatches.forEach(m => { if (m.replayId) liveResolveMatchScore(event, m); });
+  const seenPlayers = new Set();
+  bracketMatches.forEach(m => {
     [m.player1DiscordId, m.player2DiscordId].forEach(id => {
       if (id && !seenPlayers.has(id)) { seenPlayers.add(id); liveResolvePlayerDeckType(event, id); }
     });
@@ -50325,27 +50469,7 @@ async function livePlayerView(discordId) {
     .filter(m => m.player1DiscordId === discordId || m.player2DiscordId === discordId)
     .sort((a, b) => a.round - b.round);
 
-  // Matches with no replay yet still need SOME visibility (bye, in progress,
-  // a /doublematchloss) — shown as a compact line above the REPLAYS table
-  // rather than folded into it, since the reference table is scoped to
-  // replay-backed matches only.
-  const otherLines = [];
-  myMatches.filter(m => !m.replayId).forEach(m => {
-    const isP1 = m.player1DiscordId === discordId;
-    const oppId = isP1 ? m.player2DiscordId : m.player1DiscordId;
-    const oppName = oppId ? nameOfLiveParticipant(event, oppId) : null;
-    let label;
-    if (!oppName) label = '<span style="color:var(--green)">BYE (win)</span>';
-    else if (m.doubleLoss) label = '<span style="color:var(--red)">Double Loss vs ' + _escapeHtml(oppName) + '</span>';
-    else if (m.winnerDiscordId) label = (m.winnerDiscordId === discordId ? '<span style="color:var(--green)">Win</span>' : '<span style="color:var(--red)">Loss</span>') + ' vs ' + _escapeHtml(oppName) + ' <span style="color:var(--muted)">(no replay)</span>';
-    else label = '<span style="color:var(--muted)">In progress vs ' + _escapeHtml(oppName) + '</span>';
-    otherLines.push('Round ' + m.round + ': ' + label);
-  });
-
   let html = '<div style="margin-bottom:10px;color:var(--muted)">DuelingBook: ' + _escapeHtml(p.dbUsername || '—') + '</div>';
-  if (otherLines.length) {
-    html += '<div style="font-size:11px;color:var(--muted);margin-bottom:16px;line-height:1.8">' + otherLines.join('<br>') + '</div>';
-  }
   html += '<div id="live-player-replays-wrap" style="margin-bottom:20px"><div style="color:var(--muted);font-size:12px">Loading replay history…</div></div>';
 
   // Deliberately NEVER the raw registered decklist (p.decklistPasscodes)
@@ -50367,52 +50491,80 @@ async function livePlayerView(discordId) {
 }
 
 // Builds the REPLAYS + MATCHUPS BY DECK TYPE tables for one player's
-// replay-backed matches this event — same shape as eventsRenderMatchupStats'
-// REPLAYS/MATCHUPS BY DECK TYPE columns (Round/Result/Opponent/Matchup, then
-// Deck Type/Result/Win%), sourced from liveRecForPlayer instead of a saved
+// matches this event — same shape as eventsRenderMatchupStats' REPLAYS/
+// MATCHUPS BY DECK TYPE columns (Round/Result/Opponent/Matchup, then Deck
+// Type/Result/Win%), sourced from liveRecForPlayer instead of a saved
 // batch's .replays. Per-match "my deck"/"opponent deck" are classified from
 // THAT one match's own card pool (classifyFromCards on liveRecForPlayer's
 // allMine/allOpp) rather than a single whole-event fallback, since a live
 // event has no separately-stored per-replay deck-type field to read.
+//
+// User correction 2026-12-26 ("even when no match is played it should be in
+// the table rather then above it"): a match with no replay yet (bye,
+// in-progress, a /doublematchloss) used to render as a separate compact line
+// ABOVE this table. It's now just another row IN the table — Result shows
+// "BYE (win)"/"Double Loss"/"In progress"/a no-replay win-loss, Matchup and
+// the replay link are blank — so the whole match history reads as one list,
+// in round order. ROUND uses liveRoundLabel so a Top Cut match shows
+// "Top 8"/"Top 4"/"Finals" instead of "Round N" here too.
 async function liveRenderPlayerReplaysAndMatchups(container, event, discordId) {
-  const replayIds = liveReplayIdsForPlayer(event, discordId);
-  if (!replayIds.length) { container.innerHTML = ''; return; }
-
-  const recs = [];
-  for (const id of replayIds) {
-    const m = (event.matches || []).find(x => x.replayId === id && (x.player1DiscordId === discordId || x.player2DiscordId === discordId));
-    if (!m) continue;
-    let rec;
-    try { rec = await liveRecForPlayer(event, m, discordId); } catch (e) { continue; }
-    if (rec) recs.push(rec);
-  }
-  if (!document.body.contains(container)) return; // navigated away while loading
-  if (!recs.length) { container.innerHTML = ''; return; }
+  const myMatches = (event.matches || [])
+    .filter(m => m.player1DiscordId === discordId || m.player2DiscordId === discordId)
+    .sort((a, b) => a.round - b.round);
+  if (!myMatches.length) { container.innerHTML = ''; return; }
 
   const myDc = (rec) => { const c = classifyFromCards(rec.allMine || []); return c ? c.dc : '—'; };
   const oppDc = (rec) => { const c = classifyFromCards(rec.allOpp || []); return c ? c.dc : 'Unknown'; };
 
   const byOppDeck = {};
-  recs.forEach(r => {
-    const dk = oppDc(r);
-    if (!byOppDeck[dk]) byOppDeck[dk] = { w: 0, l: 0 };
-    if (r.myW > r.oppW) byOppDeck[dk].w++; else if (r.oppW > r.myW) byOppDeck[dk].l++;
-  });
+  const rowsHtml = [];
+  for (const m of myMatches) {
+    const isP1 = m.player1DiscordId === discordId;
+    const oppId = isP1 ? m.player2DiscordId : m.player1DiscordId;
+    const oppName = oppId ? nameOfLiveParticipant(event, oppId) : null;
+    const roundLabel = liveRoundLabel(event, m.round, m.bracketSlot);
 
-  const sorted = [...recs].sort((a, b) => (Number(a.round) || 0) - (Number(b.round) || 0));
-  const replaysRows = sorted.map(r => {
-    const isWin = r.myW > r.oppW, isLoss = r.oppW > r.myW;
-    const resColor = isWin ? 'var(--green)' : isLoss ? 'var(--red)' : 'var(--muted)';
-    const score = r.myW + '-' + r.oppW + (r.draws ? ('-' + r.draws) : '');
-    const replayUrl = 'https://www.duelingbook.com/replay?id=' + encodeURIComponent(r.replayId);
-    return '<tr style="border-bottom:1px solid var(--border)">' +
-      '<td style="padding:6px 8px;color:var(--muted)">' + (r.round != null ? 'Round ' + r.round : '—') + '</td>' +
-      '<td style="padding:6px 8px;font-weight:bold;color:' + resColor + '">' + _escapeHtml(score) + '</td>' +
-      '<td style="padding:6px 8px">' + _escapeHtml(r.oppName || 'Unknown') + '</td>' +
-      '<td style="padding:6px 8px;color:var(--muted)">' + _escapeHtml(myDc(r)) + ' <span style="color:var(--dim)">vs</span> ' + _escapeHtml(oppDc(r)) + '</td>' +
-      '<td style="padding:6px 8px;text-align:right"><a href="' + replayUrl + '" target="_blank" rel="noopener" style="color:var(--amber);font-size:11px;font-weight:bold;text-decoration:none">View ↗</a></td>' +
-      '</tr>';
-  }).join('');
+    let rec = null;
+    if (m.replayId) {
+      try { rec = await liveRecForPlayer(event, m, discordId); } catch (e) { rec = null; }
+      if (!document.body.contains(container)) return; // navigated away mid-loop
+    }
+
+    if (rec) {
+      const dk = oppDc(rec);
+      if (!byOppDeck[dk]) byOppDeck[dk] = { w: 0, l: 0 };
+      if (rec.myW > rec.oppW) byOppDeck[dk].w++; else if (rec.oppW > rec.myW) byOppDeck[dk].l++;
+      const isWin = rec.myW > rec.oppW, isLoss = rec.oppW > rec.myW;
+      const resColor = isWin ? 'var(--green)' : isLoss ? 'var(--red)' : 'var(--muted)';
+      const score = rec.myW + '-' + rec.oppW + (rec.draws ? ('-' + rec.draws) : '');
+      const replayUrl = 'https://www.duelingbook.com/replay?id=' + encodeURIComponent(rec.replayId);
+      rowsHtml.push('<tr style="border-bottom:1px solid var(--border)">' +
+        '<td style="padding:6px 8px;color:var(--muted)">' + _escapeHtml(roundLabel) + '</td>' +
+        '<td style="padding:6px 8px;font-weight:bold;color:' + resColor + '">' + _escapeHtml(score) + '</td>' +
+        '<td style="padding:6px 8px">' + _escapeHtml(rec.oppName || 'Unknown') + '</td>' +
+        '<td style="padding:6px 8px;color:var(--muted)">' + _escapeHtml(myDc(rec)) + ' <span style="color:var(--dim)">vs</span> ' + _escapeHtml(oppDc(rec)) + '</td>' +
+        '<td style="padding:6px 8px;text-align:right"><a href="' + replayUrl + '" target="_blank" rel="noopener" style="color:var(--amber);font-size:11px;font-weight:bold;text-decoration:none">View ↗</a></td>' +
+        '</tr>');
+      continue;
+    }
+
+    // No replay (or it failed to parse): bye / double loss / in-progress /
+    // a reported win-loss with no replay attached.
+    let resultHtml;
+    if (!oppName) resultHtml = '<span style="color:var(--green);font-weight:bold">BYE (win)</span>';
+    else if (m.doubleLoss) resultHtml = '<span style="color:var(--red);font-weight:bold">Double Loss</span>';
+    else if (m.winnerDiscordId) resultHtml = '<span style="font-weight:bold;color:' + (m.winnerDiscordId === discordId ? 'var(--green)' : 'var(--red)') + '">' + (m.winnerDiscordId === discordId ? 'Win' : 'Loss') + '</span>';
+    else resultHtml = '<span style="color:var(--muted)">In progress</span>';
+    rowsHtml.push('<tr style="border-bottom:1px solid var(--border)">' +
+      '<td style="padding:6px 8px;color:var(--muted)">' + _escapeHtml(roundLabel) + '</td>' +
+      '<td style="padding:6px 8px">' + resultHtml + '</td>' +
+      '<td style="padding:6px 8px">' + (oppName ? _escapeHtml(oppName) : '<span style="color:var(--muted)">—</span>') + '</td>' +
+      '<td style="padding:6px 8px;color:var(--muted)">—</td>' +
+      '<td style="padding:6px 8px"></td>' +
+      '</tr>');
+  }
+  if (!document.body.contains(container)) return;
+  if (!rowsHtml.length) { container.innerHTML = ''; return; }
 
   const pct = (w, total) => total ? Math.round(w / total * 100) : null;
   const deckEntries = Object.entries(byOppDeck).sort((a, b) => (b[1].w + b[1].l) - (a[1].w + a[1].l) || a[0].localeCompare(b[0]));
@@ -50427,7 +50579,7 @@ async function liveRenderPlayerReplaysAndMatchups(container, event, discordId) {
   }).join('');
 
   container.innerHTML =
-    '<div style="font-size:10px;color:var(--muted);letter-spacing:.06em;margin-bottom:4px">REPLAYS (' + recs.length + ')</div>' +
+    '<div style="font-size:10px;color:var(--muted);letter-spacing:.06em;margin-bottom:4px">REPLAYS (' + rowsHtml.length + ')</div>' +
     '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:20px">' +
     '<thead><tr style="border-bottom:1px solid var(--border2,var(--border));text-align:left">' +
     '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">ROUND</th>' +
@@ -50435,7 +50587,7 @@ async function liveRenderPlayerReplaysAndMatchups(container, event, discordId) {
     '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">OPPONENT</th>' +
     '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em">MATCHUP</th>' +
     '<th style="padding:6px 8px;color:var(--muted);font-size:10px;letter-spacing:.06em"></th>' +
-    '</tr></thead><tbody>' + replaysRows + '</tbody></table>' +
+    '</tr></thead><tbody>' + rowsHtml.join('') + '</tbody></table>' +
     (deckEntries.length
       ? '<div style="font-size:10px;color:var(--muted);letter-spacing:.06em;margin-bottom:4px">MATCHUPS BY DECK TYPE</div>' +
         '<table style="width:100%;border-collapse:collapse;font-size:12px">' +

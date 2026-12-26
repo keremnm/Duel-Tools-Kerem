@@ -6072,7 +6072,12 @@ const server = http.createServer(async (req, res) => {
           winnerDiscordId: null, loserDiscordId: null,
           replayId: null, replayUrl: null,
           reportedLossAt: null, reportedWinAt: null,
-          bracketSlot: m.bracketSlot || null,
+          // Nullish, not ||: bracketSlot 0 (the first match of every bracket
+          // round, including Top Cut's 1v8) is falsy but must be preserved —
+          // `|| null` was silently storing it as null, which broke every
+          // bracketSlot-based check (e.g. index.html's liveEventHasTopCut /
+          // liveBracketRounds) for that match. Found 2026-12-26.
+          bracketSlot: (m.bracketSlot === undefined || m.bracketSlot === null) ? null : m.bracketSlot,
           createdAt: Date.now(),
         };
         evt.matches.push(rec);
