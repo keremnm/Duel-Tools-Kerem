@@ -12,6 +12,7 @@
 
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const pairing = require('../lib/pairing');
 const { importRoundReplays } = require('../lib/replayImport');
 
@@ -19,7 +20,7 @@ const data = new SlashCommandBuilder()
   .setName('roundstart')
   .setDescription('Import the previous round\'s replays and start the next round.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setRequired(true))
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setAutocomplete(true).setRequired(true))
   .addBooleanOption(o => o.setName('force').setDescription('Advance even if not every match from this round has been reported yet'));
 
 function nameOf(participants, id) {
@@ -192,4 +193,4 @@ async function execute(interaction) {
   );
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

@@ -14,13 +14,14 @@
 
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const pairing = require('../lib/pairing');
 
 const data = new SlashCommandBuilder()
   .setName('eventstart')
   .setDescription('Lock registration and start round 1 of a live tournament.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setRequired(true));
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setAutocomplete(true).setRequired(true));
 
 function pairingsToText(matches, participants) {
   const nameOf = (id) => id ? ((participants[id] && (participants[id].kdtPlayerName || participants[id].dbUsername)) || `<@${id}>`) : null;
@@ -156,4 +157,4 @@ async function execute(interaction) {
   await interaction.editReply(reply);
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

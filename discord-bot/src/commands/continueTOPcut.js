@@ -11,13 +11,14 @@
 
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const pairing = require('../lib/pairing');
 
 const data = new SlashCommandBuilder()
   .setName('continuetopcut')
   .setDescription('Seed a top cut bracket from current standings.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setRequired(true))
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setAutocomplete(true).setRequired(true))
   .addIntegerOption(o => o.setName('cutsize').setDescription('Override the automatic cut size (must be a power of 2)'));
 
 function nameOf(participants, id) {
@@ -97,4 +98,4 @@ async function execute(interaction) {
   await interaction.editReply(`Top ${cutSize} seeded for \`${eventId}\` as Round ${topCutRound}. Players not in the cut can be wrapped up with \`/coverage\`.`);
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

@@ -8,11 +8,12 @@
 
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 
 const data = new SlashCommandBuilder()
   .setName('drop')
   .setDescription('Drop from a live event.')
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setRequired(true))
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setAutocomplete(true).setRequired(true))
   .addUserOption(o => o.setName('user').setDescription('(Admin only) drop someone else instead of yourself'));
 
 async function execute(interaction) {
@@ -66,4 +67,4 @@ async function execute(interaction) {
   await interaction.editReply(`<@${targetId}> has been dropped from \`${eventId}\`.${forfeitNote}`);
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

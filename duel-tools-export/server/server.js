@@ -5825,16 +5825,21 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { running: _eventsBackfillRunning });
   }
 
-  // Standard Swiss tie-break math: match-win percentage (MWP) floored at 1/3
-  // (so dropping/losing on purpose can't drag an opponent's own tie-breaks
-  // down below what a min-effort player would score) — a bye counts as a win
-  // for the player who received it but isn't a real opponent for anyone
-  // else's OWP/OOWP. Works fine for SE/DE/Round Robin too (OWP/OOWP just
-  // won't be the primary sort key the UI uses for those formats).
+  // Standard Swiss tie-break math, matched to Mantis (the legacy Upper Deck
+  // tournament software this is meant to follow, per user request
+  // 2026-12-26): Match Points -> OWP (match-win %, floored at 1/3 so
+  // dropping/losing on purpose can't drag an opponent's own tie-breaks down
+  // below what a min-effort player would score) -> OOWP -> round-loss-timing
+  // (favors whoever took their losses LATER in the event) as the 4th and
+  // final tiebreak, for the rare case two players are still fully tied after
+  // the first three. A bye counts as a win for the player who received it
+  // but isn't a real opponent for anyone else's OWP/OOWP. Works fine for
+  // SE/DE/Round Robin too (OWP/OOWP/round-loss-timing just won't be the
+  // primary sort key the UI uses for those formats).
   function computeLiveEventStandings(evt) {
     const pIds = Object.keys(evt.participants);
     const stats = {};
-    pIds.forEach(id => { stats[id] = { wins: 0, losses: 0, ties: 0, opponents: [] }; });
+    pIds.forEach(id => { stats[id] = { wins: 0, losses: 0, ties: 0, opponents: [], lastLossRound: -Infinity }; });
 
     for (const m of evt.matches) {
       if (!m.player1DiscordId) continue;
@@ -5846,7 +5851,16 @@ const server = http.createServer(async (req, res) => {
       if (stats[m.player2DiscordId]) stats[m.player2DiscordId].opponents.push(m.player1DiscordId);
       if (!m.winnerDiscordId) continue; // not yet reported — doesn't count toward W/L yet
       if (stats[m.winnerDiscordId]) stats[m.winnerDiscordId].wins++;
-      if (stats[m.loserDiscordId]) stats[m.loserDiscordId].losses++;
+      if (stats[m.loserDiscordId]) {
+        stats[m.loserDiscordId].losses++;
+        // Track the LATEST round any of this player's losses happened in --
+        // Mantis's 4th tiebreaker compares this, not total losses. Players
+        // who never lost keep -Infinity, which sorts them above anyone who
+        // has lost at all once this tier is actually reached.
+        if (typeof m.round === 'number' && m.round > stats[m.loserDiscordId].lastLossRound) {
+          stats[m.loserDiscordId].lastLossRound = m.round;
+        }
+      }
     }
 
     const mwp = (id) => {
@@ -5875,10 +5889,10 @@ const server = http.createServer(async (req, res) => {
       return {
         discordId: id, name: p.kdtPlayerName || p.dbUsername, dropped: p.dropped,
         score: s.wins + s.ties * 0.5, wins: s.wins, losses: s.losses, ties: s.ties,
-        owp: owp[id], oowp: oowp[id],
+        owp: owp[id], oowp: oowp[id], lastLossRound: s.lastLossRound,
       };
     });
-    rows.sort((a, b) => b.score - a.score || b.owp - a.owp || b.oowp - a.oowp);
+    rows.sort((a, b) => b.score - a.score || b.owp - a.owp || b.oowp - a.oowp || b.lastLossRound - a.lastLossRound);
     rows.forEach((r, i) => { r.rank = i + 1; });
     return rows;
   }

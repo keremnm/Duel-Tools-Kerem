@@ -62,6 +62,24 @@ client.once('ready', async () => {
 });
 
 client.on('interactionCreate', async (interaction) => {
+  // Live-events eventid dropdown (user request 2026-12-26) -- every command
+  // with an eventid option now has .setAutocomplete(true) on it and exports
+  // the shared eventIdAutocomplete handler (src/lib/eventAutocomplete.js) as
+  // `autocomplete`. Unlike a real command, autocomplete has no ephemeral-
+  // error-reply fallback and a ~3s budget, so a failure here just responds
+  // empty rather than leaving the interaction to time out.
+  if (interaction.isAutocomplete()) {
+    const command = client.commands.get(interaction.commandName);
+    if (!command || !command.autocomplete) return;
+    try {
+      await command.autocomplete(interaction, client);
+    } catch (e) {
+      console.error(`[autocomplete:${interaction.commandName}] failed:`, e);
+      if (!interaction.responded) await interaction.respond([]).catch(() => {});
+    }
+    return;
+  }
+
   if (interaction.isChatInputCommand()) {
     const command = client.commands.get(interaction.commandName);
     if (!command) return;

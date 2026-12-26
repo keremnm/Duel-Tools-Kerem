@@ -10,12 +10,13 @@
 
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 
 const data = new SlashCommandBuilder()
   .setName('destroy')
   .setDescription('Permanently delete a live event and its Discord channels/role.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setRequired(true))
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setAutocomplete(true).setRequired(true))
   .addBooleanOption(o => o.setName('confirm').setDescription('Must be true — this cannot be undone').setRequired(true));
 
 async function execute(interaction) {
@@ -74,4 +75,4 @@ async function execute(interaction) {
   );
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

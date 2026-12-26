@@ -7,11 +7,12 @@
 
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 
 const data = new SlashCommandBuilder()
   .setName('standings')
   .setDescription('Show the current standings for a live event.')
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setRequired(true));
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setAutocomplete(true).setRequired(true));
 
 async function execute(interaction) {
   await interaction.deferReply();
@@ -53,4 +54,4 @@ async function execute(interaction) {
   await interaction.editReply({ embeds });
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

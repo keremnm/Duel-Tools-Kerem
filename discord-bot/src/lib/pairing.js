@@ -134,22 +134,29 @@ function swissPairings(standings, priorOpponents, priorByes) {
 
   let pool = standings.map(s => s.id);
   const matches = [];
+  const scoreOf = new Map(standings.map(s => [s.id, s.score]));
 
-  // Bye handling for an odd field: give it to the lowest-ranked player who
-  // hasn't had one yet (standard convention — a bye should never go to the
-  // top of the standings while anyone lower hasn't had one).
+  // Bye handling for an odd field. Matched to Mantis (the legacy Upper Deck
+  // tournament software this is meant to follow, per user request
+  // 2026-12-26): the bye goes to a RANDOM player in the LOWEST point
+  // bracket (score group) who hasn't had one yet -- not deterministically
+  // whoever has the single worst tiebreak rank in the whole field (that was
+  // the old behavior here, and it's wrong: Mantis picks randomly among
+  // everyone tied at the bottom, not just the literal last-ranked person).
+  // Falls back to the whole field if literally everyone already has a bye
+  // (shouldn't normally happen -- more byes than rounds played).
   let byePlayer = null;
   if (pool.length % 2 === 1) {
-    for (let i = pool.length - 1; i >= 0; i--) {
-      if (!byes.has(pool[i])) { byePlayer = pool[i]; break; }
-    }
-    if (byePlayer === null) byePlayer = pool[pool.length - 1]; // everyone's had one — just pick last place
+    let eligible = pool.filter(id => !byes.has(id));
+    if (!eligible.length) eligible = [...pool];
+    const lowestScore = Math.min(...eligible.map(id => scoreOf.get(id)));
+    const lowestBracket = eligible.filter(id => scoreOf.get(id) === lowestScore);
+    byePlayer = lowestBracket[Math.floor(Math.random() * lowestBracket.length)];
     pool = pool.filter(id => id !== byePlayer);
   }
 
   // Group by score, preserving standings order (which is already
   // score/tiebreak sorted) within each group.
-  const scoreOf = new Map(standings.map(s => [s.id, s.score]));
   const groups = [];
   let current = [];
   let currentScore = null;
@@ -166,14 +173,26 @@ function swissPairings(standings, priorOpponents, priorByes) {
   }
   if (current.length) groups.push(current);
 
+  // Mantis pairs RANDOMLY within each score group (not by within-group
+  // standings/tiebreak order -- that was the old behavior here, and it made
+  // pairings deterministic: whoever had the best OWP/OOWP in a tied group
+  // always landed against the same relative opponent every time), and
+  // randomly picks who pairs down when a group has an odd remainder.
+  // Shuffling each group (floats included) right before the same greedy
+  // no-rematch pairing loop gets both at once: the loop still prefers an
+  // unplayed opponent and only floats someone when every remaining option
+  // in the group is a repeat, but WHICH players end up paired together, and
+  // WHICH one floats on an odd group, is now random instead of always being
+  // determined by standings order.
   let float = []; // players pushed down from a higher score group
   for (let gi = 0; gi < groups.length; gi++) {
-    let group = [...float, ...groups[gi]];
+    let group = shuffle([...float, ...groups[gi]]);
     float = [];
 
     while (group.length >= 2) {
       const a = group.shift();
-      // Find the first opponent in this group 'a' hasn't already played.
+      // Find the first opponent in this (now-shuffled) group 'a' hasn't
+      // already played.
       let idx = group.findIndex(b => !hasPlayed(a, b));
       if (idx === -1) {
         // Everyone left in this group is a rematch — float 'a' down to the
@@ -190,10 +209,11 @@ function swissPairings(standings, priorOpponents, priorByes) {
   }
 
   // Leftover floats after the last group (can happen if every remaining
-  // pairing in the lowest group(s) was a rematch) — pair them off
-  // regardless of score as a last resort rather than leaving someone
-  // unpaired; a genuine rematch here is rare and strictly better than no
-  // match at all.
+  // pairing in the lowest group(s) was a rematch) — shuffle these too for
+  // the same reason, then pair them off regardless of score as a last
+  // resort rather than leaving someone unpaired; a genuine rematch here is
+  // rare and strictly better than no match at all.
+  float = shuffle(float);
   while (float.length >= 2) {
     const a = float.shift();
     let idx = float.findIndex(b => !hasPlayed(a, b));

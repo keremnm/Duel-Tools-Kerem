@@ -7,12 +7,13 @@
 
 const { SlashCommandBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const { findOpenMatch, extractReplayId } = require('../lib/matchLookup');
 
 const data = new SlashCommandBuilder()
   .setName('loss')
   .setDescription('Report that you lost your match this round.')
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setRequired(true))
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setAutocomplete(true).setRequired(true))
   .addUserOption(o => o.setName('opponent').setDescription('Who you played').setRequired(true))
   .addStringOption(o => o.setName('replay').setDescription('DuelingBook replay link or id (optional)'));
 
@@ -49,4 +50,4 @@ async function execute(interaction) {
   await interaction.editReply(`Reported — <@${opponent.id}> can now run \`/won\` to confirm the win${patch.replayId ? ' (replay attached)' : ''}.`);
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

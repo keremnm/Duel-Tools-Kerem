@@ -6,12 +6,13 @@
 
 const { SlashCommandBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const dmFlow = require('../lib/dmFlow');
 
 const data = new SlashCommandBuilder()
   .setName('submit')
   .setDescription('Submit or update your decklist for an event you\'re registered for.')
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setRequired(true));
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID (e.g. S10-PLAYOFFS)').setAutocomplete(true).setRequired(true));
 
 async function execute(interaction) {
   await interaction.deferReply({ ephemeral: true });
@@ -51,4 +52,4 @@ async function execute(interaction) {
   await interaction.editReply('Check your DMs!');
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };

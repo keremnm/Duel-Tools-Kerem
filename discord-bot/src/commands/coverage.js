@@ -10,13 +10,14 @@
 
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const kdt = require('../lib/kdtApi');
+const { eventIdAutocomplete } = require('../lib/eventAutocomplete');
 const { importRoundReplays } = require('../lib/replayImport');
 
 const data = new SlashCommandBuilder()
   .setName('coverage')
   .setDescription('Import final replays, post results, and close out a live event.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setRequired(true));
+  .addStringOption(o => o.setName('eventid').setDescription('The EventID').setAutocomplete(true).setRequired(true));
 
 function nameOf(participants, id) {
   const p = participants[id];
@@ -83,4 +84,4 @@ async function execute(interaction) {
   );
 }
 
-module.exports = { data, execute };
+module.exports = { data, execute, autocomplete: eventIdAutocomplete };
