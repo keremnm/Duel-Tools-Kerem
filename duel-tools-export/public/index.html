@@ -49714,7 +49714,172 @@ function liveRenderDetailBody() {
   else liveRenderPairings(body, event);
 }
 
+// ── Live Events: shared on-demand replay fetch/parse cache ───────────────
+// Backs three features that all need the same underlying replay data: the
+// per-match game-score pills ("2-1"), the per-player deck-type badges
+// (merged across every match that player's played so far this event), and
+// the "View Scraped Decklist" button's jump into the real Deck Viewer. One
+// shared cache (keyed by replayId) means a replay already fetched for one
+// of these never gets re-fetched for another, and two players who shared a
+// match never trigger two separate network calls for it either.
+const _liveReplayCache = {};
+function liveGetRawReplay(replayId) {
+  if (!_liveReplayCache[replayId]) _liveReplayCache[replayId] = loadReplay(replayId);
+  return _liveReplayCache[replayId];
+}
+
+// Per-match game score, read from the replay itself (not the stored
+// winner/loserDiscordId, which only records who won the match, not the
+// game count) — e.g. {player1Wins:2, player2Wins:1}. duelingbook's own
+// player1/player2 assignment on the replay is independent of which side KDT
+// calls player1DiscordId, so this re-aligns by matching dbUsername.
+async function liveGetMatchScore(event, m) {
+  if (!m.replayId) return null;
+  const raw = await liveGetRawReplay(m.replayId);
+  if (!raw.player1 || !raw.player2) return null;
+  const parsed = parseMatch(m.replayId, raw.allPlays, raw.player1, [], raw.player1, raw.player2);
+  if (!parsed) return null;
+  const p1 = event.participants && event.participants[m.player1DiscordId];
+  const p1db = ((p1 && p1.dbUsername) || '').toLowerCase();
+  const flipped = p1db && (raw.player1 || '').toLowerCase() !== p1db;
+  return flipped
+    ? { player1Wins: parsed.oppW, player2Wins: parsed.myW }
+    : { player1Wins: parsed.myW, player2Wins: parsed.oppW };
+}
+
+// Deck-type label for one player, merged across EVERY one of their matches
+// in this event that has a replay attached so far — same classifyFromCards()
+// the Replay Scraper's own merged decklist uses. Returns null until at
+// least one of their replays has been scraped (deliberate — "deck type
+// labels only appear after the replay is pasted"). Cached per discordId,
+// keyed by the exact set of replayIds it was built from, so a newly-added
+// replay (another round played) invalidates and recomputes automatically.
+// Attaches a just-parsed live-event replay to a player's actual permanent
+// profile (the real cross-event batch, via the SAME POST /api/batches/:id/
+// replay route Format Library imports use — see that flow's own comment a
+// little above this one) — not just this page's own temporary scrape view.
+// Per explicit instruction: "these replays should begin to get parsed as
+// they get added and can even be added to the players profile they
+// include." Skipped entirely for any event whose ID contains "test"
+// (case-insensitive), per explicit instruction, so a throwaway test event
+// never writes into a real player's permanent replay history. Deliberately
+// does NOT auto-create a brand-new profile for a player with none yet
+// (unlike the Format Library bulk importer) — that's a bigger standing
+// decision than "save this one replay" and hasn't been asked for here; it
+// only attaches when a matching profile already exists. The server's own
+// addReplayToBatchData already dedupes by replayId within a batch, so this
+// is safe to call again on every page load/poll — _liveSavedToProfile just
+// avoids redundant network calls within one page session.
+const _liveSavedToProfile = new Set();
+async function liveMaybeSaveReplayToProfile(event, discordId, replayId, raw, parsed) {
+  if (!replayId || !parsed) return;
+  if ((event.eventId || '').toLowerCase().includes('test')) return;
+  const dedupeKey = replayId + ':' + discordId;
+  if (_liveSavedToProfile.has(dedupeKey)) return;
+  _liveSavedToProfile.add(dedupeKey);
+  const p = event.participants && event.participants[discordId];
+  if (!p || !p.dbUsername) return;
+  try {
+    const batchIds = await findBatchIdsForPlayer([p.dbUsername, p.kdtPlayerName].filter(Boolean));
+    if (!batchIds.length) return; // no existing profile — not auto-created here
+    const data = {
+      replayId, plays: raw.plays || [], allPlays: [],
+      timedOut: raw.timedOut, player1: raw.player1 || null, player2: raw.player2 || null,
+      parsed: { games: parsed.games, allMine: parsed.allMine, allOpp: parsed.allOpp, oppName: parsed.oppName, myW: parsed.myW, oppW: parsed.oppW, draws: parsed.draws, score: parsed.score, result: parsed.result },
+      oppName: parsed.oppName || '', eventLabel: event.eventId || '', round: '', noCrossLink: true,
+    };
+    for (const batchId of batchIds) {
+      try {
+        const res = await fetch(API + '/batches/' + batchId + '/replay', { method: 'POST', headers: authHeaders(), body: JSON.stringify(data) });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+      } catch (e) { console.warn('[live] failed to save replay to profile batch', batchId, e.message); }
+    }
+  } catch (e) { console.warn('[live] profile lookup failed for', discordId, e.message); }
+}
+
+const _liveDeckTypeCache = {};
+async function liveGetPlayerDeckType(event, discordId) {
+  const p = event.participants && event.participants[discordId];
+  if (!p) return null;
+  const replayIds = [...new Set(
+    (event.matches || [])
+      .filter(m => (m.player1DiscordId === discordId || m.player2DiscordId === discordId) && m.replayId)
+      .map(m => m.replayId)
+  )];
+  if (!replayIds.length) return null;
+  const key = replayIds.slice().sort().join(',');
+  const cached = _liveDeckTypeCache[discordId];
+  if (cached && cached.key === key) return cached.dc;
+
+  const playerName = p.dbUsername || p.kdtPlayerName || '';
+  const combined = {};
+  for (const id of replayIds) {
+    const raw = await liveGetRawReplay(id);
+    if (!raw.player1 || !raw.player2) continue;
+    const parsed = parseMatch(id, raw.allPlays, playerName, [], raw.player1, raw.player2);
+    if (!parsed) continue;
+    liveMaybeSaveReplayToProfile(event, discordId, id, raw, parsed); // fire-and-forget — never blocks the deck-type badge on a save
+    (parsed.allMine || []).forEach(c => {
+      if (!combined[c.name] || c.raw > combined[c.name].raw) combined[c.name] = { ...c };
+    });
+  }
+  const cards = Object.values(combined);
+  const cls = cards.length ? classifyFromCards(cards) : null;
+  const dc = cls ? cls.dc : null;
+  _liveDeckTypeCache[discordId] = { key, dc };
+  return dc;
+}
+
+// Patches every deck-type badge for this player already in the DOM (a
+// player can appear in more than one round's row in Pairings, so this is a
+// class, not a single id) once their deck type resolves.
+async function liveResolvePlayerDeckType(event, discordId) {
+  try {
+    const dc = await liveGetPlayerDeckType(event, discordId);
+    if (!dc) return;
+    document.querySelectorAll('.live-dt-' + discordId).forEach(el => {
+      el.textContent = dc;
+      el.style.display = 'inline-block';
+    });
+  } catch (e) { /* badge just stays hidden — not fatal */ }
+}
+
+// Patches one match's two score pills once its replay resolves, and colors
+// the winner's pill amber (same accent Pairings/Standings already use for a
+// win) once it's known which side that was.
+async function liveResolveMatchScore(event, m) {
+  try {
+    const score = await liveGetMatchScore(event, m);
+    if (!score) return;
+    const el1 = document.getElementById('live-mscore-' + m.id + '-' + m.player1DiscordId);
+    const el2 = m.player2DiscordId ? document.getElementById('live-mscore-' + m.id + '-' + m.player2DiscordId) : null;
+    if (el1) {
+      el1.textContent = score.player1Wins;
+      if (m.winnerDiscordId === m.player1DiscordId) { el1.style.background = 'var(--amber)'; el1.style.color = '#050508'; }
+    }
+    if (el2) {
+      el2.textContent = score.player2Wins;
+      if (m.winnerDiscordId === m.player2DiscordId) { el2.style.background = 'var(--amber)'; el2.style.color = '#050508'; }
+    }
+  } catch (e) { /* pills just stay blank — not fatal */ }
+}
+
+// Pairings dispatcher — Swiss/round robin get the new Challonge-style grid
+// of match cards (per explicit request, screenshot of challonge.com's own
+// Swiss pairings view). Single/Double Elimination keep the old simple table
+// for now — a real connected bracket-tree view (per the separate challonge
+// bracket screenshot) is a bigger, separately-scoped piece of work still to
+// come, and DE's own losers-bracket advancement has a pre-existing backlog
+// bug besides.
 function liveRenderPairings(body, event) {
+  if (event.tournamentType === 'se' || event.tournamentType === 'de') {
+    liveRenderPairingsSimple(body, event);
+  } else {
+    liveRenderPairingsSwiss(body, event);
+  }
+}
+
+function liveRenderPairingsSimple(body, event) {
   const rounds = {};
   (event.matches || []).forEach(m => { (rounds[m.round] = rounds[m.round] || []).push(m); });
   const roundNums = Object.keys(rounds).map(Number).sort((a, b) => b - a); // most recent first
@@ -49753,17 +49918,97 @@ function liveRenderPairings(body, event) {
   body.innerHTML = html;
 }
 
+function liveRenderPairingsSwiss(body, event) {
+  const rounds = {};
+  (event.matches || []).forEach(m => { (rounds[m.round] = rounds[m.round] || []).push(m); });
+  const roundNums = Object.keys(rounds).map(Number).sort((a, b) => b - a); // most recent first
+  if (!roundNums.length) {
+    body.innerHTML = '<div style="color:var(--muted)">No rounds have started yet.</div>';
+    return;
+  }
+  const liveBadge = event.status === 'live'
+    ? '<span style="float:right;display:inline-flex;align-items:center;gap:5px;background:#2a1414;border:1px solid var(--red);color:var(--red);font-size:10px;font-weight:bold;padding:3px 10px;border-radius:12px">' +
+      '<span style="width:6px;height:6px;border-radius:50%;background:var(--red);display:inline-block"></span>LIVE</span>'
+    : '';
+  let html = liveBadge +
+    '<div style="color:var(--muted);font-size:11px;margin-bottom:14px;clear:both">💡 Click a player\'s name to view their replays and scraped decklist from this event.</div>';
+
+  for (const rn of roundNums) {
+    html += '<div style="font-weight:bold;color:var(--amber);margin:14px 0 8px">Round ' + rn + '</div>';
+    html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-bottom:6px">';
+    rounds[rn].forEach((m, i) => { html += _liveMatchCardHtml(event, m, i + 1); });
+    html += '</div>';
+  }
+  body.innerHTML = html;
+
+  // Progressive enhancement — each match's score pills and each player's
+  // deck-type badge resolve independently after the initial render, so the
+  // grid itself never waits on a replay fetch to appear.
+  (event.matches || []).forEach(m => { if (m.replayId) liveResolveMatchScore(event, m); });
+  const seenPlayers = new Set();
+  (event.matches || []).forEach(m => {
+    [m.player1DiscordId, m.player2DiscordId].forEach(id => {
+      if (id && !seenPlayers.has(id)) { seenPlayers.add(id); liveResolvePlayerDeckType(event, id); }
+    });
+  });
+}
+
+function _liveMatchCardHtml(event, m, matchNum) {
+  const p1Obj = event.participants && event.participants[m.player1DiscordId];
+  const p2Obj = m.player2DiscordId && event.participants && event.participants[m.player2DiscordId];
+  const p1Name = nameOfLiveParticipant(event, m.player1DiscordId);
+  const p2Name = m.player2DiscordId ? nameOfLiveParticipant(event, m.player2DiscordId) : null;
+  const isBye = !m.player2DiscordId;
+
+  const row = (discordId, name, obj, isWinner) => {
+    if (!discordId) return '';
+    const dropped = obj && obj.dropped;
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px' +
+      (isWinner ? ';background:rgba(255,191,0,.07)' : '') + '">' +
+      '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+      '<span style="cursor:pointer' + (dropped ? ';color:var(--muted);text-decoration:line-through' : '') + '" onclick="livePlayerView(\'' + discordId + '\')">' + _escapeHtml(name) + '</span>' +
+      (dropped ? ' <span style="color:var(--red);font-weight:bold;font-size:9px">DROPPED</span>' : '') +
+      ' <span class="live-dt-' + discordId + '" style="display:none;font-size:9px;color:var(--blue);border:1px solid var(--blue);border-radius:3px;padding:0 5px;margin-left:4px;white-space:nowrap"></span>' +
+      '</span>' +
+      '<span id="live-mscore-' + m.id + '-' + discordId + '" style="flex-shrink:0;min-width:18px;text-align:center;font-weight:bold;font-size:11px;padding:2px 7px;border-radius:4px;background:var(--border);color:var(--muted)"></span>' +
+      '</div>';
+  };
+
+  let inner;
+  if (isBye) {
+    inner = row(m.player1DiscordId, p1Name, p1Obj, false) +
+      '<div style="padding:6px 10px;color:var(--muted);font-style:italic;font-size:11px;border-top:1px dashed var(--border)">— Bye —</div>';
+  } else {
+    const p1Win = !!m.winnerDiscordId && m.winnerDiscordId === m.player1DiscordId;
+    const p2Win = !!m.winnerDiscordId && m.winnerDiscordId === m.player2DiscordId;
+    inner = row(m.player1DiscordId, p1Name, p1Obj, p1Win) +
+      '<div style="border-top:1px solid var(--border)"></div>' +
+      row(m.player2DiscordId, p2Name, p2Obj, p2Win);
+  }
+
+  const replayLink = m.replayId
+    ? '<a href="https://www.duelingbook.com/replay?id=' + encodeURIComponent(m.replayId) + '" target="_blank" style="color:var(--blue);font-size:9px;text-decoration:none">▶ replay</a>'
+    : '<span style="color:var(--muted);font-size:9px">in progress</span>';
+
+  return '<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--card2)' + (isBye ? ';border-style:dashed' : '') + '">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 10px;font-size:9px;color:var(--muted)">' +
+    '<span>#' + matchNum + '</span>' + replayLink + '</div>' +
+    inner + '</div>';
+}
+
 function liveRenderStandings(body, event) {
   const rows = event.standings || [];
   if (!rows.length) { body.innerHTML = '<div style="color:var(--muted)">No standings yet.</div>'; return; }
-  let html = '<table style="width:100%;border-collapse:collapse">' +
+  let html = '<div style="color:var(--muted);font-size:11px;margin-bottom:10px">💡 Click a player\'s name to view their replays and scraped decklist from this event.</div>';
+  html += '<table style="width:100%;border-collapse:collapse">' +
     '<thead><tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">' +
-    '<th style="padding:6px 8px">#</th><th style="padding:6px 8px">Player</th><th style="padding:6px 8px">Record</th>' +
+    '<th style="padding:6px 8px">#</th><th style="padding:6px 8px">Player</th><th style="padding:6px 8px">Deck</th><th style="padding:6px 8px">Record</th>' +
     '<th style="padding:6px 8px">Pts</th><th style="padding:6px 8px">OWP</th><th style="padding:6px 8px">OOWP</th></tr></thead><tbody>';
   rows.forEach(r => {
     html += '<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="livePlayerView(\'' + r.discordId + '\')">' +
       '<td style="padding:6px 8px">' + r.rank + '</td>' +
       '<td style="padding:6px 8px">' + _escapeHtml(r.name) + (r.dropped ? ' <span style="color:var(--red);font-weight:bold;font-size:10px">DROPPED</span>' : '') + '</td>' +
+      '<td style="padding:6px 8px"><span class="live-dt-' + r.discordId + '" style="display:none;font-size:10px;color:var(--blue);border:1px solid var(--blue);border-radius:3px;padding:1px 6px"></span></td>' +
       '<td style="padding:6px 8px">' + r.wins + '-' + r.losses + (r.ties ? ('-' + r.ties) : '') + '</td>' +
       '<td style="padding:6px 8px">' + r.score + '</td>' +
       '<td style="padding:6px 8px">' + (r.owp * 100).toFixed(1) + '%</td>' +
@@ -49772,6 +50017,7 @@ function liveRenderStandings(body, event) {
   });
   html += '</tbody></table>';
   body.innerHTML = html;
+  rows.forEach(r => liveResolvePlayerDeckType(event, r.discordId));
 }
 
 function liveBackToEventFromPlayer() {
@@ -49779,23 +50025,64 @@ function liveBackToEventFromPlayer() {
   document.getElementById('live-detail-view').style.display = 'flex';
 }
 
-// Renders one decklist section (Main/Extra/Side) as one tile per physical
-// copy — matches the existing deck-viewer's own renderGrid convention
-// elsewhere in this file (no quantity badges, duplicates shown as repeated
-// tiles) rather than inventing a different convention just for this page.
-function liveRenderDeckSection(passcodes, label) {
-  if (!passcodes || !passcodes.length) return '';
-  let html = '<div style="color:var(--muted);font-size:11px;margin:10px 0 4px">' + label + ' (' + passcodes.length + ')</div>';
-  html += '<div style="display:grid;grid-template-columns:repeat(10,64px);gap:5px;margin-bottom:4px">';
-  passcodes.forEach(pc => {
-    const name = (window._passcodeCache && window._passcodeCache[pc]) || '';
-    const imgId = (window._cardDataCache && window._cardDataCache[pc] && window._cardDataCache[pc].imageId) || pc;
-    html += '<img src="https://images.ygoprodeck.com/images/cards/' + imgId + '.jpg" title="' + _escapeHtml(name || ('#' + pc)) +
-      '" alt="' + _escapeHtml(name || ('#' + pc)) + '" loading="lazy" ' +
-      'style="width:100%;border-radius:3px;display:block;background:var(--card2)" onerror="this.style.opacity=0.3">';
-  });
-  html += '</div>';
-  return html;
+// Auto-scrapes + parses every replay from this ONE player's own matches so
+// far in this live event, then jumps into the real Deck Viewer page scoped
+// to that synthetic batch — same mechanism the Replay Scraper page's own
+// scraperOpenDeckViewer()/scraperParse() already use (loadReplay() +
+// parseMatch(), then buildDeck() + switchTab('deck',...)), just driven by
+// this player's own match replayIds instead of pasted links. User
+// correction 2026-12-26 (screenshot of the raw registered decklist showing
+// here): "no no you loaded that players decklist here, never during a live
+// duel do you load someones decklists only after /coverage. this should be
+// a merged decklist from parsed replays from this player we clicked on. it
+// should look very similar to hos replay scraper outputs." Reusing the
+// Replay Scraper's own machinery means the merged decklist, G1/G2/G3 game
+// labels, matchup filter dropdown, and per-replay detail view are all
+// inherited for free instead of being rebuilt here.
+async function liveOpenPlayerScrape(discordId) {
+  const event = _liveState.currentEvent;
+  if (!event) return;
+  const p = event.participants && event.participants[discordId];
+  if (!p) return;
+  const replayIds = [...new Set(
+    (event.matches || [])
+      .filter(m => (m.player1DiscordId === discordId || m.player2DiscordId === discordId) && m.replayId)
+      .map(m => m.replayId)
+  )];
+  if (!replayIds.length) return;
+
+  const btn = document.getElementById('live-player-scrape-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading replays…'; }
+
+  const playerName = p.dbUsername || p.kdtPlayerName || '';
+  const batch = {
+    id: '__live__:' + discordId, isTemp: true,
+    name: (p.kdtPlayerName || p.dbUsername || discordId) + ' — Live Scrape',
+    player: playerName, aliases: [], replays: [],
+  };
+
+  for (const id of replayIds) {
+    let result;
+    try { result = await liveGetRawReplay(id); } catch (e) { continue; } // shared cache — same replay may already be fetched for a score pill/deck-type badge
+    let parsed = null;
+    if (result.player1 && result.player2) {
+      parsed = parseMatch(id, result.allPlays, playerName, [], result.player1, result.player2);
+      liveMaybeSaveReplayToProfile(_liveState.currentEvent, discordId, id, result, parsed); // fire-and-forget
+    }
+    const thumbIds = [...new Set((parsed ? parsed.allMine : []).map(c => c.id).filter(Boolean))];
+    if (thumbIds.length) { try { await lookupPasscodeNames(thumbIds); } catch (e) {} }
+    batch.replays.push({
+      replayId: id, plays: result.plays || [], allPlays: [],
+      timedOut: result.timedOut, player1: result.player1 || null, player2: result.player2 || null,
+      parsed: parsed ? { games: parsed.games, allMine: parsed.allMine, allOpp: parsed.allOpp, oppName: parsed.oppName, myW: parsed.myW, oppW: parsed.oppW, draws: parsed.draws, score: parsed.score, result: parsed.result } : null,
+      oppName: parsed ? parsed.oppName : '', eventLabel: event.eventId || '', round: '',
+    });
+  }
+
+  _activeBatch = batch;
+  _batchLocalEdits = false;
+  buildDeck();
+  switchTab('deck', _navBtnForTab('deck'));
 }
 
 async function livePlayerView(discordId) {
@@ -49831,25 +50118,21 @@ async function livePlayerView(discordId) {
   html += '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><thead><tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">' +
     '<th style="padding:6px 8px">Round</th><th style="padding:6px 8px">Opponent</th><th style="padding:6px 8px">Result</th></tr></thead><tbody>' +
     (rowsHtml || '<tr><td colspan="3" style="padding:10px;color:var(--muted)">No matches yet.</td></tr>') + '</tbody></table>';
-  html += '<div style="font-weight:bold;color:var(--amber);margin-bottom:4px">Decklist' +
-    (p.decklistLegal === false ? ' <span style="color:var(--red);font-size:11px">(flagged illegal)</span>' : '') + '</div>';
-  html += '<div id="live-player-decklist">' + (p.decklistPasscodes ? 'Loading decklist…' : '<span style="color:var(--muted)">No decklist on file.</span>') + '</div>';
-  body.innerHTML = html;
 
-  // decklistPasscodes is {main:[ids], extra:[ids], side:[ids]} — the exact
-  // shape deckLegality.js's checkSubmittedDecklist/parseYdkText produce and
-  // the bot saves verbatim on the participant record.
-  const dl = p.decklistPasscodes;
-  if (!dl) return;
-  const deckDiv = document.getElementById('live-player-decklist');
-  const allIds = [...new Set([...(dl.main || []), ...(dl.extra || []), ...(dl.side || [])])];
-  try {
-    if (allIds.length) await lookupPasscodeNames(allIds);
-  } catch (e) { /* tiles fall back to #id text below — not fatal */ }
-  deckDiv.innerHTML =
-    liveRenderDeckSection(dl.main, 'Main Deck') +
-    liveRenderDeckSection(dl.extra, 'Extra Deck') +
-    liveRenderDeckSection(dl.side, 'Side Deck');
+  // Deliberately NEVER the raw registered decklist (p.decklistPasscodes)
+  // while the event is live — that's only shown post-/coverage elsewhere.
+  // This button auto-scrapes this player's own match replays so far and
+  // opens the real Deck Viewer (merged decklist from what's actually been
+  // played/seen), exactly like the Replay Scraper page's own output.
+  const scrapeableCount = myMatches.filter(m => m.replayId).length;
+  html += '<div style="font-weight:bold;color:var(--amber);margin-bottom:4px">Scraped Decklist</div>';
+  html += '<div style="color:var(--muted);font-size:11px;margin-bottom:10px">Built from this player\'s own replays in this event — not their submitted decklist.</div>';
+  if (scrapeableCount) {
+    html += '<button id="live-player-scrape-btn" onclick="liveOpenPlayerScrape(\'' + discordId + '\')" class="btn-go" style="font-size:12px;padding:8px 16px">🔍 View Scraped Decklist (' + scrapeableCount + ' replay' + (scrapeableCount === 1 ? '' : 's') + ')</button>';
+  } else {
+    html += '<span style="color:var(--muted)">No replays scraped for this player yet.</span>';
+  }
+  body.innerHTML = html;
 }
 
 </script>

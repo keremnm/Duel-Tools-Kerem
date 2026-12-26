@@ -29,7 +29,7 @@ const crypto = require('crypto');
 const {
   SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder,
   ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder,
-  StringSelectMenuBuilder,
+  StringSelectMenuBuilder, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel,
 } = require('discord.js');
 const kdt = require('../lib/kdtApi');
 const { FORMATS } = require('../lib/deckLegality');
@@ -314,6 +314,32 @@ async function finalizeCreate(interaction, draft) {
         `The event will still work, but the site's live page may not show the right channels yet — try again or let me know.`,
       components: [],
     });
+  }
+
+  // 4. Discord's own native Scheduled Event (the server's "Events" tab) —
+  // user request 2026-12-26: "an event in the server event tab should be
+  // made for this event when created with the start time etc." An EXTERNAL
+  // scheduled event (not tied to a voice/stage channel — this tournament
+  // runs in text channels + the KDT site) requires BOTH a start and an end
+  // time; there's no real known end time at creation (round count isn't
+  // fixed until /eventstart, and timed-round length varies per event), so
+  // this defaults to a 24h window as a placeholder — admins can drag the end
+  // time out in Discord's own Events UI if the event runs longer. Best-
+  // effort: a failure here shouldn't undo the event/channels/role already
+  // created above.
+  try {
+    const scheduledEndTime = new Date(startAtDate.getTime() + 24 * 60 * 60 * 1000);
+    await guild.scheduledEvents.create({
+      name: draft.name,
+      description: `EventID: ${draft.eventId} — ${FORMATS[draft.format].label}. Registration/pairings in #${mainChat.name}.`,
+      scheduledStartTime: startAtDate,
+      scheduledEndTime,
+      privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
+      entityType: GuildScheduledEventEntityType.External,
+      entityMetadata: { location: `#${mainChat.name}` },
+    });
+  } catch (e) {
+    console.error('[create] Discord scheduled event creation failed (continuing — event/channels/role are already set up fine):', e.message);
   }
 
   const roundOpt = ROUND_LENGTH_OPTIONS.find(o => o.value === String(draft.roundMinutes));

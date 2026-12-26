@@ -1,5 +1,35 @@
 'use strict';
 
+const kdt = require('./kdtApi');
+
+// Shared by /drop and /manualdrop — marks a participant dropped and, if they
+// have an open match this round, auto-forfeits it to their opponent so
+// /roundstart isn't blocked on a dangling unreported match. Returns a short
+// note to append to the caller's own reply (empty string if there was no
+// open match to forfeit).
+async function dropParticipantAndForfeit(eventId, event, targetId) {
+  await kdt.updateParticipant(eventId, targetId, { dropped: true });
+
+  if (event.status !== 'live') return '';
+  const openMatch = (event.matches || []).find(m =>
+    m.round === event.currentRound && !m.winnerDiscordId &&
+    (m.player1DiscordId === targetId || m.player2DiscordId === targetId)
+  );
+  if (!openMatch || !openMatch.player1DiscordId || !openMatch.player2DiscordId) return '';
+
+  const winnerId = openMatch.player1DiscordId === targetId ? openMatch.player2DiscordId : openMatch.player1DiscordId;
+  try {
+    // Satisfy the server's own /loss-before-/won ordering using the dropping
+    // player as the (forfeiting) loser, then the opponent as winner — no
+    // replay, since there was no game.
+    await kdt.updateMatch(eventId, openMatch.id, { loserDiscordId: targetId, reportedLoss: true });
+    await kdt.updateMatch(eventId, openMatch.id, { winnerDiscordId: winnerId, reportedWin: true });
+    return ` <@${winnerId}> has been awarded a forfeit win this round.`;
+  } catch (e) {
+    return ` (Couldn't auto-forfeit the current match: ${e.message} — an admin may need to resolve it manually.)`;
+  }
+}
+
 // Shared by /won, /loss, /drop — finds the current round's open (unreported)
 // match between two participants.
 function findOpenMatch(event, callerId, opponentId) {
@@ -32,4 +62,4 @@ function nameOf(participants, id) {
   return (p && (p.kdtPlayerName || p.dbUsername)) || `<@${id}>`;
 }
 
-module.exports = { findOpenMatch, extractReplayId, nameOf };
+module.exports = { findOpenMatch, extractReplayId, nameOf, dropParticipantAndForfeit };
