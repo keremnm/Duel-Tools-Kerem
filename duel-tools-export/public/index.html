@@ -1960,6 +1960,14 @@ select{cursor:pointer}
             <label title="Include DB Ladder (casual DuelingBook ladder) matches in this player's stats. Off by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--blue);font-family:monospace;cursor:pointer;white-space:nowrap">
               <input type="checkbox" id="profile-quick-ladder-cb" onchange="setProfileIncludeDbLadder(this.checked)"/> Ladder-
             </label>
+            <!-- 2026-12-27, explicit user request: a third quick toggle for
+                 FL-Ladder- events, same pattern as Academy-/Ladder- above.
+                 On by default -- FL-Ladder matches weren't excluded from a
+                 player's stats before this toggle existed, so defaulting it
+                 off would silently hide data profiles already showed. -->
+            <label title="Include FL-LADDER- events in this player's stats. On by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap">
+              <input type="checkbox" id="profile-quick-fl-ladder-cb" onchange="setProfileIncludeFlLadder(this.checked)"/> FL-Ladder-
+            </label>
             <span id="deckdata-filter-label" style="font-size:13px;font-weight:bold;letter-spacing:.03em;color:#050508;background:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap;padding:8px 18px;border-radius:7px;box-shadow:0 0 10px rgba(255,194,77,0.55);transition:box-shadow .15s,transform .15s" onclick="openProfileFilterModal()" onmouseenter="this.style.transform='translateY(-1px)'" onmouseleave="this.style.transform='none'">&#9660; DATA FILTER</span>
           </div>
           <button onclick="exportPlayerXLSX(_activeProfile?.player)" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:6px 12px;border-radius:6px;cursor:pointer" title="Export to Excel">⬇ Export</button>
@@ -24908,6 +24916,18 @@ function isAcademyRecord(r) {
   const label = (r.eventLabel || '').trim();
   return /^UM-ACAD/i.test(label) || /^ACADEMY-/i.test(label);
 }
+// FL-Ladder-sourced match -- the Format Library ladder season importer's own
+// tag convention (e.g. "FL-LADDER-WINTER2027"), same prefix check used
+// elsewhere in this file (_eventTagPriorityRank, the manual DB-Ladder import
+// textarea's optional 7th column). No abbreviated key form exists for this
+// one the way DB-Ladder has "DB" (see isDbLadderRecord) -- every FL-Ladder
+// label is always written out in full, so the prefix test alone is enough.
+function isFlLadderRecord(r) {
+  return /^FL-LADDER-/i.test((r.eventLabel || '').trim());
+}
+function isFlLadderKey(key) {
+  return /^FL-LADDER-/i.test(key || '');
+}
 // Key-level counterparts of the two record-level checks above, for callers
 // that only have an eventGroupKey (e.g. the Study page's per-key filter
 // buckets, see studyKeyCategory below) rather than a full record. A key IS
@@ -24929,6 +24949,13 @@ function isDbLadderKey(key) {
 // same convention _includeDbLadderRecords itself already uses.
 let _profileIncludeDbLadder = false;
 let _profileIncludeAcademy = true;
+// 2026-12-27, explicit user request: a third source toggle for FL-Ladder
+// matches (see isFlLadderRecord above), same pattern/independence as the two
+// above. On by default -- FL-Ladder records weren't excluded from a
+// player's stats at all before this toggle existed (no isFlLadderRecord
+// filter anywhere), so defaulting it off would silently change what every
+// existing profile already shows.
+let _profileIncludeFlLadder = true;
 // 2026-12-24: shared setters for the two places this state can now be
 // changed from — the quick Academy-/Ladder- checkboxes next to the header's
 // Data Filter button, and the same two toggles inside the filter modal
@@ -24941,6 +24968,7 @@ let _profileIncludeAcademy = true;
 // depends on this" step without duplicating that logic.
 function setProfileIncludeAcademy(v) { _profileIncludeAcademy = v; syncProfileSourceControls(); ddRenderMatchups(); }
 function setProfileIncludeDbLadder(v) { _profileIncludeDbLadder = v; syncProfileSourceControls(); ddRenderMatchups(); }
+function setProfileIncludeFlLadder(v) { _profileIncludeFlLadder = v; syncProfileSourceControls(); ddRenderMatchups(); }
 // updateFilterLabel() (called by rebuildProfileYearDropdown below) is the
 // one choke point every filter-state change already passes through, and it
 // now also syncs the quick checkboxes' .checked -- so this just needs to
@@ -38185,6 +38213,7 @@ function rebuildProfileYearDropdown(records) {
   };
   srcRow.appendChild(mkSourceToggle('Academy data', 'var(--green)', () => _profileIncludeAcademy, v => _profileIncludeAcademy = v));
   srcRow.appendChild(mkSourceToggle('DB-Ladder data', 'var(--blue)', () => _profileIncludeDbLadder, v => _profileIncludeDbLadder = v));
+  srcRow.appendChild(mkSourceToggle('FL-Ladder data', 'var(--amber)', () => _profileIncludeFlLadder, v => _profileIncludeFlLadder = v));
   panel.appendChild(srcRow);
 
   // ── Select All / Clear All — replaces the old "Include All Historical
@@ -38278,7 +38307,7 @@ function updateFilterLabel(allKeys) {
   // when a non-default filter (or either source toggle) is actually active,
   // so there's still a quick visual "something is filtered" signal.
   const isDefault = (_profileFilterSelected === null || _profileFilterSelected.size === allKeys.length)
-    && _profileIncludeAcademy && !_profileIncludeDbLadder;
+    && _profileIncludeAcademy && !_profileIncludeDbLadder && _profileIncludeFlLadder;
   label.textContent = '\u25bc DATA FILTER';
   // 2026-12-24 follow-up ("make datafilter button more EASIER to see, it
   // should draw my eyes to it"): this is now a solid-fill button (matching
@@ -38296,6 +38325,7 @@ function updateFilterLabel(allKeys) {
   // to guarantee the quick checkboxes never go stale relative to the modal.
   const qa = document.getElementById('profile-quick-academy-cb'); if (qa) qa.checked = _profileIncludeAcademy;
   const ql = document.getElementById('profile-quick-ladder-cb'); if (ql) ql.checked = _profileIncludeDbLadder;
+  const qf = document.getElementById('profile-quick-fl-ladder-cb'); if (qf) qf.checked = _profileIncludeFlLadder;
 }
 
 function getProfileFilterPredicate() {
@@ -38316,6 +38346,7 @@ function getProfileFilterPredicate() {
     if (yearSeasonOk && !yearSeasonOk(r)) return false;
     if (!_profileIncludeDbLadder && isDbLadderRecord(r)) return false;
     if (!_profileIncludeAcademy && isAcademyRecord(r)) return false;
+    if (!_profileIncludeFlLadder && isFlLadderRecord(r)) return false;
     return true;
   };
 }
@@ -43620,6 +43651,49 @@ function loadAdminToolsSection(el) {
 
     '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
 
+    // 2026-12-27, explicit user request ("under tools we are missing the FL
+    // Ladder Scrapper"): its own dedicated panel, not just DB Ladder
+    // Scrape's manual 7th-column workaround — same importer (_runLadderImport,
+    // shared with DB Ladder Scrape above) and same 6-column row shape, but
+    // every pasted row's event tag is forced to the Event Code field below
+    // instead of needing it typed per-row. Matches know how FL-Ladder rows
+    // actually arrive: copied in bulk from the FLLadderPairings/DailyMatches
+    // sheet (see claude/fl-ladder-scrape-2026-12.md), one whole season's
+    // worth sharing the exact same literal tag.
+    '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
+      '<b>🪜 FL Ladder Scrape</b>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
+        'Imports a compiled list of Format Library Discord\'s Rated Goat Format ladder matches ' +
+        '(captured by the standalone <b>ygo_watcher/fl_ladder.py</b> script watching RetroBot\'s ' +
+        'pairing announcements) — same row shape and resolution rules as DB Ladder Scrape above, ' +
+        'just tagged with the season\'s Event Code below on every row automatically instead of ' +
+        'needing it typed into a 7th column each time. Re-running with the same rows is safe — ' +
+        'an already-saved replay is skipped, or re-tagged up to this Event Code if it was previously ' +
+        'saved under a lower-priority tag (e.g. a bare DBLADDER-&lt;year&gt; the hourly DB Ladder ' +
+        'watcher logged first, before this import got to it).' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--dim);margin-top:8px;font-family:monospace">' +
+        'One match per line: <b>replayId, targetName, opponentName, ranked|unranked, year, month</b> ' +
+        '— comma or tab separated; a header row is fine and auto-skipped.' +
+      '</div>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' +
+      '<label class="lbl" style="margin:0">Event Code</label>' +
+      '<input id="flladder-import-eventcode" type="text" value="FL-LADDER-WINTER2027" style="width:220px;font-family:monospace;font-size:13px" title="Applied to every row in this paste, overriding anything in a 7th column. Update by hand each new FL-Ladder season."/>' +
+    '</div>' +
+    '<textarea id="flladder-import-input" placeholder="e.g.\nABCDEF123, Mirage666, SomeOpponent, unranked, 2027, 1\nGHIJKL456, SuperDuck, AnotherOpponent, unranked, 2027, 2" ' +
+      'style="width:100%;min-height:120px;background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:8px;border-radius:6px;box-sizing:border-box;resize:vertical"></textarea>' +
+    '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
+      '<button id="flladder-import-btn" class="btn-go" onclick="flLadderImportRun()" style="font-size:14px;padding:10px 18px">▶ Run Import</button>' +
+      '<label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" id="flladder-import-dryrun"/> Dry run (resolve/log only, no writes)' +
+      '</label>' +
+    '</div>' +
+    '<div id="flladder-import-status" style="font-size:13px;color:var(--muted);min-height:20px;margin-top:10px"></div>' +
+    '<div id="flladder-import-log" style="display:none;flex-direction:column;gap:3px;font-size:12px;font-family:monospace;max-height:360px;overflow-y:auto;background:var(--card2);border:1px solid var(--border2);border-radius:8px;padding:10px;margin-top:8px"></div>' +
+
+    '<hr style="border:none;border-top:1px solid var(--border);margin:22px 0"/>' +
+
     '<div style="font-size:15px;color:var(--text);margin-bottom:14px">' +
       '<b>🎓 Academy Scraper</b>' +
       '<div style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.6">' +
@@ -45463,13 +45537,25 @@ function _eventTagPriorityRank(label) {
   return 6; // FormatLibrary EventID — default/fallback tier, see comment above
 }
 
-async function dbLadderImportRun() {
-  const inputEl = document.getElementById('dbladder-import-input');
-  const btn = document.getElementById('dbladder-import-btn');
-  const statusEl = document.getElementById('dbladder-import-status');
-  const logEl = document.getElementById('dbladder-import-log');
-  const dryRun = document.getElementById('dbladder-import-dryrun').checked;
+// 2026-12-27: extracted from dbLadderImportRun() so the new FL Ladder Scrape
+// panel (flLadderImportRun below -- "under tools we are missing the FL
+// Ladder Scraper", i.e. its own dedicated section instead of only being
+// reachable via DB Ladder Scrape's manual 7th eventCode column) can reuse
+// this exact logic against its own textarea/button/status/log elements,
+// with every row's eventCode forced to whatever the FL Ladder panel's Event
+// Code field says, rather than require typing it into every pasted row.
+// `ids` = {input, btn, status, log, dryrun} element ids. `forcedEventCode`,
+// when non-empty, overrides every row's own (optional) 7th-column eventCode
+// -- DB Ladder Scrape itself never passes this, so its existing per-row
+// eventCode behavior is completely unchanged.
+async function _runLadderImport(ids, forcedEventCode) {
+  const inputEl = document.getElementById(ids.input);
+  const btn = document.getElementById(ids.btn);
+  const statusEl = document.getElementById(ids.status);
+  const logEl = document.getElementById(ids.log);
+  const dryRun = document.getElementById(ids.dryrun).checked;
   const { rows, errors } = dbLadderParseRows(inputEl.value);
+  if (forcedEventCode) rows.forEach(r => { r.eventCode = forcedEventCode; });
 
   logEl.style.display = 'flex'; logEl.innerHTML = '';
   const log = (html) => { const d = document.createElement('div'); d.innerHTML = html; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; };
@@ -45636,6 +45722,30 @@ async function dbLadderImportRun() {
   statusEl.style.color = errorCount ? 'var(--amber)' : 'var(--green)';
   statusEl.textContent = (dryRun ? '(Dry run) ' : '') + attached + ' attached, ' + created + ' new profile(s) created, ' + skippedDup + ' already-saved skipped' + (retagged ? ', ' + retagged + ' re-tagged' : '') + ', ' + errorCount + ' error(s).';
   if (!dryRun && (attached || created)) invalidateReplayDataCaches();
+}
+
+async function dbLadderImportRun() {
+  return _runLadderImport({ input: 'dbladder-import-input', btn: 'dbladder-import-btn', status: 'dbladder-import-status', log: 'dbladder-import-log', dryrun: 'dbladder-import-dryrun' });
+}
+
+// FL Ladder Scrape — same importer/row shape as DB Ladder Scrape above (see
+// _runLadderImport), but its own panel so it doesn't need a 7th eventCode
+// column typed into every row: every row in this textarea gets the Event
+// Code field's value forced on regardless of what's typed/pasted, since an
+// entire FL-Ladder season always shares one literal tag (e.g.
+// "FL-LADDER-WINTER2027" -- see claude/fl-ladder-scrape-2026-12.md). The
+// field defaults to the current season's tag but stays editable so the next
+// season's admin can just type the new one in, same "bump by hand" pattern
+// this codebase already uses for GFWL season constants.
+async function flLadderImportRun() {
+  const codeEl = document.getElementById('flladder-import-eventcode');
+  const code = (codeEl && codeEl.value || '').trim();
+  if (!code) {
+    const statusEl = document.getElementById('flladder-import-status');
+    if (statusEl) { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Event Code is required (e.g. FL-LADDER-WINTER2027).'; }
+    return;
+  }
+  return _runLadderImport({ input: 'flladder-import-input', btn: 'flladder-import-btn', status: 'flladder-import-status', log: 'flladder-import-log', dryrun: 'flladder-import-dryrun' }, code);
 }
 
 // ══════════════════════════════════════════════════════════════════════
