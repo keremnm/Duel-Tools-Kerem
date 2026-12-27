@@ -77,4 +77,61 @@ async function importRoundReplays(eventId, round, matches, participants) {
   return settled.map(r => (r.status === 'fulfilled' ? r.value : { status: 'error', reason: String(r.reason && r.reason.message || r.reason) }));
 }
 
-module.exports = { importRoundReplays, importMatchReplay, getOrCreateBatchId };
+/**
+ * Saves a single match's replay into BOTH players' permanent batches (not
+ * just the winner's — unlike importMatchReplay above, which only exists for
+ * the winner because that's all /coverage used to need before the full
+ * event-finish migration below existed). Same `parsed: null` scope cut as
+ * importMatchReplay: full raw allPlays is saved, no per-game summary is
+ * computed bot-side.
+ */
+async function importMatchReplayBothSides(match, participants, eventId, round) {
+  if (!match.replayId) return { matchId: match.id, status: 'skipped', reason: 'no replayId on this match' };
+  const p1 = participants[match.player1DiscordId];
+  const p2 = match.player2DiscordId ? participants[match.player2DiscordId] : null;
+  if (!p1) return { matchId: match.id, status: 'error', reason: 'player1 not found among event participants' };
+
+  try {
+    const replay = await kdt.fetchReplay(match.replayId);
+    const sides = [{ self: p1, opp: p2 }];
+    if (p2) sides.push({ self: p2, opp: p1 });
+    for (const { self, opp } of sides) {
+      const selfName = self.kdtPlayerName || self.dbUsername;
+      const oppName = opp ? (opp.kdtPlayerName || opp.dbUsername) : '';
+      const batchId = await getOrCreateBatchId(selfName);
+      await kdt.saveReplayToBatch(batchId, {
+        replayId: match.replayId,
+        plays: replay.plays || [],
+        allPlays: replay.allPlays || [],
+        timedOut: !!replay.timedOut,
+        eventLabel: eventId,
+        round: String(round),
+        oppName,
+        player1: replay.player1 || null,
+        player2: replay.player2 || null,
+        parsed: null,
+      });
+    }
+    return { matchId: match.id, status: 'ok', timedOut: !!replay.timedOut };
+  } catch (e) {
+    return { matchId: match.id, status: 'error', reason: e.message };
+  }
+}
+
+/**
+ * The /coverage-time replay migration: every match across EVERY round of the
+ * event (not just the final one — /roundstart no longer imports anything
+ * per-round, see that file's own header comment), for BOTH players on each
+ * match. Used once, when an event is closed out, to move its replays into
+ * permanent player history. Parallelized the same way importRoundReplays is,
+ * for the same "needs to be done fast" reason.
+ */
+async function importAllEventReplays(eventId, matches, participants) {
+  const withReplay = matches.filter(m => m.replayId);
+  const settled = await Promise.allSettled(
+    withReplay.map(m => importMatchReplayBothSides(m, participants, eventId, m.round))
+  );
+  return settled.map(r => (r.status === 'fulfilled' ? r.value : { status: 'error', reason: String(r.reason && r.reason.message || r.reason) }));
+}
+
+module.exports = { importRoundReplays, importMatchReplay, importAllEventReplays, importMatchReplayBothSides, getOrCreateBatchId };

@@ -49646,7 +49646,12 @@ function liveRenderList() {
   const tbody = document.getElementById('live-list-tbody');
   const emptyDiv = document.getElementById('live-list-empty');
   tbody.innerHTML = '';
-  if (!_liveState.events.length) {
+  // Once liveFinishCoverage has published an event, its history lives in the
+  // Event Database + player profiles instead — user request 2026-12-26:
+  // "once coverage is done, the event should move from live to event
+  // database" (a "✓ Finished" event used to just sit in this list forever).
+  const visible = (_liveState.events || []).filter(ev => !ev.migratedToEventDatabase);
+  if (!visible.length) {
     emptyDiv.style.display = 'block';
     emptyDiv.textContent = 'No live events yet.';
     return;
@@ -49654,7 +49659,7 @@ function liveRenderList() {
   emptyDiv.style.display = 'none';
   // Most-actionable first: live, then registration, then awaiting coverage, then finished.
   const order = { live: 0, registration: 1, awaiting_coverage: 2, finished: 3 };
-  const sorted = [..._liveState.events].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+  const sorted = [...visible].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
   for (const ev of sorted) {
     const tr = document.createElement('tr');
     tr.style.cssText = 'border-bottom:1px solid var(--border);cursor:pointer';
@@ -49711,6 +49716,11 @@ async function liveOpenEvent(eventId) {
   _liveState.detailTab = ev.status === 'registration' ? 'standings' : 'pairings';
   liveRenderDetailTabs();
   liveRenderDetailBody();
+
+  // One-time Event Database publish — see liveFinishCoverage's own header
+  // comment. Fire-and-forget: the page above has already rendered, and
+  // liveFinishCoverage reports its own progress/result via the status pill.
+  if (ev.status === 'finished' && !ev.migratedToEventDatabase) liveFinishCoverage(ev);
 }
 
 function liveRenderDetailTabs() {
@@ -49907,6 +49917,179 @@ async function liveResolvePlayerDeckType(event, discordId) {
       el.style.display = 'inline-block';
     });
   } catch (e) { /* badge just stays hidden — not fatal */ }
+}
+
+// ── Live Events → Event Database migration ──────────────────────────────
+// User request 2026-12-26: "once coverage is done, the event should move
+// from live to event database. and those replays should be added to the
+// players profiles and decklists should be posted publicly in the event
+// Database on that event and ydk saved to that users profile." /coverage
+// (discord-bot/src/commands/coverage.js) already imports every round's
+// replays into both players' permanent batches and marks the event
+// 'finished' — the one piece that can only happen here is decklist
+// classification, since classifyFromCards()/DECK_CATEGORY/TFIDF_WEIGHTS
+// only ever exist client-side (same reason liveGetPlayerDeckType/
+// mergeCardsFromMatches live here and not in server.js). So this runs
+// automatically the next time an admin opens a finished-but-unmigrated
+// event (see liveOpenEvent below) instead of needing a brand-new button:
+// build each participant's merged decklist + YDK from their already-
+// scraped match replays (same recipe liveGetPlayerDeckType and
+// buildEventYDKFromMatches already use elsewhere), write it onto their
+// player profile the same way the "ADD EVENT DECKLISTS" form's
+// saveEventDecklist() does, publish it into db.events[eventId].decks[] via
+// the EXISTING sync-decklists + decktype-PATCH endpoints (unmodified —
+// same calls eventDetailResyncFromCsv already makes for the CSV-import
+// path), then flag the live event migratedToEventDatabase so
+// liveRenderList hides it and this never re-runs.
+async function liveFinishCoverage(event) {
+  if (!isAdminRole(_userRole)) return; // same gate PATCH /live-events/:id itself enforces server-side
+  if (!event || event.migratedToEventDatabase || event.status !== 'finished') return;
+  if (event._finishingCoverage) return; // liveOpenEvent can fire this more than once per page load
+  event._finishingCoverage = true;
+  const code = event.eventId;
+  st('Publishing ' + (event.name || code) + ' to the Event Database…', 'var(--muted)');
+
+  try {
+    const participantIds = Object.keys(event.participants || {});
+
+    // 1) Per participant: merge their replay-backed matches into a decklist +
+    //    YDK, then write it onto their permanent profile (whole-array
+    //    replace on eventDecklists — see saveEventDecks's own comment on why
+    //    this must always start from that player's CURRENT full list, never
+    //    a trimmed or partial one, so another event's decklist is never
+    //    clobbered).
+    let publishedCount = 0;
+    let fullPlayerList = null;
+    for (const discordId of participantIds) {
+      const p = event.participants[discordId];
+      const playerName = p.kdtPlayerName || p.dbUsername;
+      if (!playerName) continue;
+      const replayIds = liveReplayIdsForPlayer(event, discordId);
+      if (!replayIds.length) continue; // nothing scraped for this player — no decklist to publish
+
+      const recs = [];
+      for (const rid of replayIds) {
+        const m = (event.matches || []).find(x => x.replayId === rid && (x.player1DiscordId === discordId || x.player2DiscordId === discordId));
+        if (!m) continue;
+        const rec = await liveRecForPlayer(event, m, discordId);
+        if (rec) recs.push(rec);
+      }
+      if (!recs.length) continue;
+
+      const uniqueCards = await mergeCardsFromMatches(recs); // {name,id,qty}[] — shared with buildEventYDKFromMatches
+      if (!uniqueCards.length) continue;
+      const dc = await liveGetPlayerDeckType(event, discordId); // same merge+classifyFromCards() the badges use
+
+      const NL = String.fromCharCode(10);
+      const lines = ["#created by Kerem's Duel Tools - " + code, '#main'];
+      for (const c of uniqueCards) { if (c.id) { for (let i = 0; i < c.qty; i++) lines.push(String(c.id)); } }
+      lines.push('#extra', '!side');
+      const ydkText = lines.join(NL) + NL;
+      let ydkData; try { ydkData = btoa(unescape(encodeURIComponent(ydkText))); } catch (e) { ydkData = btoa(ydkText); }
+
+      // deckId is synthetic — there's no real DuelingBook shared-deck page
+      // for a decklist assembled from scraped replays. sync-decklists below
+      // only needs it as a stable key to match this entry into
+      // db.events[code].decks[], never as a real DuelingBook id.
+      const deckId = 'live-' + code + '-' + discordId;
+      const entry = {
+        code, deckId, ydkData, ydkFileName: playerName + '-' + code + '.ydk',
+        deckTypeOverride: dc || undefined, source: 'live-event', addedAt: Date.now(),
+      };
+
+      let currentList = [];
+      try {
+        if (!fullPlayerList) {
+          const r = await fetch(API + '/players?full=1', { headers: authHeaders() });
+          fullPlayerList = r.ok ? await r.json() : [];
+        }
+        const reg = fullPlayerList.find(x => (x.name || '').toLowerCase() === playerName.toLowerCase());
+        if (reg) currentList = reg.eventDecklists || [];
+      } catch (e) { console.warn('[liveFinishCoverage] could not read current decklists for', playerName, e.message); }
+
+      const existingIdx = currentList.findIndex(d => d.code === code);
+      if (existingIdx >= 0) currentList.splice(existingIdx, 1);
+      currentList.push(entry);
+
+      try {
+        await fetch(API + '/players/' + encodeURIComponent(playerName) + '/aliases', {
+          method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ eventDecklists: currentList }),
+        });
+        publishedCount++;
+      } catch (e) { console.warn('[liveFinishCoverage] failed to save decklist for', playerName, e.message); }
+    }
+
+    // 2) Create/refresh the Event Database record. Date defaults to today
+    //    since live events don't carry an explicit one — an admin can always
+    //    correct name/date/winner/size later via the Event Database's own
+    //    edit UI, same as any CSV-imported event.
+    let winner = null;
+    if (event.tournamentType === 'se' || event.tournamentType === 'de') {
+      const bracketMatches = (event.matches || []).filter(m => m.bracketSlot !== undefined && m.bracketSlot !== null && m.player2DiscordId !== null);
+      const final = bracketMatches.reduce((best, m) => (!best || m.round > best.round) ? m : best, null);
+      if (final && final.winnerDiscordId) winner = nameOfLiveParticipant(event, final.winnerDiscordId);
+    }
+    if (!winner) {
+      const top = (event.standings || []).find(s => s.rank === 1);
+      if (top) winner = top.name;
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    try {
+      await fetch(API + '/events/' + encodeURIComponent(code) + '/ensure', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ name: event.name || code, date: todayStr, size: participantIds.length, winner, source: 'live-event' }),
+      });
+    } catch (e) { console.warn('[liveFinishCoverage] ensure failed:', e.message); }
+
+    // 3) Cross-reference the decklists just saved into db.events[code].decks[]
+    //    — existing endpoint, unmodified.
+    let syncResult = { resolvedProfiles: 0, added: 0, updated: 0 };
+    try {
+      const r = await fetch(API + '/events/' + encodeURIComponent(code) + '/sync-decklists', { method: 'POST', headers: authHeaders() });
+      syncResult = await r.json().catch(() => syncResult);
+    } catch (e) { console.warn('[liveFinishCoverage] sync-decklists failed:', e.message); }
+
+    // 4) Give each published deck proper classification provenance — sync-
+    //    decklists only carries deckTypeOverride through as a fallback, so
+    //    this call is what makes the Event Database show "replay" instead of
+    //    "manual" as the source for these decks.
+    try {
+      const evRes = await fetch(API + '/events/' + encodeURIComponent(code), { headers: authHeaders() });
+      const evData = evRes.ok ? await evRes.json().catch(() => null) : null;
+      const prefix = 'live-' + code + '-';
+      if (evData && Array.isArray(evData.decks)) {
+        for (const d of evData.decks) {
+          if (!d.deckId || !String(d.deckId).startsWith(prefix)) continue;
+          const discordId = String(d.deckId).slice(prefix.length);
+          const dc = discordId ? await liveGetPlayerDeckType(event, discordId) : null;
+          if (!dc) continue;
+          try {
+            await fetch(API + '/events/' + encodeURIComponent(code) + '/deck/' + encodeURIComponent(d.deckId) + '/decktype', {
+              method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ deckTypeName: dc, source: 'replay' }),
+            });
+          } catch (e) { console.warn('[liveFinishCoverage] decktype PATCH failed for', d.deckId, e.message); }
+        }
+      }
+    } catch (e) { console.warn('[liveFinishCoverage] decktype provenance pass failed:', e.message); }
+
+    // 5) Flag it migrated — this is what actually makes liveRenderList stop
+    //    showing this event once the admin goes back to the Live Events list.
+    await fetch(API + '/live-events/' + encodeURIComponent(event.eventId), {
+      method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ migratedToEventDatabase: true }),
+    });
+    event.migratedToEventDatabase = true;
+    if (_liveState.events) {
+      const idx = _liveState.events.findIndex(e => e.eventId === event.eventId);
+      if (idx >= 0) _liveState.events[idx].migratedToEventDatabase = true;
+    }
+    invalidateReplayDataCaches();
+    st('Published ' + (event.name || code) + ' to the Event Database (' + publishedCount + ' decklist(s), ' + syncResult.added + ' added / ' + syncResult.updated + ' updated).', 'var(--green)');
+  } catch (e) {
+    console.error('[liveFinishCoverage]', e);
+    st('Event Database publish for ' + code + ' failed: ' + e.message + ' (will retry next time this event is opened)', 'var(--red)');
+  } finally {
+    event._finishingCoverage = false;
+  }
 }
 
 // Patches one match's two score pills once its replay resolves, and colors

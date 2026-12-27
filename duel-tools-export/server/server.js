@@ -5426,14 +5426,24 @@ const server = http.createServer(async (req, res) => {
       const known = KNOWN_EVENT_DATES[code];
       if (known) date = known.date;
       const fallbackName = (!name && known) ? known.name : name;
+      // size/winner/source (2026-12-26): accepted so a live-event migration
+      // (liveFinishCoverage, index.html) can supply the real participant
+      // count and champion/top-standing name up front — a CSV-sourced event
+      // has neither at creation time, which is why these were previously
+      // left at 0/null here and filled in some other way for that source.
+      const size = Number.isFinite(data.size) ? data.size : null;
+      const winner = (data.winner == null ? null : String(data.winner).trim()) || null;
+      const source = (data.source && String(data.source).trim()) || 'csv-import';
       if (!db.events) db.events = {};
       const existing = db.events[code];
       if (!existing) {
-        db.events[code] = { code, name: fallbackName, date, size: 0, winner: null, decks: [], note: '', source: 'csv-import', updatedAt: Date.now() };
+        db.events[code] = { code, name: fallbackName, date, size: size || 0, winner, decks: [], note: '', source, updatedAt: Date.now() };
       } else {
         if (!existing.name && fallbackName) existing.name = fallbackName;
         if (known) existing.date = known.date;
         else if (!existing.date && date) existing.date = date;
+        if (size != null) existing.size = size;
+        if (winner != null) existing.winner = winner;
         existing.updatedAt = Date.now();
       }
       await saveDB('events');
@@ -6003,7 +6013,13 @@ const server = http.createServer(async (req, res) => {
     const evt = db.liveEvents[parts[1]];
     if (!evt) return json(res, 404, { error:'No such event' });
     return readBody(req, async data => {
-      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt','discordScheduledEventId'];
+      // migratedToEventDatabase (2026-12-26): set once the client's
+      // liveFinishCoverage pipeline has finished publishing this event's
+      // decklists/replays and creating its db.events[] record — the Live
+      // Events list (GET /live-events, filtered client-side) hides an event
+      // once this is true, since its history now lives in the Event
+      // Database + player profiles instead.
+      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt','discordScheduledEventId','migratedToEventDatabase'];
       for (const k of patchable) if (data[k] !== undefined) evt[k] = data[k];
       await saveDB('liveEvents');
       return json(res, 200, evt);
