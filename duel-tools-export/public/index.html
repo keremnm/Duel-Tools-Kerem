@@ -1396,6 +1396,10 @@ select{cursor:pointer}
            toolbar (as "Add Event Data CSV"/"Add YDK Files (decks)") — they're
            bulk event-scoped imports, so they belong next to the rest of the
            Events tab's data tools, not in the always-visible batch sidebar. -->
+      <label id="streamer-mode-row" style="display:none;align-items:center;gap:6px;font-size:10px;color:var(--muted);font-family:monospace;cursor:pointer;padding:4px 2px;user-select:none" title="Hides the 3 Import from... buttons below, so they don't show up on stream">
+        <input type="checkbox" id="streamer-mode-cb" onchange="toggleStreamerMode(this.checked)" style="cursor:pointer"/>
+        🔴 Streamer Mode (hide import tools)
+      </label>
       <button onclick="openFLImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="fl-import-btn">📥 Import from Format Library</button>
       <button onclick="openUMImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="um-import-btn">📥 Import from Uncle Mike's</button>
       <button onclick="openTWGImport()" style="display:none;width:100%;background:var(--card);color:var(--purple,#a78bfa);border:1px solid var(--purple,#a78bfa);border-radius:6px;font-family:monospace;font-weight:bold;font-size:11px;padding:7px;cursor:pointer;text-align:left" id="tw-import-btn">📥 Import from TimeWizard Games</button>
@@ -42755,12 +42759,43 @@ function isMinerRole(r) { return r === 'admin' || r === 'miner'; }
 // even though applyRoleUI() already hid them correctly at login — this is
 // called right after each of those paths to re-assert the real rule rather
 // than rewriting each call site's own conditional.
+//
+// Streamer Mode (2026-12-28, user request: "for admins only we need a
+// streamer tool that hides these Import from tools so people cannot see
+// them when checkbox is selected" — scoped down to just the 3 Import
+// buttons, NOT Clean Invalid Replays, per the user's own follow-up) is
+// folded in here rather than given its own call sites, since this is
+// already the one function every button-revealing code path funnels
+// through to get re-asserted — adding the streamer-mode check here means
+// it can never be defeated by some other path re-showing a button.
+function isStreamerModeOn() {
+  try { return localStorage.getItem('dt_streamer_mode') === '1'; } catch(e) { return false; }
+}
 function _gateAdminOnlyImportButtons() {
   const admin = isAdminRole(_userRole);
   ['fl-import-btn','um-import-btn','tw-import-btn','clean-batch-btn'].forEach(id => {
     const el = document.getElementById(id);
     if (el && !admin) el.style.display = 'none';
   });
+  if (admin && isStreamerModeOn()) {
+    ['fl-import-btn','um-import-btn','tw-import-btn'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+  }
+}
+function toggleStreamerMode(checked) {
+  try { localStorage.setItem('dt_streamer_mode', checked ? '1' : '0'); } catch(e) {}
+  _gateAdminOnlyImportButtons();
+  // Turning it back off needs the buttons' normal display restored, not
+  // just "not forced to none" -- re-run the same admin-only reveal
+  // applyRoleUI() does, since _gateAdminOnlyImportButtons only ever hides.
+  if (!checked && isAdminRole(_userRole)) {
+    ['fl-import-btn','um-import-btn','tw-import-btn'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'block';
+    });
+  }
 }
 // LIMITED accounts can only build Temporary Batches — no Profiles, RPS
 // Analysis, Deck Data, or GFWL Archive, and no saved/persistent batches.
@@ -42836,7 +42871,19 @@ function applyRoleUI() {
     const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
     const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
     const _twb = document.getElementById('tw-import-btn'); if (_twb) _twb.style.display = 'block';
+    // Streamer Mode toggle -- admin-only (see toggleStreamerMode/isStreamerModeOn
+    // above). Reflect whatever was last saved so a reload doesn't silently
+    // un-hide the import buttons an admin deliberately hid for stream.
+    const _smRow = document.getElementById('streamer-mode-row');
+    if (_smRow) _smRow.style.display = 'flex';
+    const _smCb = document.getElementById('streamer-mode-cb');
+    if (_smCb) _smCb.checked = isStreamerModeOn();
   }
+  // Re-assert Streamer Mode immediately after showing the admin-only import
+  // buttons above -- otherwise, on a fresh login/page load, they'd flash
+  // visible until some unrelated batch-load path happened to call
+  // _gateAdminOnlyImportButtons() on its own.
+  _gateAdminOnlyImportButtons();
   // Admins only: show admin panel buttons
   if (!isAdminRole(_userRole)) {
     document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => {
