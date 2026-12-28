@@ -212,11 +212,28 @@ async function execute(interaction) {
         content: event.playerRoleId ? `<@&${event.playerRoleId}> Round ${nextRound} pairings are up!` : `Round ${nextRound} pairings are up!`,
         embeds: [embed],
       });
-      if (event.timedRounds && event.roundMinutes) {
+      // User correction 2026-12-27: "top cut is not timed rounds" — a
+      // single-elimination bracket round (native SE/DE from round 1, or a
+      // Swiss event that's since been cut via /continuetopcut — both show up
+      // here as tournamentType 'se'/'de') never gets a timer, regardless of
+      // what timedRounds/roundMinutes was set to when the event (or its
+      // Swiss portion) started. Swiss/Round Robin rounds are unaffected.
+      const isBracketRound = event.tournamentType === 'se' || event.tournamentType === 'de';
+      if (!isBracketRound && event.timedRounds && event.roundMinutes) {
+        const ms = event.roundMinutes * 60 * 1000;
         const t = setTimeout(() => {
           mainChat.send((event.playerRoleId ? `<@&${event.playerRoleId}> ` : '') + `⏰ Time has been called for Round ${nextRound} of **${event.name}**!`).catch(() => {});
-        }, event.roundMinutes * 60 * 1000);
+        }, ms);
         if (t.unref) t.unref();
+        // roundEndsAt (2026-12-28) -- see eventstart.js's matching comment.
+        // /timer reads this persisted deadline instead of asking the bot's
+        // in-memory setTimeout (which doesn't survive a restart anyway).
+        try { await kdt.updateLiveEvent(eventId, { roundEndsAt: Date.now() + ms }); } catch (e) { /* non-fatal */ }
+      } else {
+        // Not timed this round (untimed event, or just cut to a bracket) --
+        // clear any stale deadline from an earlier timed round so /timer
+        // correctly reports "no timer" instead of showing old data.
+        try { await kdt.updateLiveEvent(eventId, { roundEndsAt: null }); } catch (e) { /* non-fatal */ }
       }
     } catch (e) { /* non-fatal — summarized below */ }
   }

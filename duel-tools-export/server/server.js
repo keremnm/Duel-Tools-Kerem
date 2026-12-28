@@ -4051,7 +4051,12 @@ const server = http.createServer(async (req, res) => {
         p.eventDecklists = data.eventDecklists;
       }
       if (data.tags       !== undefined) p.tags       = data.tags;
-      if (data.aliases !== undefined || data.topPlayer !== undefined || data.gfwlTeams !== undefined || data.tags !== undefined) {
+      // discordId (2026-12-28): links this player's permanent KDT profile to
+      // a Discord account, set by the bot's /username command. Lets
+      // self-referencing bot commands (/stats, /profile, /h2h, /records with
+      // no name given) resolve "me" without asking every time.
+      if (data.discordId  !== undefined) p.discordId  = data.discordId;
+      if (data.aliases !== undefined || data.topPlayer !== undefined || data.gfwlTeams !== undefined || data.tags !== undefined || data.discordId !== undefined) {
         logChange(req, 'edit_player', { batchPlayer: p.name, aliases: p.aliases, topPlayer: p.topPlayer, gfwlTeams: p.gfwlTeams });
       }
       await saveDB('players'); // explicit key — bare saveDB() can silently skip 'players'
@@ -6019,7 +6024,23 @@ const server = http.createServer(async (req, res) => {
       // Events list (GET /live-events, filtered client-side) hides an event
       // once this is true, since its history now lives in the Event
       // Database + player profiles instead.
-      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt','discordScheduledEventId','migratedToEventDatabase'];
+      // channelsCleanedUp/channelsCleanupFailures (2026-12-27): set by the
+      // bot's own background poll (discord-bot/src/lib/eventCleanup.js) once
+      // it has deleted this event's Discord category/channels — only after
+      // migratedToEventDatabase is true, so channels are never torn down
+      // before decklists have actually been published. channelsCleanupFailures
+      // is an array of channel labels that failed to delete (or null), kept
+      // for visibility rather than silently swallowed.
+      // registrationClosed (2026-12-28): a manual admin toggle (/close,
+      // /open) independent of `status` — lets an admin pause new signups
+      // mid-"registration" without actually starting the event. /join
+      // checks this in addition to status==='registration'.
+      // roundEndsAt (2026-12-28): epoch ms deadline for the CURRENT round,
+      // set by eventstart.js/roundstart.js whenever a timed (non-bracket)
+      // round starts, cleared (null) otherwise. /timer reads this directly
+      // instead of asking the bot's own in-memory setTimeout, which has no
+      // way to answer "how much time is left" and doesn't survive a restart.
+      const patchable = ['status','currentRound','totalRounds','categoryChannelId','mainChatChannelId','judgeCallChannelId','botCommandsChannelId','playerRoleId','startAt','discordScheduledEventId','migratedToEventDatabase','channelsCleanedUp','channelsCleanupFailures','registrationClosed','roundEndsAt'];
       for (const k of patchable) if (data[k] !== undefined) evt[k] = data[k];
       await saveDB('liveEvents');
       return json(res, 200, evt);
@@ -6135,6 +6156,15 @@ const server = http.createServer(async (req, res) => {
       if (data.reportedLoss === true) m.reportedLossAt = Date.now();
       if (data.reportedWin === true) m.reportedWinAt = Date.now();
       if (data.doubleLoss === true) m.doubleLossAt = Date.now();
+      // Explicit null (not just omitted) clears a report timestamp — used by
+      // /undo (2026-12-28) to let a player undo their own mistaken /won or
+      // /loss report. An explicit null is required (rather than overloading
+      // reportedLoss/reportedWin: false, which was never a meaningful value
+      // before) so this can never fire by accident from an older caller that
+      // simply didn't think to send these fields.
+      if (data.reportedLossAt === null) m.reportedLossAt = null;
+      if (data.reportedWinAt === null) m.reportedWinAt = null;
+      if (data.doubleLossAt === null) m.doubleLossAt = null;
       await saveDB('liveEvents');
       return json(res, 200, m);
     });

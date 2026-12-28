@@ -59,6 +59,11 @@ client.once('ready', async () => {
   } catch (e) {
     console.error('[boot] Command registration failed (bot is still running, but slash commands may be stale):', e.message);
   }
+  // Background cleanup: deletes a finished event's Discord channels once
+  // the website has finished publishing its decklists to the Event Database
+  // (see lib/eventCleanup.js's own header for the full reasoning — this is
+  // what /coverage's reply message refers to as "within about 15 minutes").
+  require('./lib/eventCleanup').startEventCleanupPolling(client);
 });
 
 client.on('interactionCreate', async (interaction) => {

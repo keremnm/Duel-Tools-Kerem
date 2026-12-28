@@ -61,6 +61,12 @@ module.exports = {
   // Existing KDT player registry — used during registration to check "have
   // you played here before" against a DuelingBook username/alias.
   listPlayers: () => request('GET', '/players'),
+  // Create-or-update a player's aliases/discordId/etc (used by /username).
+  updatePlayerAliases: (name, patch) => request('PATCH', `/players/${encodeURIComponent(name)}/aliases`, patch),
+  // Cumulative all-time Elo ratings (used by /leaderboard). Recompute is
+  // client-side only (index.html's "🏆 Compute ELO Ratings" admin button) —
+  // this just reads whatever was last computed, there's no bot-side trigger.
+  getEloAllTime: () => request('GET', '/elo/alltime'),
 
   // ── Replay import (used by /roundstart and /coverage) ───────────────────
   // Fetches+solves (CapSolver) a DuelingBook replay — this is the genuinely
@@ -79,4 +85,12 @@ module.exports = {
   // dbUsername as an alias too).
   createBatch: (payload) => request('POST', '/batches', typeof payload === 'string' ? { player: payload } : payload),
   saveReplayToBatch: (batchId, payload) => request('POST', `/batches/${encodeURIComponent(batchId)}/replay`, payload),
+
+  // ── Event Database (used by /coverage) ──────────────────────────────────
+  // Create-or-update one permanent db.events[code] record — same endpoint
+  // index.html's "Re-sync from CSV"/liveFinishCoverage flows already call.
+  // isMiner-gated server-side; the bot's admin token already satisfies that
+  // (it already passes the stricter isAdmin checks every other route here
+  // requires), so no separate auth concern.
+  ensureEvent: (code, payload) => request('POST', `/events/${encodeURIComponent(code)}/ensure`, payload),
 };

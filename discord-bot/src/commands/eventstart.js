@@ -151,11 +151,18 @@ async function execute(interaction) {
     roleFailures = await assignRoleToAll(guild, discordIds, event.playerRoleId);
   }
 
+  // User correction 2026-12-27: "top cut is not timed rounds" — a native
+  // Single/Double Elimination event is bracket play from round 1, so it
+  // never gets a timer either, same as a Swiss event's bracket rounds after
+  // /continuetopcut (see roundstart.js's matching fix). Swiss/Round Robin
+  // round 1 is unaffected.
+  const isBracketRound = event.tournamentType === 'se' || event.tournamentType === 'de';
+
   const embed = new EmbedBuilder()
     .setTitle(`🏁 ${event.name} — Round 1`)
     .setDescription(pairingsToText(matches, event.participants))
     .setColor(0xffc24d);
-  if (event.timedRounds) {
+  if (event.timedRounds && !isBracketRound) {
     embed.addFields({ name: 'Round length', value: `${event.roundMinutes} minutes`, inline: true });
   }
 
@@ -169,7 +176,7 @@ async function execute(interaction) {
       });
       postedPairings = true;
 
-      if (event.timedRounds && event.roundMinutes) {
+      if (!isBracketRound && event.timedRounds && event.roundMinutes) {
         const ms = event.roundMinutes * 60 * 1000;
         const t = setTimeout(() => {
           mainChat.send(
@@ -177,6 +184,12 @@ async function execute(interaction) {
           ).catch(() => {});
         }, ms);
         if (t.unref) t.unref();
+        // roundEndsAt (2026-12-28): a persisted deadline, separate from the
+        // in-process setTimeout above (which only the bot's own memory
+        // knows about and loses on restart) — this is what /timer reads to
+        // answer "how much time is left" without needing to ask the bot's
+        // live process state at all.
+        try { await kdt.updateLiveEvent(eventId, { roundEndsAt: Date.now() + ms }); } catch (e) { /* non-fatal */ }
       }
     } catch (e) {
       postedPairings = false;

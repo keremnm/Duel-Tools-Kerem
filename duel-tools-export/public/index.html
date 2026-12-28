@@ -28458,6 +28458,218 @@ function openStudyFilterModal(records) {
   document.body.appendChild(overlay);
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// STUDY — "View Source Matches" popup (2026-12-27, explicit user request):
+// browse the actual tracked replays an Expected Decklist reconstruction was
+// built from, in the same style as the Replay Scraper's own per-match feed
+// (_scraperFeedRowHtml/_scraperRenderMatchDetail) — a compact clickable row
+// per match that expands into Entire Match/G1/G2/G3 + Player/Opponent card
+// views. Deliberately a SEPARATE, self-contained implementation rather than
+// reusing the scraper's functions directly: those are wired to the Replay
+// Scraper tab's own page-level globals (_scraperBatch, _scraperDetectPlayer)
+// and raw per-replay parse objects (r.parsed/r.parsedP2) — this modal's
+// matches are already-built `record` objects (buildMatchRecord's output,
+// the same ones _profileRecords/filteredRecords are made of), which already
+// carry everything needed (games, allMine, allOpp, oppName, myDeck, oppDeck)
+// with no re-fetch/re-parse required, and are already resolved to the one
+// tracked player's perspective (no isP2 side-detection needed). Opening this
+// modal never touches _scraperBatch/_scraperExpandedId, so switching to the
+// real Replay Scraper tab afterward is completely unaffected.
+// ══════════════════════════════════════════════════════════════════════
+let _studySrcModalMatches = [];
+let _studySrcModalState = { oppFilter: '', expandedReplayId: null, view: 'entire', perspective: 'mine' };
+
+function closeStudySourceMatchesModal() {
+  const overlay = document.getElementById('study-source-matches-overlay');
+  if (overlay) overlay.remove();
+  _studySrcModalMatches = [];
+}
+
+function _studySrcVisibleMatches() {
+  return _studySrcModalMatches.filter(r => !_studySrcModalState.oppFilter || r.oppDeck === _studySrcModalState.oppFilter);
+}
+
+// `allMatches` is the full (not opponent-filtered) evidence set for the
+// currently-selected deck rank; `initialOppFilter` seeds the modal's own
+// independent "vs" dropdown from whatever's selected on the page, without
+// linking the two afterward — changing the filter in here never changes
+// _studyState.oppDeckFilter or re-renders the page behind it.
+function openStudySourceMatchesModal(player, selectedDeck, allMatches, initialOppFilter) {
+  closeStudySourceMatchesModal();
+  _studySrcModalMatches = allMatches;
+  _studySrcModalState = { oppFilter: initialOppFilter || '', expandedReplayId: null, view: 'entire', perspective: 'mine' };
+
+  const overlay = document.createElement('div');
+  overlay.id = 'study-source-matches-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.onclick = (e) => { if (e.target === overlay) closeStudySourceMatchesModal(); };
+
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px 22px;max-width:920px;width:100%;max-height:85vh;overflow-y:auto;font-family:monospace;display:flex;flex-direction:column;gap:12px';
+  overlay.appendChild(box);
+
+  const headerRow = document.createElement('div');
+  headerRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px';
+  const title = document.createElement('div');
+  title.innerHTML = '<span style="font-size:15px;color:var(--text);font-weight:bold">\uD83D\uDCCB Source Matches</span> <span style="font-size:12px;color:var(--muted)">— ' + _escapeHtml(player) + ' / ' + _escapeHtml(selectedDeck) + '</span>';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '\u2715';
+  closeBtn.style.cssText = 'background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;font-family:monospace;padding:0;line-height:1';
+  closeBtn.onclick = () => closeStudySourceMatchesModal();
+  headerRow.appendChild(title); headerRow.appendChild(closeBtn);
+  box.appendChild(headerRow);
+
+  // Independent matchup filter — same studyOpponentDeckOptions() source the
+  // page's own "vs" dropdown uses, so the counts always agree with it.
+  const oppOptions = studyOpponentDeckOptions(allMatches);
+  const filterRow = document.createElement('div');
+  filterRow.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)';
+  filterRow.innerHTML = 'vs <select id="study-src-opp-filter" style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:11px;padding:3px 8px;border-radius:4px;outline:none">' +
+    '<option value="">Any Opponent Deck (' + allMatches.length + ')</option>' +
+    oppOptions.map(([d, c]) => '<option value="' + _escapeHtml(d) + '"' + (d === _studySrcModalState.oppFilter ? ' selected' : '') + '>' + _escapeHtml(d) + ' (' + c + ')</option>').join('') +
+    '</select>';
+  box.appendChild(filterRow);
+
+  const listWrap = document.createElement('div');
+  listWrap.id = 'study-src-list-wrap';
+  listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+  box.appendChild(listWrap);
+  filterRow.querySelector('select').onchange = function () {
+    _studySrcModalState.oppFilter = this.value;
+    _studySrcModalState.expandedReplayId = null;
+    _studySrcModalRenderList();
+  };
+
+  // Attach to the document BEFORE the first render — _studySrcModalRenderList
+  // looks listWrap up via document.getElementById, which can't find it while
+  // the overlay is still a detached DOM subtree.
+  document.body.appendChild(overlay);
+  _studySrcModalRenderList();
+}
+
+function _studySrcModalRenderList() {
+  const listWrap = document.getElementById('study-src-list-wrap');
+  if (!listWrap) return;
+  const matches = _studySrcVisibleMatches();
+  if (!matches.length) {
+    listWrap.innerHTML = '<div style="color:var(--dim);font-size:11px;padding:10px 0">No tracked matches for this matchup.</div>';
+    return;
+  }
+  listWrap.innerHTML = matches.slice().reverse().map(_studySrcFeedRowHtml).join('');
+  if (_studySrcModalState.expandedReplayId) {
+    const rec = matches.find(r => r.replayId === _studySrcModalState.expandedReplayId);
+    const detailEl = document.getElementById(_studySrcDetailContainerId(_studySrcModalState.expandedReplayId));
+    if (rec && detailEl) _studySrcRenderMatchDetail(detailEl, rec);
+  }
+}
+
+function _studySrcDetailContainerId(replayId) {
+  return 'study-src-detail-' + String(replayId).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function _studySrcToggleExpand(replayId) {
+  const wasOpen = _studySrcModalState.expandedReplayId === replayId;
+  _studySrcModalState.expandedReplayId = wasOpen ? null : replayId;
+  if (!wasOpen) { _studySrcModalState.view = 'entire'; _studySrcModalState.perspective = 'mine'; }
+  _studySrcModalRenderList();
+}
+
+function _studySrcSetDetailView(view, replayId) {
+  _studySrcModalState.view = view;
+  const detailEl = document.getElementById(_studySrcDetailContainerId(replayId));
+  const rec = _studySrcModalMatches.find(r => r.replayId === replayId);
+  if (detailEl && rec) _studySrcRenderMatchDetail(detailEl, rec);
+}
+
+function _studySrcSetDetailPerspective(side, replayId) {
+  _studySrcModalState.perspective = side;
+  const detailEl = document.getElementById(_studySrcDetailContainerId(replayId));
+  const rec = _studySrcModalMatches.find(r => r.replayId === replayId);
+  if (detailEl && rec) _studySrcRenderMatchDetail(detailEl, rec);
+}
+
+// One compact, clickable header line per tracked match — same pattern as
+// _scraperFeedRowHtml, but reading a `record` object's already-resolved
+// fields (myDeck/oppDeck/oppName/result/score) directly instead of
+// classifying cards live, since buildMatchRecord already did that (with
+// manual overrides/eventDecklist tags applied) when this record was built.
+function _studySrcFeedRowHtml(r) {
+  const expanded = _studySrcModalState.expandedReplayId === r.replayId;
+  const detailId = _studySrcDetailContainerId(r.replayId);
+  const scoreTxt = (r.result === 'w' ? 'W' : r.result === 'l' ? 'L' : r.result === 't' ? 'T' : '—') + (r.score ? ' ' + r.score : '');
+  const scoreColor = r.result === 'w' ? 'var(--green)' : r.result === 'l' ? 'var(--red)' : 'var(--muted)';
+  return '<div style="border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:hidden">' +
+    '<div onclick="_studySrcToggleExpand(\'' + r.replayId + '\')" style="padding:10px 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer">' +
+    '<span style="color:var(--muted);font-size:10px;width:10px">' + (expanded ? '▾' : '▸') + '</span>' +
+    '<a href="' + replayUrl(r.replayId) + '" target="_blank" onclick="event.stopPropagation()" style="font-family:monospace;font-size:12px;color:var(--amber);text-decoration:none">🔗 ' + r.replayId + '</a>' +
+    '<span style="font-family:monospace;font-size:12px;color:var(--text)">' + _escapeHtml(r.player || '?') +
+    (r.myDeck ? ' <span style="font-size:9px;color:var(--green);border:1px solid var(--green);border-radius:3px;padding:0 5px">' + _escapeHtml(r.myDeck) + '</span>' : '') +
+    ' vs ' + _escapeHtml(r.oppName || '?') +
+    (r.oppDeck ? ' <span style="font-size:9px;color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0 5px">' + _escapeHtml(r.oppDeck) + '</span>' : '') +
+    '</span>' +
+    '<span style="font-family:monospace;font-size:10px;color:var(--dim)">' + _escapeHtml(r.eventLabel || '') + '</span>' +
+    '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:' + scoreColor + ';margin-left:auto">' + scoreTxt + '</span>' +
+    '</div>' +
+    (expanded ? '<div id="' + detailId + '" style="padding:4px 14px 16px;border-top:1px solid var(--border)"><div style="color:var(--muted);font-size:11px;padding:10px">Loading…</div></div>' : '') +
+    '</div>';
+}
+
+// The expanded detail for one tracked match — same Entire Match/Game N +
+// Player/Opponent toggle convention as _scraperRenderMatchDetail, built from
+// this record's own already-parsed games/allMine/allOpp (no re-fetch).
+async function _studySrcRenderMatchDetail(container, rec) {
+  if (!rec.games || !rec.games.length) {
+    container.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:10px">No per-game data available for this replay.</div>';
+    return;
+  }
+  const idsToResolve = [...(rec.allMine || []), ...(rec.allOpp || []), ...rec.games.flatMap(g => [...(g.mine || []), ...(g.opp || [])])].map(c => c.id).filter(Boolean);
+  if (idsToResolve.length) { try { await lookupPasscodeNames(idsToResolve); } catch (e) {} }
+
+  const isEntire = _studySrcModalState.view === 'entire';
+  const curGame = isEntire ? null : rec.games.find(g => g.gameNum === _studySrcModalState.view);
+  const side = _studySrcModalState.perspective === 'opp' ? 'opp' : 'mine';
+  const oppName = rec.oppName || 'Opponent';
+
+  const viewRow = document.createElement('div');
+  viewRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px';
+  const mkBtn = (label, active, onclick, activeColor) => {
+    const color = activeColor || 'var(--green)';
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'background:' + (active ? color : 'none') + ';color:' + (active ? '#050508' : 'var(--muted)') + ';border:1px solid ' + (active ? color : 'var(--border)') + ';font-family:monospace;font-size:10px;font-weight:bold;padding:4px 12px;border-radius:5px;cursor:pointer';
+    b.onclick = onclick;
+    return b;
+  };
+  viewRow.appendChild(mkBtn('Entire Match', isEntire, () => _studySrcSetDetailView('entire', rec.replayId)));
+  rec.games.forEach(g => viewRow.appendChild(mkBtn('Game ' + g.gameNum, !isEntire && curGame?.gameNum === g.gameNum, () => _studySrcSetDetailView(g.gameNum, rec.replayId))));
+
+  const sideRow = document.createElement('div');
+  sideRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px';
+  sideRow.appendChild(mkBtn(rec.player || 'Player', side === 'mine', () => _studySrcSetDetailPerspective('mine', rec.replayId), 'var(--blue)'));
+  sideRow.appendChild(mkBtn(oppName, side === 'opp', () => _studySrcSetDetailPerspective('opp', rec.replayId), 'var(--blue)'));
+
+  const showCards = isEntire
+    ? (side === 'mine' ? rec.allMine : rec.allOpp)
+    : (side === 'mine' ? (curGame ? curGame.mine : []) : (curGame ? curGame.opp : []));
+  const label = side === 'mine' ? (rec.player || 'Player') : oppName;
+  const deckClass = classifyFromCards(showCards || []);
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap';
+  hdr.innerHTML = '<span style="font-family:monospace;font-size:12px;font-weight:bold;color:var(--text)">' + _escapeHtml(label) + '</span>' +
+    (deckClass ? '<span style="font-size:10px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 7px">' + _escapeHtml(deckClass.dc) + '</span>' : '') +
+    (!isEntire && curGame && curGame.winner ? '<span style="font-size:10px;color:var(--muted);margin-left:auto">Winner: ' + _escapeHtml(curGame.winner) + '</span>' : '');
+  const grid = document.createElement('div');
+  const labelFn = isEntire ? (c => cardGameSeenLabel(c.name, rec.games, side === 'opp')) : null;
+  await buildGrid(grid, showCards || [], 'S', side === 'opp', labelFn);
+
+  container.innerHTML = '';
+  container.appendChild(viewRow);
+  container.appendChild(sideRow);
+  container.appendChild(hdr);
+  container.appendChild(grid);
+  _scraperTightenGrid(container); // shared, generic (keys off .card-grid + container) — not scraper-specific despite the name
+}
+
 let _studyState = {
   player: null,
   windowCount: STUDY_DEFAULT_WINDOW,
@@ -29382,6 +29594,25 @@ async function renderStudyPage() {
   g2g3Wrap.querySelector('input').onchange = function() { _studyState.g2g3Mode = this.checked; renderStudyPage(); };
 
   const deckMatches = deckMatchesAll.filter(r => !_studyState.oppDeckFilter || r.oppDeck === _studyState.oppDeckFilter);
+
+  // "View Source Matches" — explicit user request (2026-12-27, screenshot of
+  // the empty space next to the matchup/G2-G3 controls): lets you actually
+  // browse the tracked replays an Expected Decklist reconstruction is built
+  // from, the same way the Replay Scraper's own per-match feed works (click
+  // a row to expand into Entire Match/G1/G2/G3 + Player/Opponent card
+  // views) — see openStudySourceMatchesModal below. Passes the FULL
+  // deckMatchesAll (every matchup for this deck rank, not just the
+  // currently-filtered subset) so the modal's own independent "vs" dropdown
+  // can explore other matchups without touching this page's own filter;
+  // the button's own count reflects the CURRENT filter for consistency with
+  // what's configured here. Hidden entirely when there's nothing to show.
+  if (deckMatchesAll.length) {
+    const srcBtn = document.createElement('button');
+    srcBtn.textContent = '📋 View Source Matches (' + deckMatches.length + ')';
+    srcBtn.style.cssText = 'background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer;white-space:nowrap';
+    srcBtn.onclick = () => openStudySourceMatchesModal(player, selectedDeck, deckMatchesAll, _studyState.oppDeckFilter);
+    rankRow.appendChild(srcBtn);
+  }
 
   const builderOut = document.createElement('div');
   builderOut.style.cssText = 'margin-top:10px';
