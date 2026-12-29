@@ -1615,9 +1615,7 @@ select{cursor:pointer}
             <button id="fd-lists-wr58-btn" onclick="setFormatDataListsMode('winrate58')" title="Only matches from a player's deck type where THAT player maintained a 58%+ win rate with THAT specific deck (minimum 10 decided matches) in the selected Year/Season — sorts out bad players' data for a given archetype rather than keeping it as part of the baseline. DB Ladder never counts toward qualifying."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">58%+ WR Only</button>
           </div>
-          <label title="DB Ladder matches (casual DuelingBook games tagged by the DB Ladder Scrape importer, or the older manual 'DB LADDER' label) are excluded from Format Data by default, same as GFWL is excluded from Tops Only — check this to fold them into the stats anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
-            <input type="checkbox" id="fd-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
-          </label>
+          <div id="fd-source-toggle-row"></div>
           <button id="fd-recompute-btn" onclick="recomputeFormatData()" title="Format Data caches every saved replay in memory after the first load this session — this forces a fresh re-fetch and rebuild from the server instead of reusing that cache, so changes made elsewhere (e.g. running Scan & Link on Admin → Cross-Links) actually show up here without a full page reload."
             style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ↻ Recompute
@@ -1692,6 +1690,7 @@ select{cursor:pointer}
             <button id="tc-lists-wr58-btn" onclick="setTopCardsListsMode('winrate58')" title="Only matches from a player's deck type where THAT player maintained a 58%+ win rate with THAT specific deck (minimum 10 decided matches) in the selected Year/Season — sorts out bad players' data for a given archetype rather than keeping it as part of the baseline. DB Ladder never counts toward qualifying."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">58%+ WR Only</button>
           </div>
+          <div id="tc-source-toggle-row"></div>
           <button id="tc-recompute-btn" onclick="recomputeTopCards()" title="Re-fetches from the server instead of reusing the cached replay data (same cache Format Data uses)."
             style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ↻ Recompute
@@ -1811,9 +1810,7 @@ select{cursor:pointer}
             <button id="pr-lists-wr58-btn" onclick="setPowerRankingsListsMode('winrate58')" title="Only matches from a player's deck type where THAT player maintained a 58%+ win rate with THAT specific deck (minimum 10 decided matches) in the selected Year/Season — different from the ELITE PLAYERS DATA checkbox below, which scores a player's OVERALL win rate across every deck, not per-archetype. DB Ladder never counts toward qualifying."
               style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">58%+ WR Only</button>
           </div>
-          <label title="DB Ladder matches (casual DuelingBook games tagged by the DB Ladder Scrape importer, or the older manual 'DB LADDER' label) are excluded from Power Rankings by default, same as GFWL is excluded from Tops Only — check this to fold them into the stats anyway." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
-            <input type="checkbox" id="pr-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
-          </label>
+          <div id="pr-source-toggle-row"></div>
           <label title="Off by default. When checked, only matches from players who themselves maintained a 58%+ win rate (minimum 10 decided matches, DB Ladder never counted toward this) during the selected Year/Season are included — shows what the format's best performers are actually playing, not the whole field." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap;border:1px solid var(--amber);border-radius:6px;padding:4px 10px;background:rgba(245,166,35,.08)">
             <input type="checkbox" id="pr-elite-only-cb" onchange="setPowerRankingsEliteOnly(this.checked)"/> ⚗️ ELITE PLAYERS DATA
           </label>
@@ -24838,6 +24835,26 @@ function openCustomFilterModal(scope) {
     return wrap;
   }
 
+  // ── Data Sources (2026-12-29) — same shared Academy-/FL-Ladder-/DB-Ladder-
+  // toggles + isolate mode as the quick row in this scope's own toolbar (see
+  // _sourceToggleRowHtml/applySourceToggles above) — mirrored here too, same
+  // as Profile's own filter modal duplicates its quick-row toggles, so this
+  // modal (the one "for matchups top cards" the user asked to bring up to
+  // parity with Profile's) has them in both places. These apply ON TOP of
+  // the Year/Season/Event ID checkboxes below, same AND relationship as the
+  // quick row has with everything else on the page.
+  const srcHdr = document.createElement('div');
+  srcHdr.style.cssText = 'font-size:11px;color:var(--muted);letter-spacing:.1em;font-weight:bold;margin-bottom:6px';
+  srcHdr.textContent = 'DATA SOURCES';
+  const srcRow = document.createElement('div');
+  srcRow.id = 'custom-filter-source-row';
+  srcRow.innerHTML = _sourceToggleRowHtml();
+  const srcWrap = document.createElement('div');
+  srcWrap.style.cssText = 'border-bottom:1px solid var(--border2);padding-bottom:12px';
+  srcWrap.appendChild(srcHdr);
+  srcWrap.appendChild(srcRow);
+  box.appendChild(srcWrap);
+
   const yearSection = buildCheckboxSection('YEARS', years, selYears);
   const seasonSection = buildCheckboxSection('GFWL SEASONS', seasons, selSeasons);
   const eventSection = buildCheckboxSection('EVENT ID', EVENT_ID_CATEGORIES, selEvents, c => c.label);
@@ -25131,26 +25148,125 @@ function syncProfileSourceControls() { rebuildProfileYearDropdown(_profileRecord
 // casual ladder games count as meta data" is one decision, not a
 // per-page one.
 let _includeDbLadderRecords = false;
-function filterFormatDataRecords(records) {
-  let out = _applyListsMode(_filterRecordsByYearSeason(records, 'fd-year-filter', 'fd-season-filter'), _fdListsMode);
+// 2026-12-29, explicit user request ("we want to be able to look at
+// FL-Ladder, Academy- while also being able to easily isolate these from the
+// other data... exclusively look at fl-ladder or academy, while also being
+// able to include/exclude it"). Extends the DB-Ladder-only toggle above to
+// all three non-tournament sources, using the SAME shared-not-per-page
+// reasoning, across all four scopes that already share _includeDbLadderRecords
+// (fd/tc/pr/mt) — Top Cards previously had NO source filtering at all (a
+// real pre-existing gap, not by design: filterTopCardsRecords never called
+// isDbLadderRecord anywhere), fixed here as part of the same change.
+// Academy/FL-Ladder default ON — neither was ever excluded from these four
+// pages before this toggle existed, so defaulting either off would silently
+// change what Format Data/Top Cards/Power Rankings/Matchup Table already
+// show. DB-Ladder stays default OFF, unchanged.
+let _includeAcademyRecords = true;
+let _includeFlLadderRecords = true;
+// Isolate mode — the new "ease of access to exclusively look at" capability.
+// When set, completely overrides the three checkboxes above: only that one
+// source's records pass, nothing else. null = normal include/exclude mode.
+// Clicking the already-active isolate button again clears it back to null
+// (see setSourceIsolate) rather than needing a separate "show all" action.
+let _sourceIsolateMode = null; // null | 'academy' | 'fl-ladder' | 'db-ladder'
+const SOURCE_TOGGLE_SCOPES = ['fd','tc','pr','mt'];
+// Single choke point for all three source toggles + isolate mode, so every
+// consumer gets identical behavior instead of each page hand-rolling its own
+// DB-Ladder-only check (which is exactly how Top Cards' gap above happened).
+function applySourceToggles(records) {
+  if (_sourceIsolateMode === 'academy')   return records.filter(isAcademyRecord);
+  if (_sourceIsolateMode === 'fl-ladder') return records.filter(isFlLadderRecord);
+  if (_sourceIsolateMode === 'db-ladder') return records.filter(isDbLadderRecord);
+  let out = records;
+  if (!_includeAcademyRecords)  out = out.filter(r => !isAcademyRecord(r));
+  if (!_includeFlLadderRecords) out = out.filter(r => !isFlLadderRecord(r));
   if (!_includeDbLadderRecords) out = out.filter(r => !isDbLadderRecord(r));
   return out;
 }
+// Builds the quick-access row HTML for one scope's toolbar — three colored
+// checkboxes (same Academy=green/FL-Ladder=amber/DB-Ladder=blue convention
+// the Profile page's own quick row already uses, see
+// profile-filter-quick-row, for visual consistency with "the one we have on
+// profiles") plus a small "only" link per source for the new isolate
+// capability, and a clear "Showing: X only ✕" pill when isolate is active.
+// Shared across all four scopes rather than duplicated, since the state
+// itself is shared.
+function _sourceToggleRowHtml() {
+  const anyIsolate = !!_sourceIsolateMode;
+  const mk = (key, label, color, checked) => {
+    const isolated = _sourceIsolateMode === key;
+    // While ANY source is isolated, all three checkboxes are inert (isolate
+    // mode overrides them entirely — see applySourceToggles), not just the
+    // isolated one's own, so all three show disabled/dimmed together.
+    return '<label title="Include '+label+' matches. '+(key==='db-ladder'?'Off':'On')+' by default." '+
+      'style="display:flex;align-items:center;gap:4px;font-size:11px;color:'+color+';font-family:monospace;cursor:pointer;white-space:nowrap;opacity:'+(anyIsolate?'.5':'1')+'">' +
+      '<input type="checkbox" '+(checked?'checked':'')+(anyIsolate?' disabled':'')+' onchange="setIncludeSource(\''+key+'\', this.checked)"/> '+label+
+      '</label>' +
+      '<button type="button" onclick="setSourceIsolate(\''+key+'\')" title="Show ONLY '+label+' matches, nothing else" ' +
+      'style="background:none;border:none;color:'+(isolated?color:'var(--dim)')+';font-family:monospace;font-size:10px;cursor:pointer;padding:0;text-decoration:underline;white-space:nowrap">'+(isolated?'✓ isolated':'only')+'</button>';
+  };
+  let html = '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">';
+  html += mk('academy', 'Academy-', 'var(--green)', _includeAcademyRecords);
+  html += mk('fl-ladder', 'FL-Ladder-', 'var(--amber)', _includeFlLadderRecords);
+  html += mk('db-ladder', 'DB-Ladder-', 'var(--blue)', _includeDbLadderRecords);
+  if (_sourceIsolateMode) {
+    html += '<button type="button" onclick="setSourceIsolate(\''+_sourceIsolateMode+'\')" ' +
+      'style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:3px 9px;border-radius:10px;cursor:pointer;white-space:nowrap">' +
+      'Showing: '+_sourceIsolateMode+' only ✕</button>';
+  }
+  html += '</div>';
+  return html;
+}
+function _refreshSourceToggleScopes() {
+  SOURCE_TOGGLE_SCOPES.forEach(s => {
+    const row = document.getElementById(s+'-source-toggle-row');
+    if (row) row.innerHTML = _sourceToggleRowHtml();
+  });
+  // The Custom Filter modal (openCustomFilterModal) has its own copy of this
+  // same row -- refresh it too if the modal happens to be open right now.
+  const cfRow = document.getElementById('custom-filter-source-row');
+  if (cfRow) cfRow.innerHTML = _sourceToggleRowHtml();
+  if (document.getElementById('fd-deck-select')) {
+    populateFormatDataDropdown();
+    const sel = document.getElementById('fd-deck-select');
+    renderFormatDataTable(sel ? sel.value : '');
+  }
+  if (document.getElementById('tc-output')) renderTopCardsTable();
+  if (document.getElementById('pr-output')) renderPowerRankings();
+  if (document.getElementById('mt-grid-output')) renderMatchupTableGrid();
+}
+function setIncludeSource(key, val) {
+  if (key === 'academy') _includeAcademyRecords = !!val;
+  else if (key === 'fl-ladder') _includeFlLadderRecords = !!val;
+  else if (key === 'db-ladder') _includeDbLadderRecords = !!val;
+  _refreshSourceToggleScopes();
+}
+function setSourceIsolate(mode) {
+  _sourceIsolateMode = (_sourceIsolateMode === mode) ? null : mode;
+  _refreshSourceToggleScopes();
+}
+// Kept for anything still calling the old name directly (e.g. a stray
+// reference elsewhere in this file) — delegates to the new shared setter.
+function setIncludeDbLadder(checked) { setIncludeSource('db-ladder', checked); }
+function filterFormatDataRecords(records) {
+  let out = _applyListsMode(_filterRecordsByYearSeason(records, 'fd-year-filter', 'fd-season-filter'), _fdListsMode);
+  return applySourceToggles(out);
+}
 function filterTopCardsRecords(records) {
-  return _applyListsMode(_filterRecordsByYearSeason(records, 'tc-year-filter', 'tc-season-filter'), _tcListsMode);
+  const out = _applyListsMode(_filterRecordsByYearSeason(records, 'tc-year-filter', 'tc-season-filter'), _tcListsMode);
+  return applySourceToggles(out);
 }
 // Matchup Table (the full deck-vs-deck grid — see openMatchupTableModal
 // below) gets its own independent Year/GFWL Season/All Lists-Tops Only
 // filters, same as every other tool scope ('fd'/'tc'/'lb'/'pr') already
-// does — only Include DB Ladder is a genuinely shared, single global (see
-// _includeDbLadderRecords's own comment), everything else here is scoped
-// to 'mt' so dialing in a different time window for the grid doesn't
-// disturb whatever the Matchups page's own per-deck view is showing.
+// does — only the source toggles above are genuinely shared, single globals;
+// everything else here is scoped to 'mt' so dialing in a different time
+// window for the grid doesn't disturb whatever the Matchups page's own
+// per-deck view is showing.
 let _mtListsMode = 'all'; // 'all' | 'tops'
 function filterMatchupTableRecords(records) {
-  let out = _applyListsMode(_filterRecordsByYearSeason(records, 'mt-year-filter', 'mt-season-filter'), _mtListsMode);
-  if (!_includeDbLadderRecords) out = out.filter(r => !isDbLadderRecord(r));
-  return out;
+  const out = _applyListsMode(_filterRecordsByYearSeason(records, 'mt-year-filter', 'mt-season-filter'), _mtListsMode);
+  return applySourceToggles(out);
 }
 function populateMatchupTableYearSeasonFilters() {
   populateYearSeasonFilterPair(document.getElementById('mt-year-filter'), document.getElementById('mt-season-filter'), 'last6m');
@@ -25289,6 +25405,8 @@ function renderFormatDataTable(deckType) {
   // the set of decks with data can shrink when either filter changes.
   populateFormatDataYearSeasonFilters();
   populateFormatDataDropdown();
+  const fdSrcRow = document.getElementById('fd-source-toggle-row');
+  if (fdSrcRow) fdSrcRow.innerHTML = _sourceToggleRowHtml();
   const sel = document.getElementById('fd-deck-select');
   const deck = deckType || (sel ? sel.value : '');
   const deckRecordsAll = filterFormatDataRecords(_globalRecords).filter(r => (r.myDeck||'Unknown') === deck);
@@ -25633,9 +25751,7 @@ function openMatchupTableModal() {
       <button id="mt-lists-all-btn" onclick="setMatchupTableListsMode('all')" title="Every recorded match" style="background:var(--card);color:var(--text);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">All Lists</button>
       <button id="mt-lists-tops-btn" onclick="setMatchupTableListsMode('tops')" title="Only matches whose decklist placed Top 8/16 at a Format Library-tracked event" style="background:none;color:var(--muted);border:none;font-family:monospace;font-size:11px;padding:5px 10px;border-radius:4px;cursor:pointer">Tops Only</button>
     </div>
-    <label title="DB Ladder matches are excluded by default, same as the Matchups page — check to fold them in. Shared with the Matchups page's own checkbox." style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);font-family:monospace;cursor:pointer;white-space:nowrap">
-      <input type="checkbox" id="mt-include-dbladder-cb" onchange="setIncludeDbLadder(this.checked)"/> Include DB Ladder
-    </label>
+    <div id="mt-source-toggle-row"></div>
     <button id="mt-recompute-btn" onclick="recomputeMatchupTable()" title="Forces a fresh re-fetch from the server, same as the Matchups page's own Recompute" style="background:none;border:1px solid var(--border);color:var(--muted);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">↻ Recompute</button>
   `;
   box.appendChild(filterBar);
@@ -25647,8 +25763,8 @@ function openMatchupTableModal() {
 
   document.body.appendChild(overlay);
   _syncListsModeButtons(_mtListsMode, ['mt-lists-all-btn','all'], ['mt-lists-tops-btn','tops']);
-  const mtCb = document.getElementById('mt-include-dbladder-cb');
-  if (mtCb) mtCb.checked = _includeDbLadderRecords;
+  const mtSrcRow = document.getElementById('mt-source-toggle-row');
+  if (mtSrcRow) mtSrcRow.innerHTML = _sourceToggleRowHtml();
   populateMatchupTableYearSeasonFilters();
   renderMatchupTableGrid();
 }
@@ -25671,6 +25787,8 @@ async function recomputeMatchupTable() {
 function renderMatchupTableGrid() {
   const out = document.getElementById('mt-grid-output');
   if (!out) return; // modal closed since this was scheduled
+  const mtSrcRow = document.getElementById('mt-source-toggle-row');
+  if (mtSrcRow) mtSrcRow.innerHTML = _sourceToggleRowHtml();
   if (!_globalRecords.length) {
     out.innerHTML = '<div class="dd-empty">No replays found. Import or analyze a batch first.</div>';
     return;
@@ -25859,29 +25977,11 @@ async function setTopCardsListsMode(mode) {
   renderTopCardsTable();
 }
 
-// Checkbox handler for the "Include DB Ladder" toggle — appears on both
-// Format Data and Power Rankings (the two pages that exclude DB Ladder
-// matches by default), wired to the one shared _includeDbLadderRecords flag
-// so flipping it on either page's checkbox keeps the other in sync, and
-// re-renders whichever of those two pages has already loaded data. No
-// re-fetch needed — this only changes which already-loaded _globalRecords
-// get filtered out, same as flipping All Lists/Tops Only.
-function setIncludeDbLadder(checked) {
-  _includeDbLadderRecords = !!checked;
-  const fdCb = document.getElementById('fd-include-dbladder-cb');
-  const prCb = document.getElementById('pr-include-dbladder-cb');
-  const mtCb = document.getElementById('mt-include-dbladder-cb');
-  if (fdCb) fdCb.checked = _includeDbLadderRecords;
-  if (prCb) prCb.checked = _includeDbLadderRecords;
-  if (mtCb) mtCb.checked = _includeDbLadderRecords;
-  if (document.getElementById('fd-deck-select')) {
-    populateFormatDataDropdown();
-    const sel = document.getElementById('fd-deck-select');
-    renderFormatDataTable(sel ? sel.value : '');
-  }
-  if (document.getElementById('pr-output')) renderPowerRankings();
-  if (document.getElementById('mt-grid-output')) renderMatchupTableGrid();
-}
+// (Old per-checkbox setIncludeDbLadder removed 2026-12-29 — superseded by the
+// shared setIncludeSource('db-ladder', ...)/_refreshSourceToggleScopes()
+// above, which now also drives Top Cards and the new Academy/FL-Ladder
+// toggles; the thin setIncludeDbLadder(checked) wrapper defined earlier in
+// this file keeps any old caller working unchanged.)
 
 // "↻ Recompute" — same semantics as Format Data's: throws away the cached
 // _globalRecords and re-fetches from the server, keeping the currently
@@ -27006,6 +27106,8 @@ function renderTopCardsTable(deckType) {
   }
   populateTopCardsYearSeasonFilters();
   populateTopCardsDropdown();
+  const tcSrcRow = document.getElementById('tc-source-toggle-row');
+  if (tcSrcRow) tcSrcRow.innerHTML = _sourceToggleRowHtml();
   const sel = document.getElementById('tc-deck-select');
   const deck = deckType || (sel ? sel.value : '');
 
@@ -27938,13 +28040,14 @@ function renderLeaderboard() {
 let _prListsMode = 'all'; // 'all' | 'tops'
 let _prEliteOnly = false; // "ELITE PLAYERS DATA" toggle — see prComputeElitePlayers below
 
-// Same DB-Ladder exclusion/toggle as Matchups (this is meta/tournament-
-// strength data, same spirit) — "casual DB ladder games" shouldn't move a
-// deck's tier up or down any more than they should skew the Matchups table.
-// Shares the one _includeDbLadderRecords flag with Format Data (see there).
+// Same Academy/FL-Ladder/DB-Ladder toggle as Format Data/Top Cards/Matchup
+// Table (this is meta/tournament-strength data, same spirit) — "casual DB
+// ladder games" shouldn't move a deck's tier up or down any more than they
+// should skew the Matchups table. Shares the same global toggles via
+// applySourceToggles (see there).
 function filterPowerRankingsRecords(records) {
   let out = _applyListsMode(_filterRecordsByYearSeason(records, 'pr-year-filter', 'pr-season-filter'), _prListsMode);
-  if (!_includeDbLadderRecords) out = out.filter(r => !isDbLadderRecord(r));
+  out = applySourceToggles(out);
   if (_prEliteOnly) {
     const elite = prComputeElitePlayers();
     out = out.filter(r => elite.has((r.player || '').toLowerCase()));
@@ -28074,6 +28177,8 @@ function renderPowerRankings() {
     return;
   }
   populateYearSeasonFilterPair(document.getElementById('pr-year-filter'), document.getElementById('pr-season-filter'));
+  const prSrcRow = document.getElementById('pr-source-toggle-row');
+  if (prSrcRow) prSrcRow.innerHTML = _sourceToggleRowHtml();
 
   const records = filterPowerRankingsRecords(_globalRecords).filter(r => !r.incomplete && !r.omitted);
   if (!records.length) {
