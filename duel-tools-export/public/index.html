@@ -1692,12 +1692,14 @@ select{cursor:pointer}
             style="background:none;border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer">
             ⊞ Matchup Table
           </button>
-          <!-- 2026-12-29, explicit request: off-by-default toggle that
-               re-scopes the table above to only matches/games where this
-               deck's pilot saw 2+ of Pot of Greed/Graceful Charity/
-               Delinquent Duo ("the Trinity" -- user's own term). See
-               renderTrinityData. -->
-          <label title="Show Match/Pre-Side/Post-Side win rates vs each opponent deck, for games/matches where 2+ of Pot of Greed, Graceful Charity, and Delinquent Duo were seen"
+          <!-- 2026-12-29, explicit request (later clarified): off-by-default
+               toggle answering "which decks overcome the opponent having
+               the Trinity" -- re-scopes the table above to only matches
+               where the OPPONENT saw 2+ of Pot of Greed/Graceful Charity/
+               Delinquent Duo ("the Trinity" -- user's own term), so this
+               deck's actual record when the opponent hit that draw is
+               visible per opposing deck. See renderTrinityData. -->
+          <label title="Show Match/Pre-Side/Post-Side win rates vs each opponent deck, for matches where the OPPONENT saw 2+ of Pot of Greed, Graceful Charity, and Delinquent Duo"
             style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;user-select:none">
             <input type="checkbox" id="fd-trinity-toggle" onchange="toggleFdTrinity(this)"/> TRINITY Data
           </label>
@@ -2173,7 +2175,7 @@ select{cursor:pointer}
                     </select>
                     <!-- Same TRINITY Data toggle as the Matchups (Format
                          Data) page -- see renderTrinityData. Off by default. -->
-                    <label title="Show Match/Pre-Side/Post-Side win rates vs each opponent deck, for games/matches where this player saw 2+ of Pot of Greed, Graceful Charity, and Delinquent Duo"
+                    <label title="Show Match/Pre-Side/Post-Side win rates vs each opponent deck, for matches where the OPPONENT saw 2+ of Pot of Greed, Graceful Charity, and Delinquent Duo"
                       style="display:flex;align-items:center;gap:5px;font-size:10px;color:var(--muted);cursor:pointer;user-select:none;margin-left:auto">
                       <input type="checkbox" id="profile-trinity-toggle" onchange="toggleProfileTrinity(this)"/> TRINITY Data
                     </label>
@@ -25789,26 +25791,34 @@ function _trinitySeenCount(cardList) {
   TRINITY_CARDS.forEach(c => { if (set.has(c)) n++; });
   return n;
 }
-// Match-level gate (feeds the "Match" column): 2+ of the Trinity seen
-// ANYWHERE across the whole match, via the same deduped-per-match
-// allMyCards field every other match-level card check on this site reads
-// (see buildMatchRecord). A manual/forfeit entry has allMyCards:[] (no real
-// play-by-play to read), so it can never qualify — same as every other
-// card-presence check on this site treats those entries.
-function _trinityMatchQualifies(r) {
-  return _trinitySeenCount(r.allMyCards) >= 2;
+// Match-level gate (feeds the "Match" column): 2+ of the Trinity seen by
+// the OPPONENT, ANYWHERE across the whole match — this answers "which decks
+// overcome the opponent having the Trinity", not whether *we* drew it. Reads
+// r.allOpp (the match-level opponent card list every deck-classification
+// check on this site already reads — see buildMatchRecord/classifyFromCards)
+// the same way allMyCards is read for a "my side" check, just lowercased
+// here since allOpp is raw {name,...} card objects, not pre-lowercased
+// strings. A manual/forfeit entry has allOpp:[] (no real play-by-play to
+// read), so it can never qualify — same as every other card-presence check
+// on this site treats those entries.
+function _trinityOppCardNames(r) {
+  return (r.allOpp || []).map(c => (c && c.name || '').toLowerCase());
 }
-// Per-GAME gate for Pre-Side (Game 1 only) / Post-Side (Games 2+3) —
-// mirrors renderFormatDataTable's own gameOutcomeTally loop, just with an
-// extra Trinity-seen check (per game, via that game's own myCards) before a
-// game counts toward either bucket. A game whose winner never got parsed
-// (g.winner falsy) is skipped rather than miscounted, same as
-// gameOutcomeTally.
+function _trinityMatchQualifies(r) {
+  return _trinitySeenCount(_trinityOppCardNames(r)) >= 2;
+}
+// Per-game tally for Pre-Side (Game 1 only) / Post-Side (Games 2+3) —
+// identical to renderFormatDataTable's own gameOutcomeTally: once a match
+// has already qualified (opponent saw 2+ Trinity somewhere in the match),
+// every game in it counts toward these buckets, win or loss, with no extra
+// per-game re-check — "did this deck win in any part of the game" against a
+// Trinity-holding opponent, not "was the Trinity specifically visible in
+// this exact game". A game whose winner never got parsed (g.winner falsy)
+// is skipped rather than miscounted, same as gameOutcomeTally.
 function _trinityGameOutcomeTally(games, gameNums) {
   let w = 0, l = 0;
   (games || []).forEach(g => {
     if (!gameNums.includes(g.gameNum)) return;
-    if (_trinitySeenCount(g.myCards) < 2) return;
     if (g.myWon) w++;
     else if (g.winner) l++;
   });
@@ -25853,13 +25863,13 @@ function renderTrinityData(records, container) {
 
   const hdr = document.createElement('div');
   hdr.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.15em;text-transform:uppercase;margin:4px 0 8px';
-  hdr.textContent = 'TRINITY Data — Pot of Greed / Graceful Charity / Delinquent Duo (2+ seen)';
+  hdr.textContent = 'TRINITY Data — Pot of Greed / Graceful Charity / Delinquent Duo (opponent saw 2+)';
   container.appendChild(hdr);
 
   if (!qualifying.length) {
     const empty = document.createElement('div');
     empty.className = 'dd-empty';
-    empty.textContent = 'No matches found where 2 or more of the Trinity were seen.';
+    empty.textContent = 'No matches found where the opponent saw 2 or more of the Trinity.';
     container.appendChild(empty);
     return;
   }
@@ -25880,7 +25890,7 @@ function renderTrinityData(records, container) {
 
   const note = document.createElement('div');
   note.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:10px';
-  note.textContent = `${qualifying.length} match${qualifying.length !== 1 ? 'es' : ''} where 2+ of the Trinity were seen (opening hand or drawn/played later). Pre-Side = Game 1 only; Post-Side = Games 2+3 — each gated the same way, per game.`;
+  note.textContent = `${qualifying.length} match${qualifying.length !== 1 ? 'es' : ''} where the opponent saw 2+ of the Trinity (opening hand or drawn/played later). Pre-Side = Game 1 only; Post-Side = Games 2+3 — win rate for every game of a qualifying match, not just the game(s) the Trinity was seen in.`;
   container.appendChild(note);
 
   const table = document.createElement('table');
