@@ -206,7 +206,7 @@ let _pgTicketsLoaded = false;
 // 50,000 ids is well under 1MB serialized), so — unlike replayCache, whose
 // 2026-11 incident is the cautionary tale (see "NOT bulk-loaded anymore"
 // below) — this is safe to load/save as an ordinary whole-array key.
-let db = { batches: {}, players: {}, users: {}, gfwl: {}, eventDates: {}, replayCache: {}, overrides: {}, _changeLog: [], events: {}, emptyReplayIds: [], liveEvents: {}, tickets: {} };
+let db = { batches: {}, players: {}, users: {}, gfwl: {}, eventDates: {}, replayCache: {}, overrides: {}, _changeLog: [], events: {}, emptyReplayIds: [], liveEvents: {}, tickets: {}, pendingUpdates: [] };
 
 // ── KNOWN_EVENT_DATES — authoritative Month/Year (+ expected replay count)
 // for a fixed roster of German Goat events, handed over directly by the
@@ -515,7 +515,7 @@ async function connectPostgres() {
   // reconnect-triggered stall with no loss of correctness.
   if (!_pgEverLoaded) {
     try {
-      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','eloAllTime','prepNotes','liveEvents')");
+      const res = await client.query("SELECT key, value FROM duel_tools_data WHERE key IN ('players','users','gfwl','eventDates','overrides','_changeLog','events','emptyReplayIds','elo','eloAllTime','prepNotes','liveEvents','pendingUpdates')");
       for (const row of res.rows) { db[row.key] = row.value; }
       if (!db.emptyReplayIds) db.emptyReplayIds = [];
       // ELO ratings (2026-12-20) — { [year]: { [lowerPlayerKey]: {name, rating, startRating, matches, rank} } }.
@@ -544,6 +544,13 @@ async function connectPostgres() {
       // rather than needing its own Postgres table — see POST/GET/DELETE
       // /api/prep-notes below.
       if (!db.prepNotes) db.prepNotes = [];
+      // Pending "/update" batch for the Discord bot's patch-notes feature
+      // (2026-12-29) — admins log one short line per change via /logupdate
+      // as it ships, and /update later posts the whole batch to #updates
+      // and clears it. Flat array, small, so it rides in the same generic
+      // key-value table as prepNotes/elo/etc rather than needing its own
+      // Postgres table.
+      if (!db.pendingUpdates) db.pendingUpdates = [];
     } catch(e) { console.error('[PG] Failed to load players/users/gfwl/etc — starting with whatever was already in memory:', e.message); }
 
     // ── duel_tools_replay_cache: NOT bulk-loaded anymore ──────────────────
@@ -590,6 +597,7 @@ async function connectPostgres() {
   if (!db.events) db.events = {};
   if (!db.liveEvents) db.liveEvents = {};
   if (!db.tickets) db.tickets = {};
+  if (!db.pendingUpdates) db.pendingUpdates = [];
   // Handle PG client-level errors (e.g. connection dropped by server)
   // Without this, 'error' events on the pg client crash Node
   client.on('error', (err) => {
@@ -757,6 +765,7 @@ function loadFileDB() {
       if (!db.prepNotes) db.prepNotes = [];
       if (!db.liveEvents) db.liveEvents = {};
       if (!db.tickets) db.tickets = {};
+      if (!db.pendingUpdates) db.pendingUpdates = [];
     }
   } catch(e) { console.error('File DB load error:', e.message); }
 }
@@ -773,7 +782,7 @@ function loadFileDB() {
 // change to player aliases/teams was silently never persisted again.
 // Always-save-everything is simpler and can't silently drop data — these
 // four keys are small enough that resaving all of them every time is cheap.
-const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','eloAllTime','prepNotes','liveEvents'];
+const _ALWAYS_SAVE_KEYS = ['players','users','gfwl','eventDates','overrides','_changeLog','events','elo','eloAllTime','prepNotes','liveEvents','pendingUpdates'];
 const _dirtyKeys = new Set(_ALWAYS_SAVE_KEYS);
 
 // Guards POST /api/events/backfill against being kicked off twice at once.
@@ -3356,6 +3365,79 @@ const server = http.createServer(async (req, res) => {
     if (db.prepNotes.length === before) return json(res, 404, { error: 'Note not found' });
     markDirty('prepNotes');
     saveDB(['prepNotes']).then(() => {}).catch(() => {});
+    json(res, 200, { ok: true });
+    return;
+  }
+
+  // ── /api/updates/pending — the Discord bot's "/update" patch-notes feature
+  // (2026-12-29, explicit request: "keep things insanely simple"). An admin
+  // logs one short line per change via the bot's /logupdate as it ships;
+  // they pile up here as a flat pending batch; /update later shows the
+  // batch (letting the admin rewrite any line first if they want), posts it
+  // to #updates, then clears the batch via the DELETE route below. Nothing
+  // here auto-detects "a change was made" — there's no hook from a git push
+  // or a deploy into this app, so logging is a deliberate one-line admin
+  // action, same as every other admin tool in KDT. Admin-only, same as
+  // every other bot-facing route (the bot's own token already satisfies
+  // isAdmin — see kdtApi.js's comment on this).
+  if (parts[0] === 'updates' && parts[1] === 'pending' && !parts[2] && method === 'GET') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    json(res, 200, { updates: db.pendingUpdates || [] });
+    return;
+  }
+  if (parts[0] === 'updates' && parts[1] === 'pending' && !parts[2] && method === 'POST') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    readBody(req, async (body) => {
+      const text = (body.text || '').trim().slice(0, 300);
+      if (!text) return json(res, 400, { error: 'text is required' });
+      const entry = {
+        id: crypto.randomUUID(),
+        text,
+        author: (body.author || '').trim() || 'unknown',
+        createdAt: Date.now(),
+      };
+      if (!db.pendingUpdates) db.pendingUpdates = [];
+      db.pendingUpdates.push(entry);
+      markDirty('pendingUpdates');
+      await saveDB(['pendingUpdates']);
+      json(res, 200, { ok: true, entry, updates: db.pendingUpdates });
+    });
+    return;
+  }
+  if (parts[0] === 'updates' && parts[1] === 'pending' && parts[2] && method === 'PATCH') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    readBody(req, async (body) => {
+      const id = parts[2];
+      const text = (body.text || '').trim().slice(0, 300);
+      if (!text) return json(res, 400, { error: 'text is required' });
+      const entry = (db.pendingUpdates || []).find(u => u.id === id);
+      if (!entry) return json(res, 404, { error: 'Update not found (already posted/cleared?)' });
+      entry.text = text;
+      markDirty('pendingUpdates');
+      await saveDB(['pendingUpdates']);
+      json(res, 200, { ok: true, entry, updates: db.pendingUpdates });
+    });
+    return;
+  }
+  if (parts[0] === 'updates' && parts[1] === 'pending' && parts[2] && method === 'DELETE') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    const id = parts[2];
+    const before = (db.pendingUpdates || []).length;
+    db.pendingUpdates = (db.pendingUpdates || []).filter(u => u.id !== id);
+    if (db.pendingUpdates.length === before) return json(res, 404, { error: 'Update not found' });
+    markDirty('pendingUpdates');
+    saveDB(['pendingUpdates']).then(() => {}).catch(() => {});
+    json(res, 200, { ok: true, updates: db.pendingUpdates });
+    return;
+  }
+  // Clears the whole batch — called by /update right after it successfully
+  // posts to #updates, so the next /logupdate starts a fresh batch instead
+  // of re-posting what's already been announced.
+  if (parts[0] === 'updates' && parts[1] === 'pending' && !parts[2] && method === 'DELETE') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    db.pendingUpdates = [];
+    markDirty('pendingUpdates');
+    saveDB(['pendingUpdates']).then(() => {}).catch(() => {});
     json(res, 200, { ok: true });
     return;
   }

@@ -93,4 +93,12 @@ module.exports = {
   // (it already passes the stricter isAdmin checks every other route here
   // requires), so no separate auth concern.
   ensureEvent: (code, payload) => request('POST', `/events/${encodeURIComponent(code)}/ensure`, payload),
+
+  // ── Pending update-notes batch (used by /logupdate and /update) ─────────
+  // See server.js's own comment on these routes — a flat admin-only batch
+  // that /logupdate appends to and /update posts-then-clears.
+  listPendingUpdates: () => request('GET', '/updates/pending'),
+  addPendingUpdate: (text, author) => request('POST', '/updates/pending', { text, author }),
+  editPendingUpdate: (id, text) => request('PATCH', `/updates/pending/${encodeURIComponent(id)}`, { text }),
+  clearPendingUpdates: () => request('DELETE', '/updates/pending'),
 };
