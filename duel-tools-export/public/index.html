@@ -1543,19 +1543,16 @@ select{cursor:pointer}
   <main class="right" id="right-panel">
     <div class="page on" id="pg-home" style="flex-direction:column;overflow-y:auto">
       <div style="max-width:960px;margin:0 auto;width:100%;padding:24px 20px;display:flex;flex-direction:column;gap:18px">
-        <!-- 2026-12-29 re-skin: hero banner gets the new matrix-style
-             background (entry screens only -- see .bg-fx-matrix). Was
-             "Welcome to" text + the standalone logo image; now a single
-             purpose-made "WELCOME TO KEREM'S DUEL TOOLS" banner graphic
-             that already has the full phrase baked in as one lockup.
-             Went through a few size passes the same day: fixed 40px height
-             (too small/sliver-like) -> scaled to fill width, 480px cap ->
-             centered, 340px cap -> centered, 640px cap (confirmed live: too
-             tall) -> this: centered, 480px cap -- back near the original
-             width-based size, which balances "big enough to read as a hero
-             banner" against "too tall" better than either extreme. -->
-        <div class="bg-fx-matrix" style="display:flex;align-items:center;justify-content:center;border:1px solid var(--border2);border-radius:10px;padding:16px 24px">
-          <img src="/kdt-welcome-banner.png" alt="Welcome to Kerem's Duel Tools" style="position:relative;z-index:1;width:100%;max-width:480px;height:auto;object-fit:contain;flex-shrink:0"/>
+        <!-- 2026-12-29 re-skin, latest follow-up: Home's hero banner moved
+             OFF the animated .bg-fx-matrix (CSS digit-rain + glow bars --
+             still used as-is on the login/signup gate, untouched) and onto
+             a plain static background image (the user's own
+             "Neon Matrix Gaming Background" graphic) per explicit request
+             to drop the moving numbers and the bordered-box look here.
+             No class, no border, no animation -- just the image and the
+             banner graphic centered on top of it. -->
+        <div style="display:flex;align-items:center;justify-content:center;border-radius:10px;padding:16px 24px;background-image:url('/kdt-home-bg.jpg');background-size:cover;background-position:center">
+          <img src="/kdt-welcome-banner.png" alt="Welcome to Kerem's Duel Tools" style="width:100%;max-width:480px;height:auto;object-fit:contain;flex-shrink:0"/>
         </div>
 
         <!-- 0. Join the KDT Discord — featured promo (2026-12-23) -->
@@ -36606,6 +36603,68 @@ const ELO_CARRYOVER_MAX_BLEND = 0.9;  // cap — even an unbroken streak always 
 // there is no "2025 ELO season" to look up even if asked for directly.
 const ELO_FIRST_SEASON_YEAR = '2026';
 
+// ── First-move (Game 1 RPS win + elect to go first) ELO adjustment ──────────
+// 2026-12-29, explicit request: match win rate is measurably higher for
+// whoever wins the Game 1 die roll and elects to go first, so a plain
+// rating-difference Elo expectation is quietly biased — the "skill signal"
+// in every match result is partly contaminated by who got the better coin
+// flip. Rather than hardcode a guessed correction, this measures the real
+// edge from the SAME match list ELO itself is about to process (every
+// decided, dated, both-sides-resolvable match — see eloBuildMatchList) and
+// converts it into an equivalent Elo rating-point offset, which
+// eloComputeAllSeasons/eloComputeCumulativeAllTime then apply to each
+// match's expected-score calculation (not its K/weight) — so going first
+// make a win "count for less" and a loss "count for more" (and the mirror
+// for going second), without changing the system's underlying zero-sum
+// property at all.
+//
+// Needs real sample size before it trusts the measurement: below
+// ELO_FIRST_MOVE_MIN_SAMPLE known-mover matches, this returns 0 (no
+// adjustment) rather than risk an overfit swing from a handful of games —
+// same "skip rather than guess" philosophy as the rest of this file. The
+// cap is a sanity backstop only; a real edge this large has never been
+// observed, but nothing stops a future small/weird slice of data from
+// producing one.
+const ELO_FIRST_MOVE_MIN_SAMPLE = 40;
+const ELO_FIRST_MOVE_MAX_OFFSET = 60; // Elo points — sanity cap either direction
+
+// Measures, across `matches` (eloBuildMatchList's output — each entry must
+// already carry `winnerWentFirstG1`: true/false/null per match, set by
+// eloBuildMatchList from the real Game 1 log), the overall MATCH win rate
+// for whoever went first in Game 1 vs whoever went second — NOT the Game 1
+// win rate alone (that's what Baseline Win Rates' Going First/Second split
+// already shows elsewhere; this is deliberately a different, match-level
+// question: does winning the die roll in G1 predict winning the whole
+// best-of-3?). Returns the measured rate, the sample size, and the
+// Elo-equivalent point offset derived from it via the same logistic
+// relationship the rating system itself already uses (400*log10(p/(1-p))),
+// clamped to ELO_FIRST_MOVE_MAX_OFFSET and zeroed out below
+// ELO_FIRST_MOVE_MIN_SAMPLE.
+function eloFirstMoveEdge(matches) {
+  let firstMoverWins = 0, firstMoverLosses = 0;
+  (matches || []).forEach(m => {
+    if (m.winnerWentFirstG1 === true) firstMoverWins++;
+    else if (m.winnerWentFirstG1 === false) firstMoverLosses++;
+    // null/undefined (unknown mover) — excluded from this measurement
+    // entirely, same as every other "null means skip, not a default" rule
+    // elsewhere in this file.
+  });
+  const n = firstMoverWins + firstMoverLosses;
+  if (n < ELO_FIRST_MOVE_MIN_SAMPLE) {
+    return { pFirst: null, pSecond: null, n, offset: 0 };
+  }
+  const pFirst = firstMoverWins / n;
+  const pSecond = 1 - pFirst; // a match has exactly one first-mover and one second-mover, so these always sum to 1 here
+  // Guard the edges of the logistic formula (0%/100% first-mover win rate
+  // would make log10 of 0 or Infinity) — can only happen with a pathologically
+  // lopsided small sample, but ELO_FIRST_MOVE_MIN_SAMPLE doesn't fully rule
+  // that out on its own.
+  const pClamped = Math.min(0.999, Math.max(0.001, pFirst));
+  const rawOffset = 400 * Math.log10(pClamped / (1 - pClamped));
+  const offset = Math.max(-ELO_FIRST_MOVE_MAX_OFFSET, Math.min(ELO_FIRST_MOVE_MAX_OFFSET, rawOffset));
+  return { pFirst, pSecond, n, offset };
+}
+
 // Chess-flavored rank bands. Bottom four bands (Novice/Apprentice/Amateur/
 // Adept) are the original 200-point bands, unchanged — a new player
 // starting at 1500 lands in Amateur (the statistical mean), not the bottom
@@ -36970,13 +37029,32 @@ function eloBuildMatchList(batches) {
       const oppCanon = nameToCanonical[oppRaw.trim().toLowerCase()];
       if (!selfCanon || !oppCanon) return; // opponent doesn't resolve to a known profile — can't rate both sides
       if (selfCanon.toLowerCase() === oppCanon.toLowerCase()) return; // data-bug guard
+      const winnerCanon = result === 'w' ? selfCanon : oppCanon;
+      const loserCanon  = result === 'w' ? oppCanon : selfCanon;
+      // Who went first in Game 1 (see the ELO_FIRST_MOVE_* block above) —
+      // read straight off this replay's own raw per-game log (same g.first
+      // field buildMatchRecord resolves into games[].myFirst elsewhere),
+      // resolved to a canonical player name via the same alias map every
+      // other name in this function already uses. null when unresolvable
+      // (older replay with no per-game data, or a name that doesn't match
+      // either side — shouldn't happen, but never guessed at) rather than
+      // defaulting to "went second", matching this file's established
+      // convention for unknown first/second data everywhere else.
+      const g1 = (r.parsed && r.parsed.games || []).find(g => g.gameNum === 1);
+      const g1FirstCanon = g1 && g1.first ? nameToCanonical[g1.first.trim().toLowerCase()] : null;
+      let winnerWentFirstG1 = null;
+      if (g1FirstCanon) {
+        if (g1FirstCanon.toLowerCase() === winnerCanon.toLowerCase()) winnerWentFirstG1 = true;
+        else if (g1FirstCanon.toLowerCase() === loserCanon.toLowerCase()) winnerWentFirstG1 = false;
+      }
       matches.push({
         date: dateStr,
         year: dateStr.slice(0, 4),
-        winner: result === 'w' ? selfCanon : oppCanon,
-        loser: result === 'w' ? oppCanon : selfCanon,
+        winner: winnerCanon,
+        loser: loserCanon,
         tier: eloEventTier(r.eventLabel || ''),
         placementMult: eloMatchPlacementMult(r.eventLabel || '', selfCanon, oppCanon, gfwlPlacementCache),
+        winnerWentFirstG1,
       });
     });
   });
@@ -36989,7 +37067,8 @@ function eloBuildMatchList(batches) {
 // carries over correctly from their LAST actually-played season (not
 // silently reset to 1500) — lastKnownFinal persists across gap years,
 // only ever updated for players who actually played in a given year.
-function eloComputeAllSeasons(matches) {
+function eloComputeAllSeasons(matches, firstMoveOffset) {
+  firstMoveOffset = firstMoveOffset || 0;
   const years = [...new Set(matches.map(m => m.year))].sort();
   const seasons = {};
   const lastKnownFinal = {};
@@ -37035,7 +37114,16 @@ function eloComputeAllSeasons(matches) {
     };
     yearMatches.forEach(m => {
       const w = getState(m.winner), l = getState(m.loser);
-      const expectedW = 1 / (1 + Math.pow(10, (l.rating - w.rating) / 400));
+      // First-move adjustment (see ELO_FIRST_MOVE_* / eloFirstMoveEdge above):
+      // shifts the EXPECTED score, not the K/weight, by the measured G1
+      // first-mover edge — winning after going first counts for slightly
+      // less (it was already somewhat expected), losing after going first
+      // costs slightly more (even the die-roll edge wasn't enough), and the
+      // mirror for going second. Sign is 0 (no shift at all) whenever this
+      // specific match's mover is unknown, so older/unresolvable data falls
+      // straight back to plain rating-difference Elo exactly as before.
+      const firstSign = m.winnerWentFirstG1 === true ? 1 : m.winnerWentFirstG1 === false ? -1 : 0;
+      const expectedW = 1 / (1 + Math.pow(10, ((l.rating - w.rating) - firstMoveOffset * firstSign) / 400));
       const expectedL = 1 - expectedW;
       // Same K for both sides of every match (no provisional boost — removed
       // 2026-12-21) keeps this perfectly zero-sum: whatever the winner
@@ -37163,7 +37251,8 @@ function eloLookup(year, playerName) {
 // eloBuildMatchList(batches) — the same raw input eloComputeAllSeasons
 // itself takes, so this needs no extra data beyond what adminRecomputeElo
 // already loads.
-function eloComputeCumulativeAllTime(matches) {
+function eloComputeCumulativeAllTime(matches, firstMoveOffset) {
+  firstMoveOffset = firstMoveOffset || 0;
   const wins = {}, losses = {};
   (matches||[]).forEach(m => {
     const wk = m.winner.toLowerCase(), lk = m.loser.toLowerCase();
@@ -37184,7 +37273,12 @@ function eloComputeCumulativeAllTime(matches) {
   let latestYear = null;
   (matches||[]).forEach(m => {
     const w = getState(m.winner), l = getState(m.loser);
-    const expectedW = 1 / (1 + Math.pow(10, (l.rating - w.rating) / 400));
+    // Same first-move expected-score shift as eloComputeAllSeasons — see its
+    // own comment and ELO_FIRST_MOVE_* above for the full reasoning. Kept
+    // identical between the two so a match's rating impact never differs
+    // between a player's per-season number and their All-Time ladder.
+    const firstSign = m.winnerWentFirstG1 === true ? 1 : m.winnerWentFirstG1 === false ? -1 : 0;
+    const expectedW = 1 / (1 + Math.pow(10, ((l.rating - w.rating) - firstMoveOffset * firstSign) / 400));
     const expectedL = 1 - expectedW;
     const qualityMult = Math.max(winRateMultOf(m.winner.toLowerCase()), winRateMultOf(m.loser.toLowerCase()));
     const baseK = ELO_BASE_K * (ELO_TIER_MULTIPLIERS[m.tier] || 1) * (m.placementMult || 1) * qualityMult;
@@ -45637,8 +45731,18 @@ async function adminRecomputeElo() {
       if (btn) { btn.disabled = false; btn.textContent = '🏆 Compute ELO Ratings'; }
       return;
     }
+    // First-move edge (see ELO_FIRST_MOVE_* / eloFirstMoveEdge above) —
+    // measured fresh from this exact match list every recompute, so it
+    // stays grounded in whatever data actually exists right now rather than
+    // a guessed-once constant that goes stale as more replays come in.
+    const firstMove = eloFirstMoveEdge(matches);
+    if (firstMove.n < ELO_FIRST_MOVE_MIN_SAMPLE) {
+      log('First-move edge: only ' + firstMove.n + ' match(es) with a known Game 1 mover (need ' + ELO_FIRST_MOVE_MIN_SAMPLE + '+) — skipping the adjustment this run.', 'var(--amber)');
+    } else {
+      log('First-move edge: winning the Game 1 die roll and going first wins the whole match ' + (firstMove.pFirst*100).toFixed(1) + '% of the time vs ' + (firstMove.pSecond*100).toFixed(1) + '% going second, across ' + firstMove.n + ' match(es) — applying a ' + firstMove.offset.toFixed(1) + '-point Elo expected-score adjustment.', 'var(--text)');
+    }
     statusEl.textContent = 'Running the ELO engine…';
-    const seasons = eloComputeAllSeasons(matches);
+    const seasons = eloComputeAllSeasons(matches, firstMove.offset);
     const years = Object.keys(seasons).sort();
     log('Computed ' + years.length + ' season(s): ' + years.join(', ') + '.', 'var(--text)');
     let savedYears = 0, failedYears = 0;
@@ -45669,7 +45773,7 @@ async function adminRecomputeElo() {
     // reload the full match history just to show this number.
     statusEl.textContent = 'Computing all-time cumulative ratings (no yearly resets)…';
     try {
-      const allTime = eloComputeCumulativeAllTime(matches);
+      const allTime = eloComputeCumulativeAllTime(matches, firstMove.offset);
       const res = await fetch(API + '/elo/alltime', {
         method: 'POST', headers: authHeaders(), body: JSON.stringify({ players: allTime.entries }),
       });
