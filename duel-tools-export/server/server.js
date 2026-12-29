@@ -136,6 +136,15 @@ let _pgEverLoaded = false;
 // of any disconnect — see the client 'error'/'end' handlers below) until
 // it actually succeeds once, instead of only ever getting one shot.
 let _pgBatchesLoaded = false;
+// True once every row of duel_tools_tickets has been pulled into memory.
+// Mirrors _pgBatchesLoaded's idempotent-retry shape (see loadTicketsFromPostgres
+// below and its keep-alive retry hook), but tickets never need the paginated
+// keyset load batches needed -- ticket volume is bounded by real admin
+// attention (open tickets get worked; completed ones self-purge after 48h,
+// see purgeExpiredCompletedTickets), nowhere near duel_tools_batches/
+// duel_tools_replay_cache's unbounded "every replay/batch ever" growth that
+// made a single plain SELECT risky for those tables.
+let _pgTicketsLoaded = false;
 // db.overrides: a SEPARATE, independent registry of result/score/deck
 // corrections, keyed ONLY by replayId — not by batch, not by player. Every
 // propagation bug chased in this file so far (cross-linked twins, unmerged
@@ -197,7 +206,7 @@ let _pgBatchesLoaded = false;
 // 50,000 ids is well under 1MB serialized), so — unlike replayCache, whose
 // 2026-11 incident is the cautionary tale (see "NOT bulk-loaded anymore"
 // below) — this is safe to load/save as an ordinary whole-array key.
-let db = { batches: {}, players: {}, users: {}, gfwl: {}, eventDates: {}, replayCache: {}, overrides: {}, _changeLog: [], events: {}, emptyReplayIds: [], liveEvents: {} };
+let db = { batches: {}, players: {}, users: {}, gfwl: {}, eventDates: {}, replayCache: {}, overrides: {}, _changeLog: [], events: {}, emptyReplayIds: [], liveEvents: {}, tickets: {} };
 
 // ── KNOWN_EVENT_DATES — authoritative Month/Year (+ expected replay count)
 // for a fixed roster of German Goat events, handed over directly by the
@@ -464,6 +473,19 @@ async function connectPostgres() {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     )
   `);
+  // Submit a Ticket (2026-12-28) — bug/data-correction reports, one row per
+  // ticket, own table for the same reason replay_cache/batches got their
+  // own: a ticket can carry a few attached screenshots as inline base64
+  // (see saveTicketToPostgres), which could bump an individual ticket past
+  // what's reasonable for the generic duel_tools_data key/value table (whose
+  // whole point is small, simple named blobs like players/gfwl/elo).
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS duel_tools_tickets (
+      id TEXT PRIMARY KEY,
+      value JSONB NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
 
   // Make the client usable for writes as soon as the tables exist, rather
   // than only after every data load below succeeds. Previously `pgClient`
@@ -555,6 +577,7 @@ async function connectPostgres() {
   }
 
   await loadBatchesFromPostgres(client);
+  await loadTicketsFromPostgres(client);
 
   if (!db.batches) db.batches = {};
   if (!db.players) db.players = {};
@@ -566,6 +589,7 @@ async function connectPostgres() {
   if (!db._changeLog) db._changeLog = [];
   if (!db.events) db.events = {};
   if (!db.liveEvents) db.liveEvents = {};
+  if (!db.tickets) db.tickets = {};
   // Handle PG client-level errors (e.g. connection dropped by server)
   // Without this, 'error' events on the pg client crash Node
   client.on('error', (err) => {
@@ -703,6 +727,14 @@ async function initDB() {
       console.log(`Bootstrap admin password synced: ${BOOTSTRAP_EMAIL}`);
     }
   }
+
+  // Catch any ticket that crossed the 48h completed-retention window while
+  // this process was down/redeploying, rather than waiting up to 15 more
+  // minutes for the standing interval (see setInterval near the bottom).
+  try {
+    const purged = await purgeExpiredCompletedTickets();
+    if (purged) console.log(`[tickets] Startup: purged ${purged} completed ticket(s) past the 48h window.`);
+  } catch(e) { console.error('[tickets] Startup purge failed:', e.message); }
 }
 
 function loadFileDB() {
@@ -724,6 +756,7 @@ function loadFileDB() {
       if (!db.eloAllTime) db.eloAllTime = {};
       if (!db.prepNotes) db.prepNotes = [];
       if (!db.liveEvents) db.liveEvents = {};
+      if (!db.tickets) db.tickets = {};
     }
   } catch(e) { console.error('File DB load error:', e.message); }
 }
@@ -1038,6 +1071,91 @@ async function deleteBatchFromPostgres(batchId) {
   if (!pgClient) return;
   try { await pgClient.query('DELETE FROM duel_tools_batches WHERE id=$1', [batchId]); }
   catch(e) { console.error('[deleteBatch] Failed for', batchId, ':', e.message); }
+}
+
+// ── Submit a Ticket (2026-12-28) ────────────────────────────────────────────
+// Bug/data-correction reports a signed-in user files from any page (see the
+// floating "🚩 Submit a Ticket" button in index.html). One row per ticket in
+// its own table (duel_tools_tickets) for the same reason batches/replay_cache
+// got their own — see the CREATE TABLE comment above. Unlike replay_cache
+// (deliberately NOT bulk-loaded — see the 2026-11 incident note on
+// connectPostgres()), tickets ARE bulk-loaded at startup, same as
+// players/gfwl: a single plain SELECT is safe here because ticket volume is
+// bounded by real admin attention, not by "every replay anyone ever fetched".
+const TICKET_TYPES = ['General','Unknown Data','Wrong Deck Types','Wrong Player Information','Missing Team Data','Wrong Replays','Glitched Error','Feature Not Working'];
+// 48 hours after a ticket is marked complete, it (and its screenshots) are
+// permanently deleted — purgeExpiredCompletedTickets() below, run on a
+// standing interval plus once at startup. This is a hard, literal 48h clock
+// from completedAtMs regardless of whether the submitter has logged back in
+// to see the "it was corrected" message yet — if they don't log in within
+// that window, the ticket (and the pending notification riding on it) is
+// gone. That's the spec as given; flagging the tradeoff here rather than
+// silently extending retention for unnotified tickets.
+const TICKET_COMPLETED_RETENTION_MS = 48 * 60 * 60 * 1000;
+// Renders a timestamp in US Eastern time (EST/EDT, whichever is currently in
+// effect — 'America/New_York' tracks the real daylight-saving transitions
+// automatically, unlike a fixed UTC-5 offset). Nothing else in this codebase
+// has a timezone-aware formatter (every other timestamp display uses the
+// browser's own local time via plain toLocaleString()) — this one is
+// deliberately pinned to Eastern per the ticket spec ("EST US/NYC/Atlanta
+// time"), independent of where the admin or submitter physically is.
+function formatEST(ms) {
+  return new Date(ms).toLocaleString('en-US', {
+    timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short'
+  }) + ' ET';
+}
+async function loadTicketsFromPostgres(client) {
+  if (_pgTicketsLoaded || !client) return;
+  try {
+    const res = await client.query('SELECT id, value FROM duel_tools_tickets');
+    const accumulated = {};
+    for (const row of res.rows) { accumulated[row.id] = row.value; }
+    db.tickets = accumulated;
+    _pgTicketsLoaded = true;
+    console.log('[PG] Loaded', res.rows.length, 'ticket(s).');
+  } catch(e) {
+    console.error('[PG] Failed to load tickets — app is running with an EMPTY in-memory ticket list and will retry within 30s:', e.message);
+  }
+}
+// Write-through upsert — mirrors cacheReplay()'s shape. Best-effort: a failed
+// write here still leaves the ticket visible for the rest of this process's
+// life (db.tickets was already updated by the caller before this runs), it
+// just risks not surviving a restart — same tradeoff cacheReplay() accepts.
+async function saveTicketToPostgres(ticket) {
+  if (!pgClient) return;
+  try {
+    const serialized = JSON.stringify(ticket);
+    if (serialized.length > 8*1024*1024) {
+      console.warn('[tickets] Ticket', ticket.id, 'too large to persist:', Math.round(serialized.length/1024)+'KB — screenshots likely too big; kept in memory only this session');
+      return;
+    }
+    await pgClient.query(
+      'INSERT INTO duel_tools_tickets (id, value, updated_at) VALUES ($1,$2,NOW()) ON CONFLICT (id) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()',
+      [ticket.id, serialized]
+    );
+  } catch(e) { console.error('[tickets] Failed to persist', ticket.id, ':', e.message); }
+}
+async function deleteTicketFromPostgres(ticketId) {
+  if (!pgClient) return;
+  try { await pgClient.query('DELETE FROM duel_tools_tickets WHERE id=$1', [ticketId]); }
+  catch(e) { console.error('[tickets] Failed to delete', ticketId, ':', e.message); }
+}
+// Standing cleanup — deletes any ticket that's been sitting in 'completed'
+// status for 48+ hours, screenshots included. Called on a 15-minute interval
+// (see setInterval near the bottom of this file) and once at startup (so
+// anything that aged out while the server was down/redeploying is caught
+// right away instead of waiting up to 15 more minutes).
+async function purgeExpiredCompletedTickets() {
+  const now = Date.now();
+  const toDelete = Object.values(db.tickets || {}).filter(t =>
+    t.status === 'completed' && t.completedAtMs && (now - t.completedAtMs) >= TICKET_COMPLETED_RETENTION_MS
+  );
+  for (const t of toDelete) {
+    delete db.tickets[t.id];
+    await deleteTicketFromPostgres(t.id);
+  }
+  if (toDelete.length) console.log('[tickets] Purged', toDelete.length, 'completed ticket(s) past the 48h retention window.');
+  return toDelete.length;
 }
 
 // ── Replay cache — avoids re-running the CapSolver/Turnstile dance (often
@@ -3107,7 +3225,14 @@ const server = http.createServer(async (req, res) => {
   if (method !== 'GET' && method !== 'HEAD' && isFree(req)) {
     const freeAllowed =
       parts[0] === 'auth' || // signup/login/logout/own-session-management must always work
-      (parts[0] === 'batches' && parts[1] === 'bulk' && !parts[2] && method === 'POST');
+      (parts[0] === 'batches' && parts[1] === 'bulk' && !parts[2] && method === 'POST') ||
+      // Submitting a bug/data-correction ticket is deliberately exempt from the
+      // view-only rule — a free/viewer account is exactly who's most likely to
+      // notice their own view is missing or wrong, and filing a ticket about it
+      // isn't "editing site data" the way a batch/player write is. Does NOT
+      // extend to GET /tickets (admin list) or the complete/ack routes, which
+      // stay admin-only / submitter-only via their own checks regardless of role.
+      (parts[0] === 'tickets' && !parts[1] && method === 'POST');
     if (!freeAllowed) {
       return json(res, 403, { error: 'Free accounts are view-only — ask an admin to upgrade your account for edit access.' });
     }
@@ -7374,6 +7499,137 @@ ${value}
     });
   }
 
+  // ── Submit a Ticket (2026-12-28) ────────────────────────────────────────────
+  // See the duel_tools_tickets table-creation comment and the functions right
+  // after deleteBatchFromPostgres() above for the storage design.
+  if (parts[0] === 'tickets' && !parts[1] && method === 'POST') {
+    readBody(req, async (body) => {
+      const user = getUser(req);
+      if (!user) return json(res, 401, { error: 'Sign in required.' });
+      const description = String(body.description || '').trim().slice(0, 5000);
+      if (!description) return json(res, 400, { error: 'Please describe what you saw.' });
+      const type = TICKET_TYPES.includes(body.type) ? body.type : 'General';
+      const pageUrl = String(body.pageUrl || '').slice(0, 2000);
+      const pageLabel = String(body.pageLabel || '').slice(0, 200);
+      // Cap total attached-screenshot size per ticket at ~6MB of base64 --
+      // leaves headroom under the 8MB-per-row JSONB cap (saveTicketToPostgres)
+      // once the rest of the ticket's fields are added in. A screenshot past
+      // that running total is simply dropped rather than rejecting the whole
+      // submission -- the description text is the part that matters most.
+      const rawShots = Array.isArray(body.screenshots) ? body.screenshots.slice(0, 5) : [];
+      let totalB64 = 0;
+      const screenshots = [];
+      for (const s of rawShots) {
+        if (!s || typeof s.dataUrl !== 'string') continue;
+        const m = /^data:([\w/.+-]+);base64,(.+)$/.exec(s.dataUrl);
+        if (!m) continue;
+        if (totalB64 + m[2].length > 6 * 1024 * 1024) break;
+        totalB64 += m[2].length;
+        screenshots.push({ name: String(s.name || 'screenshot.png').slice(0, 200), mime: m[1], dataB64: m[2] });
+      }
+      const now = Date.now();
+      const ticket = {
+        id: crypto.randomUUID(),
+        accountEmail: user.email,
+        accountName: user.name || user.email,
+        type, description, pageUrl, pageLabel, screenshots,
+        createdAtMs: now,
+        createdAtEST: formatEST(now), // "EST US/NYC/Atlanta time" per spec -- see formatEST()
+        status: 'open',
+        completedAtMs: null,
+        notified: false,
+      };
+      db.tickets[ticket.id] = ticket;
+      await saveTicketToPostgres(ticket);
+      logChange(req, 'ticket_submitted', { ticketId: ticket.id, type, pageUrl });
+      json(res, 200, { ok: true, id: ticket.id });
+    });
+    return;
+  }
+  // GET /api/tickets — admin: open + completed lists. Screenshots come back
+  // stripped to {idx,name,mime} only (no base64) -- the admin UI fetches each
+  // image's actual bytes on demand via the route just below, so opening the
+  // Tickets tab never has to pull every attachment's full payload at once.
+  if (parts[0] === 'tickets' && !parts[1] && method === 'GET') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    const strip = t => ({
+      id: t.id, accountEmail: t.accountEmail, accountName: t.accountName,
+      type: t.type, description: t.description, pageUrl: t.pageUrl, pageLabel: t.pageLabel,
+      createdAtMs: t.createdAtMs, createdAtEST: t.createdAtEST,
+      status: t.status, completedAtMs: t.completedAtMs,
+      screenshots: (t.screenshots || []).map((s, idx) => ({ idx, name: s.name, mime: s.mime })),
+    });
+    const all = Object.values(db.tickets || {});
+    const open = all.filter(t => t.status === 'open').sort((a, b) => b.createdAtMs - a.createdAtMs).map(strip);
+    const completed = all.filter(t => t.status === 'completed').sort((a, b) => (b.completedAtMs||0) - (a.completedAtMs||0)).map(strip);
+    json(res, 200, { open, completed, ticketTypes: TICKET_TYPES });
+    return;
+  }
+  // GET /api/tickets/:id/screenshots/:idx — admin: raw image bytes for one
+  // attached screenshot. Not routed through json() above -- this is binary,
+  // not JSON, mirroring the static-file-serving branch's raw buffer response.
+  if (parts[0] === 'tickets' && parts[1] && parts[2] === 'screenshots' && parts[3] !== undefined && method === 'GET') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    const ticket = db.tickets && db.tickets[parts[1]];
+    const idx = parseInt(parts[3], 10);
+    const shot = ticket && ticket.screenshots && ticket.screenshots[idx];
+    if (!shot) { res.writeHead(404); res.end('Not found'); return; }
+    try {
+      const buf = Buffer.from(shot.dataB64, 'base64');
+      res.writeHead(200, { 'Content-Type': shot.mime || 'application/octet-stream', 'Cache-Control': 'no-store' });
+      res.end(buf);
+    } catch(e) { res.writeHead(500); res.end('Error decoding image'); }
+    return;
+  }
+  // PATCH /api/tickets/:id/complete — admin: mark resolved. The status flip
+  // alone moves it out of the "open" bucket GET /api/tickets returns (no
+  // separate delete needed yet) and arms the one-time login notification for
+  // whoever filed it -- see GET /api/tickets/my-notifications just below.
+  // Full deletion (ticket + screenshots) happens 48h later, automatically --
+  // see purgeExpiredCompletedTickets and its setInterval near the bottom of
+  // this file.
+  if (parts[0] === 'tickets' && parts[1] && parts[2] === 'complete' && method === 'PATCH') {
+    if (!isAdmin(req)) return json(res, 403, { error: 'Admin only' });
+    const ticket = db.tickets && db.tickets[parts[1]];
+    if (!ticket) return json(res, 404, { error: 'Ticket not found' });
+    if (ticket.status !== 'completed') {
+      ticket.status = 'completed';
+      ticket.completedAtMs = Date.now();
+      ticket.notified = false;
+      await saveTicketToPostgres(ticket);
+      logChange(req, 'ticket_completed', { ticketId: ticket.id, type: ticket.type });
+    }
+    json(res, 200, { ok: true });
+    return;
+  }
+  // GET /api/tickets/my-notifications — any signed-in user: their own
+  // completed-but-not-yet-acknowledged tickets. Polled once right after
+  // login/session-restore (see checkTicketNotifications() in index.html).
+  if (parts[0] === 'tickets' && parts[1] === 'my-notifications' && method === 'GET') {
+    const user = getUser(req);
+    if (!user) return json(res, 401, { error: 'Sign in required.' });
+    const mine = Object.values(db.tickets || {}).filter(t =>
+      t.accountEmail === user.email && t.status === 'completed' && !t.notified
+    );
+    json(res, 200, { tickets: mine.map(t => ({ id: t.id, type: t.type, pageLabel: t.pageLabel })) });
+    return;
+  }
+  // POST /api/tickets/:id/ack — the ticket's own submitter dismisses the
+  // thank-you message so it doesn't show again on a later login. Anyone else
+  // (including an admin) is refused -- this is a per-submitter dismissal, not
+  // an admin action.
+  if (parts[0] === 'tickets' && parts[1] && parts[2] === 'ack' && method === 'POST') {
+    const user = getUser(req);
+    if (!user) return json(res, 401, { error: 'Sign in required.' });
+    const ticket = db.tickets && db.tickets[parts[1]];
+    if (!ticket) return json(res, 200, { ok: true }); // already purged -- nothing left to ack
+    if (ticket.accountEmail !== user.email) return json(res, 403, { error: 'Not your ticket' });
+    ticket.notified = true;
+    await saveTicketToPostgres(ticket);
+    json(res, 200, { ok: true });
+    return;
+  }
+
   return json(res, 404, { error:'Not found' });
 });
 
@@ -8288,6 +8544,10 @@ setInterval(async () => {
         try { await loadBatchesFromPostgres(pgClient); }
         catch(e) { console.error('[PG] Keep-alive batches retry failed:', e.message); }
       }
+      if (!_pgTicketsLoaded) {
+        try { await loadTicketsFromPostgres(pgClient); }
+        catch(e) { console.error('[PG] Keep-alive tickets retry failed:', e.message); }
+      }
     } catch(e) {
       console.warn('[PG] Keep-alive failed:', e.message);
       pgClient = null;
@@ -8320,3 +8580,11 @@ if (APP_URL) {
   }, 4 * 60 * 1000); // every 4 minutes
   console.log('[keepalive] enabled for', APP_URL);
 }
+
+// ── Ticket cleanup — runs independently of the keep-alive/PG intervals above,
+// every 15 minutes, deleting any completed ticket (and its screenshots) once
+// it's sat completed for 48+ hours. See purgeExpiredCompletedTickets() for
+// the exact rule and the tradeoff if a submitter hasn't logged back in yet.
+setInterval(() => {
+  purgeExpiredCompletedTickets().catch(e => console.error('[tickets] Interval purge failed:', e.message));
+}, 15 * 60 * 1000);

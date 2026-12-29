@@ -1328,6 +1328,51 @@ select{cursor:pointer}
   <!-- Batch panel backdrop -->
   <div id="batch-panel-backdrop" onclick="closeBatchPanel()" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:199"></div>
 
+  <!-- Submit a Ticket — floating button, present on every page (2026-12-28).
+       Body-level sibling, same as the FL import modal below -- .page divs
+       are only shown/hidden via switchTab(), never destroyed, so this stays
+       mounted and in the same spot regardless of which tab is active.
+       Bottom-RIGHT deliberately -- global-back-btn (see _ensureGlobalBackBtn)
+       already owns bottom-left and shows/hides depending on nav history, so
+       sharing that corner risked this overlapping it. Hidden by default;
+       shown for any signed-in role in applyRoleUI() (ticket filing is open to
+       every tier, including free/viewer -- see the matching server.js
+       free-write-gate exception). -->
+  <button id="dt-ticket-btn" onclick="openTicketModal()" style="display:none;position:fixed;bottom:16px;right:16px;z-index:9000;align-items:center;gap:6px;background:var(--card2,#15151f);border:1px solid var(--red,#e05a5a);color:var(--red,#e05a5a);font-family:monospace;font-weight:bold;font-size:11px;padding:8px 14px;border-radius:20px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.45)">🚩 Submit a Ticket</button>
+
+  <div id="ticket-modal-backdrop" onclick="closeTicketModal()" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:998"></div>
+  <div id="ticket-modal-panel" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:22px;width:520px;max-width:92vw;max-height:85vh;overflow-y:auto;z-index:999;flex-direction:column;gap:14px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div style="font-size:16px;font-weight:bold;color:var(--text);flex:1">🚩 Submit a Ticket</div>
+      <button onclick="closeTicketModal()" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:18px">✕</button>
+    </div>
+    <div style="font-size:10px;color:var(--muted)">Reporting an issue on: <span id="ticket-page-label" style="color:var(--text)"></span></div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">TICKET TYPE</div>
+      <select id="ticket-type-sel" style="font-size:13px;width:100%">
+        <option value="General" selected>General</option>
+        <option value="Unknown Data">Unknown Data</option>
+        <option value="Wrong Deck Types">Wrong Deck Types</option>
+        <option value="Wrong Player Information">Wrong Player Information</option>
+        <option value="Missing Team Data">Missing Team Data</option>
+        <option value="Wrong Replays">Wrong Replays</option>
+        <option value="Glitched Error">Glitched Error</option>
+        <option value="Feature Not Working">Feature Not Working</option>
+      </select>
+    </div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">WHAT'S WRONG?</div>
+      <textarea id="ticket-desc-inp" rows="6" maxlength="5000" placeholder="Describe exactly what you saw and what you expected instead..." style="font-size:13px;width:100%;resize:vertical;font-family:inherit"></textarea>
+    </div>
+    <div>
+      <div class="slbl" style="margin-bottom:4px">SCREENSHOTS (OPTIONAL, UP TO 5)</div>
+      <input id="ticket-file-inp" type="file" accept="image/*" multiple onchange="ticketHandleFiles(this)" style="font-size:12px"/>
+      <div id="ticket-shot-previews" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
+    </div>
+    <button id="ticket-submit-btn" class="btn-go" onclick="submitTicket()" style="font-size:13px;padding:10px">Submit Ticket</button>
+    <div id="ticket-submit-status" style="font-size:12px;color:var(--muted);min-height:18px;line-height:1.5"></div>
+  </div>
+
   <!-- Format Library import modal -->
   <div id="fl-import-backdrop" onclick="closeFLImport()" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:998"></div>
   <div id="fl-import-panel" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:22px;width:520px;max-width:92vw;max-height:85vh;overflow-y:auto;z-index:999;flex-direction:column;gap:14px">
@@ -3187,6 +3232,7 @@ select{cursor:pointer}
       <div id="admin-merge-section" style="display:none"></div>
       <div id="admin-events-section" style="display:none"></div>
       <div id="admin-tools-section" style="display:none"></div>
+      <div id="admin-tickets-section" style="display:none"></div>
 
       <!-- Log sub-tab — audit trail of who did what to whose data -->
       <div id="admin-log-section" style="display:none;flex-direction:column;gap:16px">
@@ -14258,6 +14304,105 @@ async function createProfileOnly(btn) {
 // Skips anything already present rather than overwriting it.
 // ══════════════════════════════════════════════════════════════════════
 let _flPreviewData = null;
+
+// ── Submit a Ticket (2026-12-28) ────────────────────────────────────────────
+let _ticketScreenshots = []; // [{name, dataUrl}] -- built by ticketHandleFiles, sent as-is to POST /api/tickets
+function openTicketModal() {
+  const backdrop = document.getElementById('ticket-modal-backdrop');
+  const panel    = document.getElementById('ticket-modal-panel');
+  if (!backdrop || !panel) return;
+  backdrop.style.display = 'block';
+  panel.style.display    = 'flex';
+  document.getElementById('ticket-type-sel').value = 'General';
+  document.getElementById('ticket-desc-inp').value = '';
+  document.getElementById('ticket-file-inp').value = '';
+  document.getElementById('ticket-submit-status').textContent = '';
+  document.getElementById('ticket-shot-previews').innerHTML = '';
+  _ticketScreenshots = [];
+  // Captured automatically from whatever the user is actually looking at --
+  // _navCurrentTab/_TAB_DISPLAY_NAMES already exist for the global back
+  // button; location.href already reflects the real route (pushState, e.g.
+  // /profile/<name>) since this app's tabs carry real URLs, not just
+  // in-memory state -- see the URL_ROUTE_TAB_BTN_IDS/_routeFromURLOnce machinery.
+  const label = _TAB_DISPLAY_NAMES[_navCurrentTab] || _navCurrentTab || document.title || 'Duel Tools';
+  const labelEl = document.getElementById('ticket-page-label');
+  labelEl.textContent = label;
+  labelEl.dataset.pageUrl = location.href;
+}
+function closeTicketModal() {
+  const backdrop = document.getElementById('ticket-modal-backdrop');
+  const panel    = document.getElementById('ticket-modal-panel');
+  if (backdrop) backdrop.style.display = 'none';
+  if (panel)    panel.style.display    = 'none';
+}
+function ticketHandleFiles(input) {
+  const allFiles = Array.from(input.files || []);
+  const files = allFiles.slice(0, 5);
+  _ticketScreenshots = [];
+  const previews = document.getElementById('ticket-shot-previews');
+  previews.innerHTML = '';
+  files.forEach(file => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      _ticketScreenshots.push({ name: file.name, dataUrl: reader.result });
+      const thumb = document.createElement('img');
+      thumb.src = reader.result;
+      thumb.title = file.name;
+      thumb.style.cssText = 'width:56px;height:56px;object-fit:cover;border-radius:4px;border:1px solid var(--border)';
+      previews.appendChild(thumb);
+    };
+    reader.readAsDataURL(file);
+  });
+  if (allFiles.length > 5) {
+    document.getElementById('ticket-submit-status').textContent = 'Only the first 5 images were kept.';
+  }
+}
+async function submitTicket() {
+  const btn = document.getElementById('ticket-submit-btn');
+  const status = document.getElementById('ticket-submit-status');
+  const description = document.getElementById('ticket-desc-inp').value.trim();
+  if (!description) { status.textContent = 'Please describe what you saw.'; status.style.color = 'var(--red)'; return; }
+  const type = document.getElementById('ticket-type-sel').value;
+  const labelEl = document.getElementById('ticket-page-label');
+  const pageUrl = labelEl.dataset.pageUrl || location.href;
+  const pageLabel = labelEl.textContent;
+  btn.textContent = 'Submitting...'; btn.disabled = true;
+  try {
+    const res = await fetch(API+'/tickets', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ type, description, pageUrl, pageLabel, screenshots: _ticketScreenshots })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      status.textContent = data.error || 'Failed to submit ticket.'; status.style.color = 'var(--red)';
+      btn.textContent = 'Submit Ticket'; btn.disabled = false;
+      return;
+    }
+    status.textContent = '✓ Ticket submitted — thank you!'; status.style.color = 'var(--green)';
+    setTimeout(closeTicketModal, 1200);
+  } catch(e) {
+    status.textContent = 'Network error — please try again.'; status.style.color = 'var(--red)';
+  } finally {
+    btn.textContent = 'Submit Ticket'; btn.disabled = false;
+  }
+}
+// Checked once right after every successful login/session-restore (see
+// gateLogin/gateSignup/initAuth) -- shows the one-time "it was corrected"
+// message for any of this account's own tickets an admin has since marked
+// complete, then acks each so it never shows again on a later login.
+// Sequential, not Promise.all, so multiple resolved tickets read as a clear
+// series of alerts rather than racing each other.
+async function checkTicketNotifications() {
+  try {
+    const res = await fetch(API+'/tickets/my-notifications', { headers: authHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    for (const t of (data.tickets || [])) {
+      alert('✅ Your ticket' + (t.pageLabel ? ' ("'+t.type+'" on '+t.pageLabel+')' : ' ("'+t.type+'")') + ' was corrected! Thank you for your help! Keep KDT the best it can be!');
+      try { await fetch(API+'/tickets/'+encodeURIComponent(t.id)+'/ack', { method:'POST', headers: authHeaders() }); } catch(e) {}
+    }
+  } catch(e) {}
+}
 
 function openFLImport(prefillName, dtPlayerName) {
   const backdrop = document.getElementById('fl-import-backdrop');
@@ -42662,6 +42807,7 @@ async function gateLogin() {
     // (ensureSidebarDirectoryLoaded, see loadBatches' own comment).
     loadBatches();
     checkPendingDtImport();
+    checkTicketNotifications();
     // REVERTED (2026-12): this used to eagerly kick off loadGlobalRecords()
     // here per an earlier request to have Format Data/Top Cards/etc. begin
     // loading as soon as the site is accessed. That request is now
@@ -42717,6 +42863,7 @@ async function gateSignup() {
     _routeFromURLOnce();
     loadBatches();
     checkPendingDtImport();
+    checkTicketNotifications();
   } catch(e) { gateMsg('Network error'); btn.textContent='Create Free Account'; btn.disabled=false; }
 }
 
@@ -42824,6 +42971,10 @@ function applyRoleUI() {
     if (nameEl) nameEl.innerHTML = '👤 '+(_authUser.name||_authUser.email)+roleTag;
     const infoEl = document.getElementById('dt-user-info');
     if (infoEl) infoEl.style.display = 'flex';
+    // Submit a Ticket — open to every signed-in tier, not just admins (see
+    // the matching server.js free-write-gate exception).
+    const ticketBtn = document.getElementById('dt-ticket-btn');
+    if (ticketBtn) ticketBtn.style.display = 'flex';
     // admin-panel-btn/error-log-btn (top-bar "⚙ Users"/"⚠ Errors") were
     // removed outright — redundant with the Admin nav tab and relocated into
     // Admin → Tools respectively (see loadAdminToolsSection).
@@ -43253,6 +43404,7 @@ async function renderAdminPage() {
   const mergeSection = document.getElementById('admin-merge-section');
   const eventsSection = document.getElementById('admin-events-section');
   const toolsSection = document.getElementById('admin-tools-section');
+  const ticketsSection = document.getElementById('admin-tickets-section');
   const logSection = document.getElementById('admin-log-section');
   if (!tabBar || !usersSection) return;
 
@@ -43276,8 +43428,8 @@ async function renderAdminPage() {
 
   // Tab buttons — bigger, roomier than the old modal's
   tabBar.innerHTML = '';
-  const ADMIN_TAB_KEYS = { 'Users':'users', 'Roles & Permissions':'perms', 'Sessions':'sessions', 'Cross-Links':'crosslinks', 'Deck Types':'decktypes', 'Merge Profiles':'merge', 'Events':'events', 'Tools':'tools', 'Log':'log' };
-  ['Users','Roles & Permissions','Sessions','Cross-Links','Deck Types','Merge Profiles','Events','Tools','Log'].forEach(tab => {
+  const ADMIN_TAB_KEYS = { 'Users':'users', 'Roles & Permissions':'perms', 'Sessions':'sessions', 'Cross-Links':'crosslinks', 'Deck Types':'decktypes', 'Merge Profiles':'merge', 'Events':'events', 'Tools':'tools', 'Tickets':'tickets', 'Log':'log' };
+  ['Users','Roles & Permissions','Sessions','Cross-Links','Deck Types','Merge Profiles','Events','Tools','Tickets','Log'].forEach(tab => {
     const tb = document.createElement('button');
     tb.textContent = tab;
     tb.style.cssText = 'background:none;border:none;font-family:monospace;font-size:15px;cursor:pointer;padding:9px 18px;border-radius:6px;color:var(--muted)';
@@ -43299,6 +43451,8 @@ async function renderAdminPage() {
       else if (eventsSection) eventsSection.style.display = 'none';
       if (_adminTab === 'tools') { toolsSection.style.display='block'; loadAdminToolsSection(toolsSection); }
       else if (toolsSection) toolsSection.style.display = 'none';
+      if (_adminTab === 'tickets') { ticketsSection.style.display='block'; loadAdminTicketsSection(ticketsSection); }
+      else if (ticketsSection) ticketsSection.style.display = 'none';
       if (_adminTab === 'log') { logSection.style.display='flex'; loadEditLog(); }
       else if (logSection) logSection.style.display = 'none';
     };
@@ -43794,6 +43948,69 @@ async function adminEventsDelete(ev) {
   } catch(e) {
     if (statusEl) { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Error: '+e.message; }
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// ADMIN TICKETS TAB (2026-12-28) — queue for the floating "🚩 Submit a
+// Ticket" button every signed-in user sees (see openTicketModal/submitTicket
+// above). Screenshot thumbnails load via a plain <img src> against the
+// authenticated GET /api/tickets/:id/screenshots/:idx route -- this works
+// without attaching an Authorization header because it's a same-origin
+// request, so the browser sends the dt_token cookie automatically (see
+// getUser()'s cookie fallback in server.js), exactly the same mechanism that
+// already lets this app's many header-less fetch() calls stay authenticated.
+// ══════════════════════════════════════════════════════════════════════
+async function loadAdminTicketsSection(el) {
+  el.innerHTML = '<div style="color:var(--muted);font-size:14px;padding:16px">Loading tickets...</div>';
+  let data;
+  try {
+    const res = await fetch(API+'/tickets', { headers: authHeaders() });
+    data = await res.json();
+    if (!res.ok) { el.innerHTML = '<div style="color:var(--red);font-size:14px;padding:16px">'+_escapeHtml(data.error||'Failed to load tickets')+'</div>'; return; }
+  } catch(e) {
+    el.innerHTML = '<div style="color:var(--red);font-size:14px;padding:16px">Failed to load tickets: '+e.message+'</div>';
+    return;
+  }
+  function renderTicket(t, isOpen) {
+    const shots = (t.screenshots||[]).map(s =>
+      '<img src="'+API+'/tickets/'+encodeURIComponent(t.id)+'/screenshots/'+s.idx+'" '+
+      'onclick="window.open(this.src,\'_blank\')" title="'+_escapeHtml(s.name)+'" '+
+      'style="width:64px;height:64px;object-fit:cover;border-radius:4px;border:1px solid var(--border);cursor:pointer;margin:6px 6px 0 0"/>'
+    ).join('');
+    return (
+      '<div style="padding:14px 16px;background:var(--card);border:1px solid var(--border);border-radius:8px;margin-bottom:10px">'+
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">'+
+          '<div>'+
+            '<span style="background:var(--card2);color:var(--amber);font-size:11px;font-weight:bold;padding:3px 8px;border-radius:4px;margin-right:8px">'+_escapeHtml(t.type)+'</span>'+
+            '<span style="color:var(--text);font-weight:bold">'+_escapeHtml(t.accountName||t.accountEmail)+'</span>'+
+            '<span style="color:var(--muted);font-size:11px"> — '+_escapeHtml(t.createdAtEST)+'</span>'+
+          '</div>'+
+          (isOpen
+            ? '<button onclick="adminCompleteTicket(\''+t.id+'\')" style="background:var(--green);color:#050508;border:none;font-family:monospace;font-weight:bold;font-size:12px;padding:7px 14px;border-radius:6px;cursor:pointer">✓ Mark Complete</button>'
+            : '<span style="color:var(--muted);font-size:11px">Auto-removes 48h after completion</span>') +
+        '</div>'+
+        '<div style="font-size:11px;color:var(--muted);margin-top:6px"><a href="'+_escapeHtml(t.pageUrl)+'" target="_blank" style="color:var(--blue)">'+_escapeHtml(t.pageLabel||t.pageUrl)+'</a></div>'+
+        '<div style="font-size:13px;color:var(--text);margin-top:10px;white-space:pre-wrap">'+_escapeHtml(t.description)+'</div>'+
+        (shots ? '<div style="display:flex;flex-wrap:wrap;margin-top:4px">'+shots+'</div>' : '')+
+      '</div>'
+    );
+  }
+  const open = data.open || [];
+  const completed = data.completed || [];
+  el.innerHTML =
+    '<div style="font-size:15px;color:var(--text);margin-bottom:12px"><b>Open Tickets</b> ('+open.length+')</div>'+
+    (open.length ? open.map(t => renderTicket(t, true)).join('') : '<div style="color:var(--muted);font-size:13px;padding:10px 0 20px">No open tickets.</div>')+
+    '<div style="font-size:15px;color:var(--text);margin:22px 0 12px;border-top:1px solid var(--border);padding-top:18px"><b>Completed Tickets</b> ('+completed.length+') <span style="font-size:11px;color:var(--muted);font-weight:normal">— auto-removed 48h after completion</span></div>'+
+    (completed.length ? completed.map(t => renderTicket(t, false)).join('') : '<div style="color:var(--muted);font-size:13px;padding:10px 0">No completed tickets right now.</div>');
+}
+async function adminCompleteTicket(id) {
+  if (!confirm('Mark this ticket complete? The submitter will see a thank-you message next time they log in, and it auto-deletes 48 hours from now.')) return;
+  try {
+    const res = await fetch(API+'/tickets/'+encodeURIComponent(id)+'/complete', { method:'PATCH', headers: authHeaders() });
+    if (!res.ok) { const d = await res.json().catch(()=>({})); alert(d.error || 'Failed to mark complete.'); return; }
+    const section = document.getElementById('admin-tickets-section');
+    if (section) loadAdminTicketsSection(section);
+  } catch(e) { alert('Network error.'); }
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -48098,6 +48315,7 @@ async function initAuth() {
         _routeFromURLOnce();
         loadBatches(); // re-fetch now that the account/role is confirmed (see gateLogin) — also lazily loads the sidebar's S10 roster data, see its own comment
         checkPendingDtImport();
+        checkTicketNotifications();
         // REVERTED (2026-12) — see the matching comment in gateLogin() for
         // why the eager loadGlobalRecords() call here was removed.
         return;
