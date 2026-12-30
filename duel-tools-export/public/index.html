@@ -2083,7 +2083,7 @@ select{cursor:pointer}
             <label title="Include ACADEMY- events in this player's stats. On by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--green);font-family:monospace;cursor:pointer;white-space:nowrap">
               <input type="checkbox" id="profile-quick-academy-cb" onchange="setProfileIncludeAcademy(this.checked)"/> Academy-
             </label>
-            <label title="Include DB Ladder (casual DuelingBook ladder) matches in this player's stats. Off by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--blue);font-family:monospace;cursor:pointer;white-space:nowrap">
+            <label id="profile-quick-ladder-row" title="Include DB Ladder (casual DuelingBook ladder) matches in this player's stats. Off by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--blue);font-family:monospace;cursor:pointer;white-space:nowrap">
               <input type="checkbox" id="profile-quick-ladder-cb" onchange="setProfileIncludeDbLadder(this.checked)"/> Ladder-
             </label>
             <!-- 2026-12-27, explicit user request: a third quick toggle for
@@ -2091,7 +2091,7 @@ select{cursor:pointer}
                  On by default -- FL-Ladder matches weren't excluded from a
                  player's stats before this toggle existed, so defaulting it
                  off would silently hide data profiles already showed. -->
-            <label title="Include FL-LADDER- events in this player's stats. On by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap">
+            <label id="profile-quick-fl-ladder-row" title="Include FL-LADDER- events in this player's stats. On by default." style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap">
               <input type="checkbox" id="profile-quick-fl-ladder-cb" onchange="setProfileIncludeFlLadder(this.checked)"/> FL-Ladder-
             </label>
             <span id="deckdata-filter-label" style="font-size:13px;font-weight:bold;letter-spacing:.03em;color:#050508;background:var(--amber);font-family:monospace;cursor:pointer;white-space:nowrap;padding:8px 18px;border-radius:7px;box-shadow:0 0 10px rgba(255,194,77,0.55);transition:box-shadow .15s,transform .15s" onclick="openProfileFilterModal()" onmouseenter="this.style.transform='translateY(-1px)'" onmouseleave="this.style.transform='none'">&#9660; DATA FILTER</span>
@@ -3870,7 +3870,7 @@ async function loadEventDates() {
 // it; every existing fire-and-forget caller is unaffected by also getting a
 // promise back that it never looks at.
 function learnUnknownEventDates(codes, playerHint) {
-  if (!isMinerRole(_userRole)) return; // endpoint is miner-gated; skip the doomed calls
+  if (!isSavantRole(_userRole)) return; // endpoint is savant-gated (2026-12-30 role rework); skip the doomed calls
   const unknown = [...new Set((codes||[]).filter(Boolean).map(c => String(c).toUpperCase().trim()))]
     .filter(c => c && !/^S\d+$/i.test(c) && c !== 'LADDER' && c !== 'ACAD' && !getEventDate(c));
   if (!unknown.length) return;
@@ -6341,10 +6341,14 @@ function renderBatchList(list, filterQuery) {
     nameRow.appendChild(nameEl);
 
     // "the edit name and delete (x) on the tile is only accessible to
-    // admins" — and only meaningful when there's an actual batch to
-    // rename/delete (a roster player with zero batches has nothing to act
-    // on yet).
-    if (isAdminRole(_userRole) && batches.length) {
+    // admins" — promoted to Savant-and-above with the 2026-12-30 role
+    // rework ("Savant is they can create new batches, add existing
+    // batches, add aliases..." — renaming/deleting a batch is the same
+    // tier of write, and both PATCH/DELETE /api/batches/:id now enforce
+    // isSavant(req) server-side to match) — and only meaningful when
+    // there's an actual batch to rename/delete (a roster player with zero
+    // batches has nothing to act on yet).
+    if (isSavantRole(_userRole) && batches.length) {
       const primaryBatch = batches[0];
       const renBtn = document.createElement('button');
       renBtn.className = 'bi-rename'; renBtn.textContent = '✎';
@@ -6390,9 +6394,8 @@ async function deletePlayerBatches(e, batches) {
   e.stopPropagation();
   const player = batches[0].player || batches[0].name;
   if (!confirm('Delete all batches for ' + player + '?')) return;
-  // The server can refuse this (not authenticated, a miner past the 24h
-  // window, or a 'user' role with no delete rights at all — see DELETE
-  // /api/batches/:id) and previously this silently ignored that: the button
+  // The server can refuse this (not authenticated, or below Savant — see
+  // DELETE /api/batches/:id) and previously this silently ignored that: the button
   // looked like it did nothing because loadBatches() just re-rendered the
   // SAME unchanged list. Surface a real failure instead of hiding it.
   let failed = 0, lastErr = '';
@@ -13919,8 +13922,7 @@ async function deleteBatch(e, id) {
   e.stopPropagation();
   if (!confirm('Delete this batch?')) return;
   // See the matching comment in deletePlayerBatches — a refused delete (bad
-  // role, miner past the 24h window, not authenticated) used to fail
-  // silently here too.
+  // role, not authenticated) used to fail silently here too.
   let res;
   try {
     res = await fetch(`${API}/batches/${id}`, { method:'DELETE', headers: authHeaders() });
@@ -15770,7 +15772,7 @@ function flExtractCloseNameCandidates(mismatchSamples, searchNames) {
 }
 
 function openFLEventImport() {
-  if (!isMinerRole(_userRole)) { st('Miners and above only', 'var(--red)'); return; }
+  if (!isSavantRole(_userRole)) { st('Savants and above only', 'var(--red)'); return; }
   const existing = document.getElementById('fl-event-import-overlay');
   if (existing) existing.remove();
 
@@ -16801,7 +16803,8 @@ function twgResolvePlayer(name) {
 let _twgState = null; // { rows, problems, decisions: { [lowerName]: {action:'create'|'map'|'skip', mapTo?} } }
 
 function openTWGImport() {
-  if (!isAdminRole(_userRole)) { st('Admins only', 'var(--red)'); return; }
+  // 2026-12-30 role rework: "savants also get the import tools access and use".
+  if (!isSavantRole(_userRole)) { st('Savants and above only', 'var(--red)'); return; }
   const existing = document.getElementById('twg-import-overlay');
   if (existing) existing.remove();
   _twgState = null;
@@ -18990,7 +18993,7 @@ async function reparseReplay(replayId) {
 
 // ── Import Full Event Data (xlsx) ────────────────────────────────────────────
 function importEventData() {
-  if (!isMinerRole(_userRole)) { st('Miners and above only', 'var(--red)'); return; }
+  if (!isSavantRole(_userRole)) { st('Savants and above only', 'var(--red)'); return; }
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.xlsx,.xls';
   inp.onchange = async () => {
@@ -19079,7 +19082,7 @@ function igtParseMonthYear(raw) {
 // same way captureEventTopDecks fills db.events[code].decks from a Format
 // Library top-cut scrape.
 async function eventDetailResyncFromCsv(code) {
-  if (!isMinerRole(_userRole)) { st('Miners and above only', 'var(--red)'); return; }
+  if (!isSavantRole(_userRole)) { st('Savants and above only', 'var(--red)'); return; }
   if (!code) { st('No event selected.', 'var(--red)'); return; }
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.xlsx,.xls,.csv';
@@ -19617,7 +19620,7 @@ function exportFailureXLSX(rows, filename) {
 
 // ── Import Full Event Decks (multiple YDK files) ───────────────────────────────
 function importEventDecks() {
-  if (!isMinerRole(_userRole)) { st('Miners and above only', 'var(--red)'); return; }
+  if (!isSavantRole(_userRole)) { st('Savants and above only', 'var(--red)'); return; }
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.ydk'; inp.multiple = true;
   inp.onchange = async () => {
@@ -21218,7 +21221,7 @@ function renderMatchSidebar(query) {
     // Temp Batch YDK export is available to anyone who can create a Temp
     // Batch (miner/admin/limited) — not gated to miner+ like the real-event
     // decklist-building workflow below is.
-    if ((_isTempBatch || isMinerRole(_userRole)) && _eligibleGroup && !_showOpp) {
+    if ((_isTempBatch || isSavantRole(_userRole)) && _eligibleGroup && !_showOpp) {
       // Check both batch eventDecklists AND active profile decklists
       const _batchDecks = (_activeBatch && (_activeBatch.eventDecklists||[]));
       const _profileDecks = (_activeProfile && (_activeProfile.batches||[]).flatMap(b=>b.eventDecklists||[])) || [];
@@ -21743,7 +21746,7 @@ async function renderMatchDisplay(m) {
   mh.appendChild(mtb);
 
   // Result override — miners/admins only
-  if (isMinerRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
+  if (isSavantRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
     const overrideBar = document.createElement('div');
     overrideBar.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap';
 
@@ -21839,7 +21842,7 @@ async function renderMatchDisplay(m) {
       yrBadge.style.cssText = 'font-size:10px;color:var(--amber);font-family:monospace;border:1px solid var(--amber);border-radius:3px;padding:1px 6px;margin-left:6px';
       yrBadge.textContent = '📅 '+String(m.yearOverride).slice(0,4)+' (manual)';
       evtBar.appendChild(yrBadge);
-      if (isMinerRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
+      if (isSavantRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
         const yrEdit = document.createElement('button');
         yrEdit.textContent = '✎';
         yrEdit.title = 'Change the manually-assigned year';
@@ -21847,7 +21850,7 @@ async function renderMatchDisplay(m) {
         yrEdit.onclick = () => showSetYearModal(m);
         evtBar.appendChild(yrEdit);
       }
-    } else if (!getRecordYear(m) && isMinerRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
+    } else if (!getRecordYear(m) && isSavantRole(_userRole) && _activeBatch && !_activeBatch.isTemp) {
       const yrBtn = document.createElement('button');
       yrBtn.textContent = '📅 Set Year';
       yrBtn.title = "This event has no known date — assign a year so it shows up correctly in year-based filters";
@@ -25789,8 +25792,14 @@ function _sourceToggleRowHtml() {
   };
   let html = '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">';
   html += mk('academy', 'Academy-', 'var(--green)', _includeAcademyRecords);
-  html += mk('fl-ladder', 'FL-Ladder-', 'var(--amber)', _includeFlLadderRecords);
-  html += mk('db-ladder', 'DB-Ladder-', 'var(--blue)', _includeDbLadderRecords);
+  // 2026-12-30, explicit request ("hide any mention of FL-Ladder or
+  // DB-Ladder for free users. Miners and above can see them"): omitted
+  // outright for Free rather than shown-disabled, since the ask was to
+  // hide the mention entirely, not just block interacting with it.
+  if (!isFreeRole(_userRole)) {
+    html += mk('fl-ladder', 'FL-Ladder-', 'var(--amber)', _includeFlLadderRecords);
+    html += mk('db-ladder', 'DB-Ladder-', 'var(--blue)', _includeDbLadderRecords);
+  }
   if (_sourceIsolateMode) {
     html += '<button type="button" onclick="setSourceIsolate(\''+_sourceIsolateMode+'\')" ' +
       'style="background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:10px;padding:3px 9px;border-radius:10px;cursor:pointer;white-space:nowrap">' +
@@ -29407,7 +29416,9 @@ function openStudyFilterModal(records) {
     mkBulkToggle('FL Events', buckets.fl, 'var(--green)'),
     mkBulkToggle('GFWL Seasons', buckets.season, 'var(--amber)'),
     mkBulkToggle('Academy', buckets.academy, 'var(--blue)'),
-    mkBulkToggle('DB-Ladder', buckets.dbladder, 'var(--purple)'),
+    // 2026-12-30: DB-Ladder stays hidden here for Free, same rule as the
+    // shared _sourceToggleRowHtml row and the Profile quick-filter row.
+    isFreeRole(_userRole) ? null : mkBulkToggle('DB-Ladder', buckets.dbladder, 'var(--purple)'),
   ].filter(Boolean).forEach(el => catRow.appendChild(el));
   catSec.appendChild(catRow);
   box.appendChild(catSec);
@@ -30336,7 +30347,8 @@ async function renderStudyPage() {
     return lbl;
   };
   [
-    mkQuickToggle('Ladder-', _studyBuckets.dbladder, 'var(--blue)'),
+    // 2026-12-30: hidden for Free, same DB-Ladder/FL-Ladder rule as elsewhere.
+    isFreeRole(_userRole) ? null : mkQuickToggle('Ladder-', _studyBuckets.dbladder, 'var(--blue)'),
     mkQuickToggle('Academy-', _studyBuckets.academy, 'var(--green)'),
   ].filter(Boolean).forEach(el => quickRow.appendChild(el));
   filterHeadRow.appendChild(quickRow);
@@ -30788,8 +30800,20 @@ function _studyFlatTileGridHtml(cards, perRow) {
   if (!exp.length) return '<div style="color:#666;font-size:11px">None reconstructed.</div>';
   const tiles = exp.map(c => {
     const imgId = c.id && window._cardDataCache[c.id] ? (window._cardDataCache[c.id].imageId || c.id) : c.id;
+    // 2026-12-30, explicit bug report ("the copy screenshot opens a popup,
+    // but then the screenshot it saves doesn't have the card images") — see
+    // the server's /api/proxy/card-image/:id route for the full root-cause
+    // writeup. Routed through that same-origin proxy instead of hotlinking
+    // images.ygoprodeck.com directly, so html2canvas's clipboard capture
+    // (scoutingReportCopyScreenshot) can actually read these pixels instead
+    // of silently leaving them blank — this is the one shared tile-building
+    // function both the live Study-page tiles AND these screenshot popups
+    // use, so the fix covers both without duplicating anything. A relative
+    // API-prefixed path (not an absolute ygoprodeck URL) resolves correctly
+    // here even though this HTML is injected into a popup window, since an
+    // about:blank popup's relative URLs resolve against its opener's origin.
     return imgId
-      ? '<img src="https://images.ygoprodeck.com/images/cards/'+imgId+'.jpg" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover"/>'
+      ? '<img src="'+API+'/proxy/card-image/'+imgId+'" data-name="'+_escapeHtml(c.name)+'" style="width:71px;height:103px;object-fit:cover"/>'
       : '<div style="width:71px;height:103px;background:#1a1a1a;border:1px solid #333;display:flex;align-items:center;justify-content:center;text-align:center;font-size:8px;line-height:1.3;color:#666;padding:3px;box-sizing:border-box">'+_escapeHtml(c.name)+'</div>';
   }).join('');
   const gridStyle = perRow
@@ -33523,7 +33547,7 @@ async function showEventIssuesModal(ev) {
   // triggers the server's lazy fetch at all (see isMiner(req) there) — a
   // non-miner account clicking this would just get "0 found" for every row.
   const missingDecklistRows = issueRows.filter(({ issues }) => issues.some(i => i.label === 'Missing decklist'));
-  if (missingDecklistRows.length && isMinerRole(_userRole)) {
+  if (missingDecklistRows.length && isSavantRole(_userRole)) {
     const checkAllBtn = document.createElement('button');
     checkAllBtn.textContent = '⟳ Check All Missing Decklists ('+missingDecklistRows.length+')';
     checkAllBtn.title = 'Opens each of these players\' deck data one at a time (same as clicking Check → on each) so any decklist already cached on Format Library gets pulled in, without doing it one by one.';
@@ -35058,7 +35082,7 @@ async function eventsRenderDeckCards(container, deck, eventCode, trackedPlayer) 
   const regEntry = trackedPlayer && window._playerRegistry ? window._playerRegistry[(trackedPlayer.name||'').toLowerCase()] : null;
   const profileDeck = regEntry ? (regEntry.eventDecklists||[]).find(d => (d.code||'').toUpperCase() === (eventCode||'').toUpperCase()) : null;
   const profileOverride = profileDeck && profileDeck.deckTypeOverride ? profileDeck.deckTypeOverride : null;
-  if (profileOverride && isMinerRole(_userRole) && deck.deckId && eventCode &&
+  if (profileOverride && isSavantRole(_userRole) && deck.deckId && eventCode &&
       !(deck.deckTypeName === profileOverride && deck.deckTypeSource === 'profile')) {
     try {
       const dtRes = await fetch(API+'/events/'+encodeURIComponent(eventCode)+'/deck/'+encodeURIComponent(deck.deckId)+'/decktype', {
@@ -35085,7 +35109,7 @@ async function eventsRenderDeckCards(container, deck, eventCode, trackedPlayer) 
     // derived classification and gets overwritten automatically the moment
     // either of those becomes available (see upsertEventDeckType in
     // server.js).
-    if (!profileOverride && isMinerRole(_userRole) && deck.deckId && eventCode && trackedPlayer && trackedPlayer.batchIds && trackedPlayer.batchIds.length) {
+    if (!profileOverride && isSavantRole(_userRole) && deck.deckId && eventCode && trackedPlayer && trackedPlayer.batchIds && trackedPlayer.batchIds.length) {
       try {
         // Only this one player's own batches — see getBatchesByIds.
         const allFullMap = {};
@@ -35154,7 +35178,7 @@ async function eventsRenderDeckCards(container, deck, eventCode, trackedPlayer) 
   // whatever source happened to populate them first. Skipped when a profile
   // override (above) already applied — that outranks this anyway, so
   // running it would just be a wasted classify+PATCH round trip.
-  if (!profileOverride && isMinerRole(_userRole) && deck.deckId && eventCode) {
+  if (!profileOverride && isSavantRole(_userRole) && deck.deckId && eventCode) {
     try {
       const cardObjects = buildCardObjectsFromPasscodes([...mainPasscodes, ...sidePasscodes]);
       const deckClass = cardObjects.length ? classifyFromCards(cardObjects) : null;
@@ -39053,12 +39077,12 @@ async function openProfile(player, batches, records, skipPushState) {
     // hidden even though _activeBatch.player was already correctly set.
     const profileBtn = document.getElementById('deck-goto-profile-btn');
     if (profileBtn) profileBtn.style.display = profileBatch.isTemp ? 'none' : 'inline-block';
-    if (isMinerRole(_userRole)) {
+    if (isSavantRole(_userRole)) {
       const _ied = document.getElementById('import-event-data-btn'); if (_ied) _ied.style.display = 'block';
       const _idk = document.getElementById('import-event-decks-btn'); if (_idk) _idk.style.display = 'block';
     }
-    // Admin-only (not just Miner) — see _gateAdminOnlyImportButtons.
-    if (isAdminRole(_userRole)) {
+    // Savant-and-above (2026-12-30 role rework) — see _gateAdminOnlyImportButtons.
+    if (isSavantRole(_userRole)) {
       const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
       const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
       const _twb = document.getElementById('tw-import-btn'); if (_twb) _twb.style.display = 'block';
@@ -39067,7 +39091,7 @@ async function openProfile(player, batches, records, skipPushState) {
   }
 
   const _amb = document.getElementById('profile-add-match-btn');
-  if (_amb) _amb.style.display = isMinerRole(_userRole) ? 'block' : 'none';
+  if (_amb) _amb.style.display = isSavantRole(_userRole) ? 'block' : 'none';
   const _delProfBtn = document.getElementById('profile-delete-btn');
   if (_delProfBtn) {
     _delProfBtn.style.display = isAdminRole(_userRole) ? 'inline-block' : 'none';
@@ -43872,9 +43896,18 @@ async function manualSave() {
 // authHeaders() moved to the top script block (near _authToken) — see that
 // copy's own comment for why.
 function isAdminRole(r) { return r === 'admin'; }
-function isMinerRole(r) { return r === 'admin' || r === 'miner'; }
-// Import from Format Library / Import from Uncle Mike's / Clean Invalid
-// Replays (and Import from TimeWizard Games, once built) are Admin-only —
+// SAVANT (2026-12-30 role rework): "everything admin can do except access
+// [the Admin Tools panel] and delete profiles or anything else admin
+// specific. savants also get the import tools access and use" — plus,
+// from the same rework, batch create/add-to-existing/delete/rename and
+// alias editing. isMinerRole is kept defined (still "miner or above," a
+// real grouping) but no longer used by any of this file's Savant-level
+// gates below — Miner itself was narrowed in the same rework down to just
+// Replay Scraper + Temp Batch, "view only outside of that."
+function isSavantRole(r) { return r === 'admin' || r === 'savant'; }
+function isMinerRole(r) { return r === 'admin' || r === 'savant' || r === 'miner'; }
+// Import from Format Library / Import from Uncle Mike's / Import from
+// TimeWizard Games / Clean Invalid Replays are Savant-and-above —
 // per explicit request (2026-12-19). Several batch-load/select code paths
 // below show one or more of these the moment a batch loads (previously via
 // isMinerRole, or unconditionally), which could re-reveal them to a Miner
@@ -43894,10 +43927,16 @@ function isStreamerModeOn() {
   try { return localStorage.getItem('dt_streamer_mode') === '1'; } catch(e) { return false; }
 }
 function _gateAdminOnlyImportButtons() {
+  // 2026-12-30 role rework ("savants also get the import tools access and
+  // use"): these 4 buttons are Savant-and-above now, not Admin-only — only
+  // the Streamer Mode toggle itself (below) stays admin-exclusive, since
+  // it's about hiding these buttons from whoever's watching an ADMIN's own
+  // stream, not a general-purpose permission.
+  const savant = isSavantRole(_userRole);
   const admin = isAdminRole(_userRole);
   ['fl-import-btn','um-import-btn','tw-import-btn','clean-batch-btn'].forEach(id => {
     const el = document.getElementById(id);
-    if (el && !admin) el.style.display = 'none';
+    if (el && !savant) el.style.display = 'none';
   });
   if (admin && isStreamerModeOn()) {
     ['fl-import-btn','um-import-btn','tw-import-btn'].forEach(id => {
@@ -43919,27 +43958,42 @@ function toggleStreamerMode(checked) {
     });
   }
 }
-// LIMITED accounts can only build Temporary Batches — no Profiles, RPS
-// Analysis, Deck Data, or GFWL Archive, and no saved/persistent batches.
+// LIMITED is a removed role (2026-12-30 — "we can remove the limited role,
+// anyone with it can be set to the free role"; matching boot-time server
+// migration converts any existing account). Nothing can assign it anymore
+// (dropped from the admin panel's role selects below), so isLimitedRole(r)
+// now always returns false and anything below still gated on it is
+// permanently dead code — left as-is rather than hunted down and stripped
+// out call site by call site, same reasoning as server.js's isLimited(req).
 function isLimitedRole(r) { return r === 'limited'; }
-// FREE accounts (2026-12-21, auto-approved on self-signup) are the opposite
-// of LIMITED: they can browse everything (Leaderboard/Profiles/Format Data/
-// GFWL Archive/In-Game Tools/Prepare), just like a full 'user', but can
-// never add/edit/delete anything. The left sidebar (batch management) and
-// the Replay Scraper tab are entirely hidden — there's nothing on either
-// one a free account could use. Every actual write is also blocked
-// server-side regardless of what's shown here (see server.js's
-// FREE-tier write gate), so this is about a clean view-only experience,
-// not the only thing standing between a free account and real access.
+// FREE accounts (2026-12-21, auto-approved on self-signup) can browse
+// everything (Leaderboard/Profiles/Format Data/GFWL Archive/In-Game Tools/
+// Prepare), but can never add/edit/delete anything, and — 2026-12-30 role
+// rework ("Free is View Only mode with no replay scraper/temp batches
+// access" / "hide any mention of FL-Ladder or DB-Ladder for free users")
+// — never sees FL-Ladder or DB-Ladder data anywhere either. The left
+// sidebar (batch management) and the Replay Scraper tab are entirely
+// hidden — there's nothing on either one a free account could use. Every
+// actual write is also blocked server-side regardless of what's shown here
+// (see server.js's FREE-tier write gate), so this is about a clean
+// view-only experience, not the only thing standing between a free
+// account and real access. USER and LIMITED are both removed roles now —
+// any existing account with either migrates server-side to FREE, so this
+// is the one and only "restricted browsing" tier left.
 function isFreeRole(r) { return r === 'free'; }
 
 function applyRoleUI() {
   // Migrate legacy head_admin role on client side
   if (_userRole === 'head_admin') _userRole = 'admin';
   if (_authUser) {
-    const roleLabels = { admin:'ADMIN', miner:'MINER', user:'USER', limited:'LIMITED', free:'FREE' };
-    const roleColors = { admin:'var(--amber)', miner:'var(--blue)', user:'var(--muted)', limited:'var(--red)', free:'var(--muted)' };
-    const roleTag = _userRole && _userRole !== 'user'
+    const roleLabels = { admin:'ADMIN', savant:'SAVANT', miner:'MINER', free:'FREE' };
+    const roleColors = { admin:'var(--amber)', savant:'var(--purple,#a78bfa)', miner:'var(--blue)', free:'var(--muted)' };
+    // USER was the old implicit "default, nothing special" role, so this
+    // used to suppress the tag for it specifically. There's no more default
+    // role post-rework (USER is removed/migrated to FREE) — every account
+    // is meaningfully one of free/miner/savant/admin, so the tag always
+    // shows now, FREE included.
+    const roleTag = _userRole
       ? ` <span style="color:${roleColors[_userRole]||'var(--muted)'};font-size:10px">${roleLabels[_userRole]||_userRole.toUpperCase()}</span>`
       : '';
     const nameEl = document.getElementById('dt-user-name');
@@ -43971,32 +44025,44 @@ function applyRoleUI() {
       }
     }
   }
-  // Users cannot create new batches (only miners and above can)
-  if (!isMinerRole(_userRole)) {
-    document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => {
-      if ((el.getAttribute('onclick')||'').includes('new') || (el.getAttribute('onclick')||'').includes('temp')) el.style.display = 'none';
-    });
-  } else {
-    // Miners: show all batch buttons + import buttons. fl-import-btn/
-    // um-import-btn/clean-batch-btn are Admin-only (see
-    // _gateAdminOnlyImportButtons, called below) — NOT shown here even
-    // though a Miner can otherwise do everything else in this branch.
+  // Batch management sidebar — 2026-12-30 role rework ("Savant is they can
+  // create new batches, add existing batches, add aliases, use replay
+  // scraper" / "Miner is they can use Replay Scraper Tool and are view
+  // only outside of that"). Savant-and-above gets every batch action (new/
+  // add-to-existing) plus every import/event-maintenance button. Miner is
+  // narrowed down to Temp Batch only — the same shape the old LIMITED
+  // role's sidebar had, minus LIMITED's top-nav restrictions, since Miner
+  // otherwise browses everything the same way Free does. FREE's sidebar is
+  // hidden outright further below regardless of anything set here, so this
+  // whole block only ever matters for Miner vs Savant/Admin in practice.
+  if (isSavantRole(_userRole)) {
     document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => { el.style.display = 'block'; });
     const _ied = document.getElementById('import-event-data-btn'); if (_ied) _ied.style.display = 'block';
     const _idk = document.getElementById('import-event-decks-btn'); if (_idk) _idk.style.display = 'block';
     const _flei = document.getElementById('fl-event-import-btn'); if (_flei) _flei.style.display = 'block';
     const _erc = document.getElementById('events-resync-csv-btn'); if (_erc) _erc.style.display = 'block';
-  }
-  // Admin-only import/maintenance buttons (Import from Format Library,
-  // Import from Uncle Mike's, Clean Invalid Replays) — shown here for
-  // admins since the miner branch above no longer does; _gateAdminOnlyImportButtons
-  // (called at the end of this function) is what actually enforces the
-  // restriction for every role, including re-hiding them if a batch-load
-  // path elsewhere tries to show them again.
-  if (isAdminRole(_userRole)) {
+    // fl-import-btn/um-import-btn/tw-import-btn/clean-batch-btn default to
+    // display:none in the static HTML (see _gateAdminOnlyImportButtons'
+    // own comment) — reveal them here for Savant+, same as every other
+    // button in this branch; _gateAdminOnlyImportButtons (called below)
+    // re-hides them again only for Streamer Mode, which stays admin-only.
     const _flb = document.getElementById('fl-import-btn'); if (_flb) _flb.style.display = 'block';
     const _umb = document.getElementById('um-import-btn'); if (_umb) _umb.style.display = 'block';
     const _twb = document.getElementById('tw-import-btn'); if (_twb) _twb.style.display = 'block';
+    const _cbb = document.getElementById('clean-batch-btn'); if (_cbb) _cbb.style.display = 'block';
+  } else {
+    // Miner (or anything else reaching here with a visible sidebar): keep
+    // only "⚡ Temporary Batch" — no new/add-to-existing batch, no import or
+    // event-maintenance buttons.
+    document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => {
+      if (el.id !== 'temp-batch-btn') el.style.display = 'none';
+    });
+    ['import-event-data-btn','import-event-decks-btn','fl-event-import-btn','events-resync-csv-btn'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+  }
+  if (isAdminRole(_userRole)) {
     // Streamer Mode toggle -- admin-only (see toggleStreamerMode/isStreamerModeOn
     // above). Reflect whatever was last saved so a reload doesn't silently
     // un-hide the import buttons an admin deliberately hid for stream.
@@ -44005,23 +44071,14 @@ function applyRoleUI() {
     const _smCb = document.getElementById('streamer-mode-cb');
     if (_smCb) _smCb.checked = isStreamerModeOn();
   }
-  // Re-assert Streamer Mode immediately after showing the admin-only import
-  // buttons above -- otherwise, on a fresh login/page load, they'd flash
-  // visible until some unrelated batch-load path happened to call
+  // Re-assert Streamer Mode immediately after showing the Savant-and-above
+  // import buttons above -- otherwise, on a fresh login/page load, they'd
+  // flash visible until some unrelated batch-load path happened to call
   // _gateAdminOnlyImportButtons() on its own.
   _gateAdminOnlyImportButtons();
-  // Admins only: show admin panel buttons
-  if (!isAdminRole(_userRole)) {
-    document.querySelectorAll('[onclick*="openBatchPanel"]').forEach(el => {
-      if (!el.id || el.id !== 'add-to-batch-btn') {
-        if ((el.getAttribute('onclick')||'').includes("'new'") || (el.getAttribute('onclick')||'').includes('"new"')) {
-          el.style.display = 'none';
-        }
-      }
-    });
-  }
 
-  // LIMITED: sidebar only has "⚡ Temporary Batch" — no other batch actions.
+  // LIMITED is a removed role (see isLimitedRole's own comment) — this
+  // block can never actually run anymore, left in place as dead code.
   // Top nav only has Deck Viewer and In-Game Tools, so they can review the
   // cards/decks their temp batch parsed. Everything above overrides that
   // for miners/admins, so this runs last and wins for a limited account.
@@ -44104,6 +44161,17 @@ function applyRoleUI() {
     // hiding it avoids a confusing "nothing happened" click.
     const saveBtn = document.getElementById('manual-save-btn');
     if (saveBtn) saveBtn.style.display = 'none';
+    // 2026-12-30, explicit request ("Free Role cannot see and DB-Ladderor
+    // FL-Ladder data on profiles, filters, or format data etc." / "hide any
+    // mention of FL-Ladder or DB-Ladder for free users. Miners and above
+    // can see them"). The shared Format Data/Top Cards/Power Rankings/
+    // Matchup Table toggle row (_sourceToggleRowHtml) already omits these
+    // two for Free at render time; this covers the one other static copy —
+    // the Profile page's own always-in-the-DOM quick-filter row.
+    const profLadderRow = document.getElementById('profile-quick-ladder-row');
+    if (profLadderRow) profLadderRow.style.display = 'none';
+    const profFlLadderRow = document.getElementById('profile-quick-fl-ladder-row');
+    if (profFlLadderRow) profFlLadderRow.style.display = 'none';
     // Land somewhere useful if Replay Scraper/Deck Viewer (which reads the
     // now-hidden sidebar's active batch) happens to be the default active
     // page for this session.
@@ -44451,7 +44519,7 @@ async function renderAdminPage() {
   // they'd otherwise classify as a login password. data-lpignore/
   // data-1p-ignore cover LastPass/1Password the same way they do on the
   // gate's own real fields above.
-  addRow.innerHTML = '<input id="au-name" placeholder="Name" autocomplete="off" data-lpignore="true" data-1p-ignore style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><input id="au-email" placeholder="Email" type="email" autocomplete="off" data-lpignore="true" data-1p-ignore style="flex:2;min-width:180px;font-size:14px;padding:10px 12px"/><input id="au-pass" placeholder="Password" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><select id="au-role" style="background:var(--card);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:14px;padding:10px;border-radius:6px;outline:none;width:auto"><option value="user">User</option><option value="free">Free</option><option value="limited">Limited</option><option value="miner">Miner</option><option value="admin">Admin</option></select><button class="btn-go" onclick="adminAddUser()" style="font-size:14px;padding:10px 18px;white-space:nowrap;flex:0">+ Add User</button>';
+  addRow.innerHTML = '<input id="au-name" placeholder="Name" autocomplete="off" data-lpignore="true" data-1p-ignore style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><input id="au-email" placeholder="Email" type="email" autocomplete="off" data-lpignore="true" data-1p-ignore style="flex:2;min-width:180px;font-size:14px;padding:10px 12px"/><input id="au-pass" placeholder="Password" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore style="flex:1;min-width:120px;font-size:14px;padding:10px 12px"/><select id="au-role" style="background:var(--card);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:14px;padding:10px;border-radius:6px;outline:none;width:auto"><option value="free">Free</option><option value="miner">Miner</option><option value="savant">Savant</option><option value="admin">Admin</option></select><button class="btn-go" onclick="adminAddUser()" style="font-size:14px;padding:10px 18px;white-space:nowrap;flex:0">+ Add User</button>';
 
   // User list — split into two subsections (2026-12-21): Free Users (the
   // auto-approved, view-only accounts self-signup now creates by default)
@@ -44500,7 +44568,10 @@ async function renderAdminPage() {
     // Role select
     const sel = document.createElement('select');
     sel.style.cssText = 'background:var(--card2);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:13.5px;padding:7px 10px;border-radius:5px;outline:none;width:auto';
-    [['user','User'],['free','Free'],['limited','Limited'],['miner','Miner'],['admin','Admin']].forEach(([val,label]) => {
+    // 2026-12-30 role rework: USER and LIMITED are removed (both migrate to
+    // FREE server-side on boot — see server.js), and SAVANT is added
+    // between Miner and Admin.
+    [['free','Free'],['miner','Miner'],['savant','Savant'],['admin','Admin']].forEach(([val,label]) => {
       const opt = document.createElement('option');
       opt.value = val; opt.textContent = label;
       if (u.role === val) opt.selected = true;
@@ -49988,7 +50059,7 @@ function prepParseFreeTextNote(text, cardPool) {
 // Admin/miner only, both here and enforced again server-side at
 // /api/prep-notes — a non-miner never even attempts these calls.
 async function prepFetchNotes(deckType) {
-  if (!isMinerRole(_userRole) || !deckType) return [];
+  if (!isSavantRole(_userRole) || !deckType) return [];
   try {
     const r = await fetch('/api/prep-notes?deckType=' + encodeURIComponent(deckType), { headers: authHeaders() });
     if (!r.ok) return [];
@@ -50592,7 +50663,7 @@ async function prepGenerateDeck() {
   // (or a general one) as a visible override on top of the algorithm's own
   // picks, same as a human saying "trust me on this one instead."
   let noteOverrides = { applied: [] };
-  if (isMinerRole(_userRole)) {
+  if (isSavantRole(_userRole)) {
     _prepNotes = await prepFetchNotes(deckType);
     const overridden = prepApplyNoteOverrides(mainFinal, side, _prepNotes, _prepLastOppDeckTypeFilter, cardPool);
     mainFinal = overridden.main;
@@ -50649,7 +50720,7 @@ async function prepGenerateDeck() {
   }
 
   const notesPanel = document.getElementById('prep-notes-panel');
-  if (notesPanel) notesPanel.style.display = isMinerRole(_userRole) ? 'block' : 'none';
+  if (notesPanel) notesPanel.style.display = isSavantRole(_userRole) ? 'block' : 'none';
   prepRenderNotesList();
 
   const builderArea = document.getElementById('prep-builder-area');

@@ -714,6 +714,25 @@ async function initDB() {
     console.log('[migration] Persisted head_admin → admin role migration.');
   }
 
+  // 2026-12-30, explicit request ("we can remove the limited role, anyone
+  // with it can be set to the free role" ... "User — ... also becomes
+  // free") — both LIMITED and USER are removed as assignable roles
+  // (dropped from the admin panel's role selects, see index.html), but an
+  // account that already had either needs somewhere to land rather than
+  // being left with a role nothing can assign anymore. Same migrate-and-
+  // persist pattern as the head_admin migration right above, for the same
+  // reason: without persisting it, a Postgres reconnect that re-SELECTs
+  // db.users fresh could bring 'limited'/'user' right back even though
+  // nothing can set either again going forward.
+  let _migratedLegacyRole = false;
+  for (const u of Object.values(db.users)) {
+    if (u.role === 'limited' || u.role === 'user') { u.role = 'free'; _migratedLegacyRole = true; }
+  }
+  if (_migratedLegacyRole) {
+    await saveDB('users');
+    console.log('[migration] Persisted limited/user → free role migration.');
+  }
+
   const existingAdmin = Object.values(db.users).find(u => u.email === BOOTSTRAP_EMAIL);
   if (!existingAdmin) {
     const id = crypto.randomUUID();
@@ -1446,8 +1465,12 @@ function verifyToken(token) {
 function getRole(req) {
   const user = getUser(req);
   if (!user || !user.approved) return null;
-  const r = user.role || 'user';
-  return r === 'head_admin' ? 'admin' : r; // migrate legacy head_admin → admin
+  // 2026-12-30 role rework ("User — ... also becomes free"): USER is a
+  // removed role (the boot-time migration below converts any existing
+  // account), so an account with no role field at all now defaults to the
+  // new bottom tier, FREE, not the removed USER.
+  const r = user.role || 'free';
+  return r === 'head_admin' ? 'admin' : (r === 'user' || r === 'limited') ? 'free' : r; // migrate legacy head_admin → admin, user/limited → free
 }
 function isAdmin(req) {
   const r = getRole(req);
@@ -1458,14 +1481,40 @@ function isHeadAdmin(req) {
 }
 function isMiner(req) {
   const r = getRole(req);
-  return r === 'admin' || r === 'head_admin' || r === 'miner';
+  // Kept defined but no longer used as a write/import gate anywhere below —
+  // every former isMiner(req) gate was converted to isSavant(req) in the
+  // 2026-12-30 role rework. Still updated to include 'savant' here (Savant
+  // is strictly a superset of Miner's capabilities) so this helper's own
+  // truth table stays correct for anyone who reads or reuses it later,
+  // matching the client's isMinerRole().
+  return r === 'admin' || r === 'head_admin' || r === 'savant' || r === 'miner';
+}
+// SAVANT (2026-12-30, role rework — "Savants can do everything admins can
+// do except access tools and delete profiles or anything else admin
+// specific. savants also get the import tools access and use"): sits
+// between Miner and Admin. Everywhere a route used to be isMiner(req)-gated
+// (create/add-to a batch, add a manual match, every Format Library/Uncle
+// Mike's import route, and the per-event data-maintenance routes those
+// imports lean on) is now isSavant(req)-gated instead — per the same
+// rework, Miner is narrowed down to just Replay Scraper + Temp Batch
+// (neither of which was ever behind isMiner(req) here), so isMiner(req)
+// itself is no longer used as a write gate anywhere in this file. It's left
+// defined (admin or miner) rather than deleted, since "miner or above" is
+// still a meaningful grouping that a future route could reasonably want.
+function isSavant(req) {
+  const r = getRole(req);
+  return r === 'admin' || r === 'head_admin' || r === 'savant';
 }
 function isAuthenticated(req) {
   return getRole(req) !== null;
 }
-// LIMITED accounts can only build Temporary Batches — Profiles, Deck Data,
-// GFWL Archive, and browsing/reading other players' saved batches are all
-// off-limits to them, both in the UI and here at the API.
+// LIMITED is a removed role (2026-12-30 — see the boot-time migration near
+// the top of this file that converts any existing 'limited' account to
+// 'free') — nothing can assign it anymore, so isLimited(req) now always
+// returns false and every route below that still checks it is permanently
+// dead code, kept as-is rather than hunted down and stripped out one by
+// one (lower risk than touching ~15 call sites for a check that can no
+// longer fire either way).
 function isLimited(req) {
   return getRole(req) === 'limited';
 }
@@ -3309,19 +3358,20 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── Prepare tab reasoning notes (2026-12-21) ─────────────────────────────
-  // Admin/miner-only free-text notes on why a specific card should be IN or
+  // Admin/savant-only free-text notes on why a specific card should be IN or
   // OUT of the generated deck for a given deck type + opponent-deck-type
   // matchup (or a general note with no specific opponent). The Prepare tab
   // uses an 'in'/'out' note as a visible, attributed override on top of its
   // own data-driven generation for that exact matchup, and cross-checks it
   // against the same matchup/bleed signals it already computes — see
   // prepApplyNoteOverrides/prepNoteDataCheck client-side. Gated to
-  // isMiner(req) (admin or miner) on every method, including GET: this is
-  // intentionally NOT visible to regular/free/limited accounts at all, per
+  // isSavant(req) (admin or savant) on every method, including GET —
+  // 2026-12-30 role rework moved this off Miner (narrowed to just Replay
+  // Scraper + Temp Batch) onto Savant: this is
   // explicit instruction ("a notation reasoning box that appears for only
   // admins and miners").
   if (parts[0] === 'prep-notes' && !parts[1] && method === 'GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Admin/miner only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Admin/savant only' });
     const deckType = url.searchParams.get('deckType');
     if (!deckType) return json(res, 400, { error: 'deckType is required' });
     const notes = (db.prepNotes || []).filter(n => n.deckType === deckType);
@@ -3329,7 +3379,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (parts[0] === 'prep-notes' && !parts[1] && method === 'POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Admin/miner only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Admin/savant only' });
     readBody(req, async (body) => {
       const deckType = (body.deckType || '').trim();
       const cardName = (body.cardName || '').trim();
@@ -3358,7 +3408,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (parts[0] === 'prep-notes' && parts[1] && method === 'DELETE') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Admin/miner only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Admin/savant only' });
     const id = parts[1];
     const before = (db.prepNotes || []).length;
     db.prepNotes = (db.prepNotes || []).filter(n => n.id !== id);
@@ -4125,7 +4175,7 @@ const server = http.createServer(async (req, res) => {
     return readBody(req, async data => {
       const email = (data.email||'').toLowerCase().trim();
       const pw    = (data.password||'ilovesui').trim();
-      const role  = ['admin','miner','user','limited','free'].includes(data.role) ? data.role : 'user';
+      const role  = ['admin','savant','miner','free'].includes(data.role) ? data.role : 'free';
       if (!email) return json(res, 400, { error: 'Email required' });
       if (Object.values(db.users).find(u => u.email === email)) return json(res, 409, { error: 'Already exists' });
       const id = crypto.randomUUID();
@@ -4143,7 +4193,7 @@ const server = http.createServer(async (req, res) => {
       const u = db.users[parts[2]];
       if (!u) return json(res, 404, { error: 'Not found' });
       if (data.approved  !== undefined) u.approved = !!data.approved;
-      if (data.role !== undefined) u.role = ['admin','miner','user','limited','free'].includes(data.role) ? data.role : 'user';
+      if (data.role !== undefined) u.role = ['admin','savant','miner','free'].includes(data.role) ? data.role : 'free';
       if (data.password  !== undefined) u.password = hashPassword(data.password);
       if (data.name      !== undefined) u.name = data.name;
       await saveDB();
@@ -4250,6 +4300,17 @@ const server = http.createServer(async (req, res) => {
       const key = decodeURIComponent(parts[1]).toLowerCase();
       if (!db.players[key]) db.players[key] = { name: decodeURIComponent(parts[1]), aliases:[], topPlayer:false, gfwlTeams:[], eventDecklists:[] };
       const p = db.players[key];
+      // 2026-12-30 role rework ("Savant is they can create new batches, add
+      // existing batches, add aliases, use replay scraper"): this whole
+      // route was previously open to any non-free authenticated role (no
+      // isAdmin/isMiner check at all here, unlike nearly every other write
+      // in this file) — narrowly gating just the aliases field rather than
+      // the whole route, since this same PATCH also carries topPlayer/
+      // gfwlTeams/eventDecklists/tags/discordId, which real non-Savant
+      // accounts still legitimately use today (a profile's own ADD EVENT
+      // DECKLISTS form, GFWL team tagging, the Discord bot's /username
+      // linking) and which the user didn't ask to restrict.
+      if (data.aliases !== undefined && !isSavant(req)) return json(res, 403, { error: 'Savants and above can add/edit aliases' });
       if (data.aliases    !== undefined) p.aliases    = data.aliases;
       if (data.topPlayer  !== undefined) p.topPlayer  = !!data.topPlayer;
       if (data.gfwlTeams  !== undefined) p.gfwlTeams  = data.gfwlTeams;
@@ -4588,7 +4649,7 @@ const server = http.createServer(async (req, res) => {
   }
   // ── POST /api/batches ───────────────────────────────────────────────────────
   if (parts[0]==='batches' && !parts[1] && method==='POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above can create batches' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above can create batches' });
     return readBody(req, async data => {
       const id = crypto.randomUUID();
       const batch = { id, name: data.name||data.player||'Batch', player: data.player||'', aliases: data.aliases||[], replays: [], createdAt: Date.now(), status: 'pending' };
@@ -4613,7 +4674,7 @@ const server = http.createServer(async (req, res) => {
   // etc. Flagged isManual (and manualForfeit when applicable) so the client
   // can label it and skip anything that assumes a real replay exists.
   if (parts[0]==='matches' && parts[1]==='manual' && !parts[2] && method==='POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above can add manual matches' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above can add manual matches' });
     return readBody(req, async data => {
       const playerA = (data.playerA || '').trim();
       const playerB = (data.playerB || '').trim();
@@ -4776,6 +4837,18 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, b);
   }
   // ── PATCH /api/batches/:id ──────────────────────────────────────────────────
+  // NOT gated to isSavant(req) despite the "Savant...add aliases" rework —
+  // unlike PATCH /api/players/:name/aliases (the Profile-page alias editor,
+  // gated below), this route's `aliases` field is also written internally
+  // by many existing import/alias-merge flows (Format Library, Uncle
+  // Mike's, the Replay Scraper's own save path) that run automatically
+  // during normal use rather than from an explicit "edit batch" UI action —
+  // some of those run for a plain Miner using the Replay Scraper, which
+  // must keep working per this same rework ("Miner...use replay scraper").
+  // Locking this whole route down risked silently breaking those. The
+  // client-side rename/delete-tile button (the actual user-facing "edit a
+  // batch's identity" action this route backs) is still its own
+  // Savant-gated control.
   if (parts[0]==='batches' && parts[1] && !parts[2] && method==='PATCH') {
     return readBody(req, async data => {
       const b = db.batches[parts[1]];
@@ -4844,18 +4917,17 @@ const server = http.createServer(async (req, res) => {
   // ── DELETE /api/batches/:id ─────────────────────────────────────────────────
   if (parts[0]==='batches' && parts[1] && !parts[2] && method==='DELETE') {
     if (!db.batches[parts[1]]) return json(res, 404, { error:'Not found' });
-    const role = getRole(req);
-    if (!role) return json(res, 403, { error:'Not authenticated' });
+    // 2026-12-30 role rework ("Miner is they can use Replay Scraper Tool and
+    // are view only outside of that" / "Savant is they can create new
+    // batches, add existing batches..."): deleting a persistent batch is the
+    // same tier of write as creating/adding to one (POST /api/batches,
+    // POST /api/batches/:id/replay — both isSavant(req) now), so this moved
+    // from the old role==='miner' (24h-limited)/role==='user' (blocked)
+    // string checks to the same isSavant(req) gate those use. A Miner is
+    // "view only outside of" the Scraper tool, so they no longer get even
+    // the old 24-hour allowance.
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above can delete batches' });
     const batch = db.batches[parts[1]];
-    const ageHours = (Date.now() - (batch.createdAt||0)) / 3600000;
-    // Miners cannot delete batches older than 24 hours
-    if (role === 'miner' && ageHours > 24) {
-      return json(res, 403, { error: 'Miners cannot delete batches older than 24 hours' });
-    }
-    // Users cannot delete any batches
-    if (role === 'user') {
-      return json(res, 403, { error: 'Users cannot delete batches' });
-    }
     logChange(req, 'delete_batch', { batchId: batch.id, batchPlayer: batch.player, batchName: batch.name, replayCount: (batch.replays||[]).length });
     delete db.batches[parts[1]];
     await deleteBatchFromPostgres(parts[1]);
@@ -5196,7 +5268,7 @@ const server = http.createServer(async (req, res) => {
 
   // ── POST /api/batches/:id/replay ────────────────────────────────────────────
   if (parts[0]==='batches' && parts[1] && parts[2]==='replay' && method==='POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above can add replays' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above can add replays' });
     const b = db.batches[parts[1]];
     if (!b) return json(res, 404, { error:'Not found' });
     return readBody(req, async data => {
@@ -5566,7 +5638,7 @@ const server = http.createServer(async (req, res) => {
   // Body: { ignore: true|false } — a toggle, not one-way, so it can be
   // turned back off if decklists do end up getting added later after all.
   if (parts[0]==='events' && parts[1] && parts[2]==='ignore-decklists' && !parts[3] && method==='PATCH') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     const code = decodeURIComponent(parts[1]).toUpperCase();
     const ev = db.events[code];
     if (!ev) return json(res, 404, { error: 'No data for this event yet.' });
@@ -5596,7 +5668,7 @@ const server = http.createServer(async (req, res) => {
   // Empty string clears it (shown as "no note" client-side, same convention
   // as every other optional override field in this file). ─────────────────
   if (parts[0]==='events' && parts[1] && parts[2]==='note' && !parts[3] && method==='PATCH') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     const code = decodeURIComponent(parts[1]).toUpperCase();
     const ev = db.events[code];
     if (!ev) return json(res, 404, { error: 'No data for this event yet.' });
@@ -5625,7 +5697,7 @@ const server = http.createServer(async (req, res) => {
   // Idempotent — safe to call once per distinct event code found in an
   // imported file, every time that file is imported. ─────────────────────
   if (parts[0]==='events' && parts[1] && parts[2]==='ensure' && !parts[3] && method==='POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     const code = decodeURIComponent(parts[1]).toUpperCase().trim();
     if (!code) return json(res, 400, { error: 'Missing event code' });
     return readBody(req, async data => {
@@ -5696,7 +5768,7 @@ const server = http.createServer(async (req, res) => {
   //    same "don't regress a better classification" rule captureEventTopDecks
   //    follows. ────────────────────────────────────────────────────────────
   if (parts[0]==='events' && parts[1] && parts[2]==='sync-decklists' && !parts[3] && method==='POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     const code = decodeURIComponent(parts[1]).toUpperCase().trim();
     if (!code) return json(res, 400, { error: 'Missing event code' });
     if (!db.events || !db.events[code]) return json(res, 404, { error: 'No data for this event yet — import replay data first.' });
@@ -5766,7 +5838,7 @@ const server = http.createServer(async (req, res) => {
     // deck — mirrors the existing /api/proxy/fl-deck/:deckId behavior, but
     // only miners+ trigger the live Format Library call (anyone non-limited
     // can still view a deck once it's cached by someone else).
-    if (!deck.ydkData && isMiner(req) && flToken()) {
+    if (!deck.ydkData && isSavant(req) && flToken()) {
       try {
         const { status, body } = await flApiRequest('/api/decks/download/' + encodeURIComponent(deckId));
         if (status === 200 && body) {
@@ -5804,7 +5876,7 @@ const server = http.createServer(async (req, res) => {
   // a miner+ opens that deck, and by the Format Library decklist-import
   // flow when a player's eventDecklist gets classified on import.
   if (parts[0]==='events' && parts[1] && parts[2]==='deck' && parts[3] && parts[4]==='decktype' && method==='PATCH') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     const code = decodeURIComponent(parts[1]).toUpperCase();
     const deckId = decodeURIComponent(parts[3]);
     return readBody(req, async data => {
@@ -6668,6 +6740,61 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // ── GET /api/proxy/card-image/:id — same-origin mirror of a ygoprodeck
+  // card image ───────────────────────────────────────────────────────────
+  // 2026-12-30, explicit bug report ("the copy screenshot opens a popup,
+  // but then the screenshot it saves doesn't have the card images"): the
+  // Scouting Report's "Copy Screenshot" feature (scoutingReportCopyScreenshot)
+  // rasterizes a popup window's DOM via html2canvas to produce a clipboard
+  // image. Every card tile in that popup is a plain <img src="https://
+  // images.ygoprodeck.com/...">, which displays fine in a normal browser
+  // (ordinary cross-origin <img> loading has no CORS requirement), but
+  // html2canvas has to actually read the loaded image's PIXEL DATA to paint
+  // it into a <canvas> — and reading pixel data from a cross-origin image
+  // is exactly what the browser's canvas "tainting" security rule blocks,
+  // unless the image was served with permissive CORS headers. A prior fix
+  // (2026-12-19) added html2canvas's useCORS:true, which makes it attempt a
+  // CORS-mode fetch of each image — but that only works if ygoprodeck's own
+  // CDN actually sends Access-Control-Allow-Origin, and it evidently
+  // doesn't (hence this bug report recurring): useCORS:true can ask for
+  // permission, it can't grant it. The only real fix without the third
+  // party's cooperation is to never cross an origin at all — have OUR OWN
+  // server fetch the image and hand it back to the browser from this app's
+  // own origin, same pattern this codebase already uses for every other
+  // external dependency (deck-ydk above, fl-deck/fl-replays/replay below).
+  // Once card tiles point here instead of straight at images.ygoprodeck.com,
+  // html2canvas's canvas read is same-origin and untainted — no useCORS
+  // trick needed on this app's own route. Cached hard (card art for a given
+  // numeric id never changes) so this adds no meaningful load.
+  if (parts[0]==='proxy' && parts[1]==='card-image' && parts[2] && method==='GET') {
+    const imgId = String(parts[2]).replace(/[^0-9]/g, '');
+    if (!imgId) return json(res, 400, { error:'Missing/invalid card image id' });
+    try {
+      const https = require('https');
+      const upstream = await new Promise((resolve, reject) => {
+        const req2 = https.get({
+          hostname: 'images.ygoprodeck.com',
+          path: `/images/cards/${imgId}.jpg`,
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+        }, resolve);
+        req2.on('error', reject);
+        req2.setTimeout(10000, () => { req2.destroy(); reject(new Error('timeout')); });
+      });
+      if (upstream.statusCode !== 200) {
+        upstream.resume(); // drain so the socket can be reused
+        return json(res, 404, { error: 'Card image not found upstream', status: upstream.statusCode });
+      }
+      res.writeHead(200, {
+        'Content-Type': upstream.headers['content-type'] || 'image/jpeg',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      upstream.pipe(res);
+    } catch(e) {
+      return json(res, 502, { error: e.message });
+    }
+    return;
+  }
+
   // ── goatworld.community ("Uncle Mike's") scraper (miner+) ───────────────────
   // Public, unauthenticated JSON API — unlike Format Library below, no token
   // is needed. Confirmed live (2026-12-01) via direct browser testing:
@@ -6740,7 +6867,7 @@ const server = http.createServer(async (req, res) => {
   // path — goatworld's own reported winner/score/deck are supplementary,
   // used only to verify the row is really this player's before trusting it).
   if (parts[0]==='proxy' && parts[1]==='goatworld-matches' && method==='GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     const player = url.searchParams.get('player');
     if (!player) return json(res, 400, { error: 'player required' });
     // Same per-name search pattern as /proxy/fl-replays — goatworld's own
@@ -6895,7 +7022,7 @@ const server = http.createServer(async (req, res) => {
   // Paginates FL's own replay-subscriber API exactly like the standalone
   // Python scraper did, filtered down to GOAT-format rows.
   if (parts[0]==='proxy' && parts[1]==='fl-replays' && method==='GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     if (!flToken()) return json(res, 500, { error: 'FORMATLIBRARY_TOKEN not set in environment' });
     const player = url.searchParams.get('player');
     if (!player) return json(res, 400, { error: 'player required' });
@@ -7061,7 +7188,7 @@ const server = http.createServer(async (req, res) => {
   // if any (matched the same way the standalone script matched it — case
   // insensitive, underscores treated as spaces).
   if (parts[0]==='proxy' && parts[1]==='fl-event' && parts[2] && method==='GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     if (!flToken()) return json(res, 500, { error: 'FORMATLIBRARY_TOKEN not set in environment' });
     const eventId = decodeURIComponent(parts[2]);
     const player = (url.searchParams.get('player')||'').toLowerCase().replace(/_/g, ' ');
@@ -7089,7 +7216,7 @@ const server = http.createServer(async (req, res) => {
 
   // ── GET /api/proxy/fl-deck/:deckId — raw YDK text from Format Library ───────
   if (parts[0]==='proxy' && parts[1]==='fl-deck' && parts[2] && method==='GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     if (!flToken()) return json(res, 500, { error: 'FORMATLIBRARY_TOKEN not set in environment' });
     const deckId = decodeURIComponent(parts[2]);
     try {
@@ -7134,7 +7261,7 @@ const server = http.createServer(async (req, res) => {
   // code everything else in this file calls "eventId"/"code"
   // interchangeably (db.events is keyed by it).
   if (parts[0]==='fl-import' && parts[1]==='browse' && method==='GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     if (!flToken()) return json(res, 500, { error: 'FORMATLIBRARY_TOKEN not set in environment' });
     const page = Math.max(1, parseInt(url.searchParams.get('page')||'1', 10) || 1);
     try {
@@ -7168,7 +7295,7 @@ const server = http.createServer(async (req, res) => {
   // ("N attach directly, M will be held pending") before committing to the
   // fetch-replays-for-everyone loop.
   if (parts[0]==='fl-import' && parts[1]==='bracket' && parts[2] && method==='GET') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     if (!flToken()) return json(res, 500, { error: 'FORMATLIBRARY_TOKEN not set in environment' });
     const eventId = decodeURIComponent(parts[2]).toUpperCase();
     try {
@@ -7213,7 +7340,7 @@ const server = http.createServer(async (req, res) => {
   // gets folded into a real profile the moment one is created or edited
   // with a matching name/alias.
   if (parts[0]==='fl-import' && parts[1]==='pending' && !parts[2] && method==='POST') {
-    if (!isMiner(req)) return json(res, 403, { error: 'Miners and above only' });
+    if (!isSavant(req)) return json(res, 403, { error: 'Savants and above only' });
     return readBody(req, async data => {
       const playerName = (data.playerName||'').trim();
       const eventId = (data.eventId||'').trim().toUpperCase();
