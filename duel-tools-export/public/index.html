@@ -2344,7 +2344,7 @@ select{cursor:pointer}
       <div style="margin-left:auto;display:flex;gap:6px" id="gfwl-admin-btns" style="display:none">
         <button onclick="gfwlAddTeam()" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">+ Team</button>
         <button onclick="gfwlBulkImportTeams()" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer">⬆ Teams</button>
-        <button onclick="gfwlSyncRosters()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Auto-fill rosters from player profiles">↺ Rosters</button>
+        <button onclick="gfwlSyncRosters()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Check every player on file for this season (via their profile's GFWL team tag, AND via any saved lineup) and make sure they're referenced on their team's roster">↺ Rosters</button>
         <button onclick="gfwlShowBulkLineupImportForm(_gfwlCurrentSeason)" style="background:none;border:1px solid var(--purple,#a78bfa);color:var(--purple,#a78bfa);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Scan one or more conference pairings screenshots and record every matchup's lineup order at once">📷 Lineups</button>
         <button onclick="gfwlOpenDataHealth(_gfwlCurrentSeason)" style="background:none;border:1px solid var(--red);color:var(--red);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Find playoff matches that show on one team's side but not the other">🩺 Data Health</button>
         <button onclick="gfwlOpenConflicts()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-size:11px;padding:3px 10px;border-radius:4px;cursor:pointer" title="Players whose profile lists two different teams in the same season">⚔ Conflicts</button>
@@ -7071,14 +7071,33 @@ function gfwlRenderSeasonGrid(season, data, loading) {
       }
 
       // "if a team is missing a match froma week, it should say here on this
-      // page under the team" — see gfwlFindMissingWeeks above.
-      const missingWeeks = gfwlFindMissingWeeks(season, team, _gfwlSeasonMaxPlayedWeek);
-      if (missingWeeks.length) {
+      // page under the team" — originally a flat "needs 5 matches" headcount
+      // (gfwlFindMissingWeeks), upgraded 2026-12-30 ("week 1-3 lineups are
+      // uploaded reference them and add errors, tags in gfwl") to name the
+      // actual missing player(s) by cross-referencing the real lineup —
+      // see gfwlFindMissingLineupSlots's own comment. One badge per flagged
+      // week rather than one combined line, since each week can now name a
+      // different player (or players) — a single run-on line would get
+      // unreadable fast once names are involved.
+      const missingByWeek = gfwlFindMissingLineupSlots(season, team, _gfwlSeasonMaxPlayedWeek);
+      Object.keys(missingByWeek).map(Number).sort((a,b)=>a-b).forEach(wk => {
+        const info = missingByWeek[wk];
+        const isCurrent = info.state === 'current';
+        const color = isCurrent ? 'var(--amber,#fbbf24)' : 'var(--red)';
         const missEl = document.createElement('div');
-        missEl.style.cssText = 'font-size:10px;font-family:monospace;color:var(--red);border:1px solid var(--red);border-radius:4px;padding:3px 8px;margin-bottom:8px;letter-spacing:.02em';
-        missEl.textContent = '⚠ Missing match' + (missingWeeks.length>1?'es':'') + ' for WK ' + missingWeeks.join(', WK ');
+        missEl.style.cssText = 'font-size:10px;font-family:monospace;color:'+color+';border:1px solid '+color+';border-radius:4px;padding:3px 8px;margin-bottom:6px;letter-spacing:.02em';
+        if (info.source === 'lineup') {
+          const names = info.missingPlayers.join(', ');
+          missEl.textContent = (isCurrent?'⏳ ':'⚠ ') + 'WK'+wk+': ' + names + ' — ' + (isCurrent ? 'still has to play' : 'replay MISSING');
+          missEl.title = isCurrent
+            ? names + " hasn't submitted a replay for Week " + wk + ' yet — current week, not necessarily a problem.'
+            : names + ' — Week ' + wk + ' is on record as complete and no matching replay was ever found for ' + (info.missingPlayers.length>1?'these players':'this player') + '.';
+        } else {
+          missEl.textContent = '⚠ Missing match for WK ' + wk;
+          missEl.title = 'No lineup is on file for Week ' + wk + ' yet, so this is a generic headcount check (expects '+GFWL_REGULAR_SEASON_MATCHES_PER_WEEK+' matches) rather than naming who\u2019s missing — add that week\u2019s lineup (Lineup Order tab) for a precise, per-player check.';
+        }
         card.appendChild(missEl);
-      }
+      });
 
       if (_userRole === 'admin') {
         const editBtn = document.createElement('button');
@@ -7593,6 +7612,111 @@ function gfwlFindMissingWeeks(season, team, maxPlayedWeek) {
   return missing;
 }
 
+// 2026-12-30, explicit request ("week 1-3 lineups are uploaded reference
+// them and add errors, tags in gfwl"): gfwlFindMissingWeeks above can only
+// ever say a week looks short — it has no idea WHO's missing, because
+// without a lineup on file there's no way to know who was even supposed to
+// play, so it falls back to assuming a flat 5. Now that real lineups exist
+// for this team, this names the actual player(s) instead of just a count,
+// for every week that has a lineup on record: cross-checks each of that
+// week's filled slots (any number, not a hardcoded 5) against
+// _globalRecords for a real recorded match tagged "SK: WK N" under that
+// player (alias-resolved via gfwlRosterAliasMap, same as every other GFWL
+// week check on this site). A week with NO lineup on file yet still falls
+// back to the old blunt "needs 5" heuristic (source:'heuristic', no names)
+// so a team that hasn't had its lineups entered keeps getting SOME signal
+// rather than silently nothing. The current (still in progress) week is
+// reported separately from a fully-elapsed one — see the "Still has to
+// play" vs "Replay MISSING" wording at the call sites — since a 0-for-5
+// week that's still ongoing isn't an error yet.
+// Shared scan behind both gfwlFindMissingLineupSlots (the season-overview
+// card badges) and gfwlLineupCoverageDetail (the Lineup Order tab's full
+// per-slot breakdown) — one pass over _globalRecords + team.lineups,
+// reused by both instead of each re-scanning the same data its own way.
+function _gfwlWeeklyCoverageScan(season, team) {
+  const rosterMap = gfwlRosterAliasMap(team.roster||[]);
+  const seasonKey = (season||'').toUpperCase();
+  const playersByWeek = {}; // wk -> Set of canonical roster player names with a match that week
+  if (Object.keys(rosterMap).length) {
+    for (const rec of _globalRecords) {
+      const rEntry = rosterMap[(rec.player||'').toLowerCase()];
+      if (!rEntry) continue;
+      const lbl = (rec.eventLabel||'').toUpperCase().trim();
+      if (!lbl.startsWith(seasonKey+':') && !lbl.startsWith(seasonKey+' ')) continue;
+      if (gfwlPlayoffRoundFromLabelInSeason(lbl, seasonKey) !== null) continue;
+      const wk = parseInt((lbl.split(':')[1]||lbl.slice(seasonKey.length)||'').replace(/\D/g,''), 10) || 0;
+      if (wk <= 0) continue;
+      if (!playersByWeek[wk]) playersByWeek[wk] = new Set();
+      playersByWeek[wk].add(rEntry.player);
+    }
+  }
+  const lineupsByWeek = {}; // wk -> regular-season lineup entry
+  (team.lineups||[]).forEach(lu => {
+    if ((lu.stage || gfwlGuessLineupStage(lu.week)) === 'playoffs') return;
+    const wk = parseInt((lu.week||'').replace(/\D/g,''), 10) || 0;
+    if (wk > 0 && !lineupsByWeek[wk]) lineupsByWeek[wk] = lu;
+  });
+  return { rosterMap, playersByWeek, lineupsByWeek };
+}
+
+function gfwlFindMissingLineupSlots(season, team, maxPlayedWeek) {
+  const result = {}; // wk -> { state:'completed'|'current', missingPlayers:[name,...], source:'lineup'|'heuristic' }
+  if (!maxPlayedWeek) return result;
+  const { rosterMap, playersByWeek, lineupsByWeek } = _gfwlWeeklyCoverageScan(season, team);
+  if (!Object.keys(rosterMap).length) return result;
+
+  for (let wk = 1; wk <= maxPlayedWeek; wk++) {
+    const state = wk < maxPlayedWeek ? 'completed' : 'current';
+    const lu = lineupsByWeek[wk];
+    const have = playersByWeek[wk] || new Set();
+    if (lu) {
+      const slotPlayers = gfwlLineupSlotsFor('regular').map(s => (lu.slots||{})[s]).filter(Boolean);
+      const missingPlayers = [];
+      slotPlayers.forEach(name => {
+        const rEntry = rosterMap[name.toLowerCase().trim()];
+        const canonName = rEntry ? rEntry.player : name;
+        if (!have.has(canonName)) missingPlayers.push(canonName);
+      });
+      if (missingPlayers.length) result[wk] = { state, missingPlayers, source: 'lineup' };
+    } else {
+      const schEntry = (team.schedule||[]).find(s => s.week === wk);
+      if (!schEntry || !schEntry.opponent) continue;
+      if (have.size < GFWL_REGULAR_SEASON_MATCHES_PER_WEEK) result[wk] = { state, missingPlayers: [], source: 'heuristic' };
+    }
+  }
+  return result;
+}
+
+// Full per-slot breakdown (found/missing/pending for EVERY filled slot, not
+// just the missing ones) for every week that has a lineup on record —
+// feeds the Lineup Order tab's "REPLAY COVERAGE" section, where a complete
+// per-player audit view is wanted rather than just the flagged exceptions
+// the season-overview card badges show.
+function gfwlLineupCoverageDetail(season, team, maxPlayedWeek) {
+  const { rosterMap, playersByWeek, lineupsByWeek } = _gfwlWeeklyCoverageScan(season, team);
+  const weeks = []; // [{ wk, state, opponentTeam, slots:[{slot, player, status}] }]
+  Object.keys(lineupsByWeek).map(Number).sort((a,b)=>a-b).forEach(wk => {
+    const lu = lineupsByWeek[wk];
+    // A week beyond maxPlayedWeek hasn't started yet at all (nothing
+    // anywhere has a match for it) — nothing useful to report, so it's
+    // left out rather than shown as a wall of "still has to play" for
+    // weeks that aren't even current yet.
+    if (!maxPlayedWeek || wk > maxPlayedWeek) return;
+    const state = wk < maxPlayedWeek ? 'completed' : 'current';
+    const have = playersByWeek[wk] || new Set();
+    const slots = gfwlLineupSlotsFor('regular').map(s => {
+      const name = (lu.slots||{})[s];
+      if (!name) return { slot: s, player: null, status: 'empty' };
+      const rEntry = rosterMap[name.toLowerCase().trim()];
+      const canonName = rEntry ? rEntry.player : name;
+      const found = have.has(canonName);
+      return { slot: s, player: canonName, status: found ? 'found' : (state === 'current' ? 'pending' : 'missing') };
+    });
+    weeks.push({ wk, state, opponentTeam: lu.opponentTeam || '', slots });
+  });
+  return weeks;
+}
+
 function computeTeamRecord(season, teamName, team) {
   // Compute from replays tagged S#: WK# (regular season) or a playoff-round
   // short code (WC-/T8-/T4-/FINALS-) where players are on this team. A
@@ -8001,14 +8125,45 @@ async function gfwlEditTeamMeta(season, teamName, btn) {
 }
 
 // Auto-populate team rosters from player profiles' gfwlTeams entries
+// 2026-12-30, explicit request ("also a sync button here on the gfwl page
+// to sync and check all players supposed to be here for that season and
+// make sure they are referenced to their team"): this already WAS that
+// sync button (the "↺ Rosters" button at the top of the season page —
+// title "Auto-fill rosters from player profiles") but it only ever pulled
+// from ONE signal: a player's own profile declaring (via player.gfwlTeams)
+// that they're on a team this season. A player added to a team purely
+// through a lineup import — the exact thing this feature just gained —
+// never gets THAT tag written to their profile, so they'd never get
+// synced onto the roster even though the lineup itself proves they
+// belong there. Now scans BOTH signals every run: the player registry (as
+// before) AND every team's own team.lineups across the whole season,
+// adding anyone named in either source who isn't already on that team's
+// roster (same alias-aware dedup as before, via gfwlCanonicalPlayerKey).
 async function gfwlSyncRosters(season) {
   if (!season) season = _gfwlCurrentSeason;
   if (!season || !_gfwlData[season]) return;
   const teams = _gfwlData[season].teams || {};
   const seasonKey = season.toUpperCase(); // S9
 
-  let synced = 0;
-  // Scan all players in registry
+  let syncedFromProfiles = 0, syncedFromLineups = 0;
+  function addIfMissing(team, name) {
+    if (!name || !name.trim()) return false;
+    if (!team.roster) team.roster = [];
+    const newCanon = gfwlCanonicalPlayerKey(name);
+    const existing = team.roster.find(r => gfwlCanonicalPlayerKey(r.player) === newCanon);
+    if (existing) return false;
+    team.roster.push({
+      player: name.trim(),
+      status: 'Active',
+      addedWeek: null,
+      droppedWeek: null,
+      mainDeck: null,
+      secondaryDeck: null
+    });
+    return true;
+  }
+
+  // Signal 1: player profiles declaring their own GFWL team(s) this season.
   const players = Object.values(window._playerRegistry || {});
   for (const player of players) {
     const gfwlTeams = player.gfwlTeams || player.teams || [];
@@ -8017,35 +8172,28 @@ async function gfwlSyncRosters(season) {
       if (entrySeasonNorm !== seasonKey) continue;
       const teamName = entry.team || '';
       if (!teamName) continue;
-
-      // Resolve team by name or alias
       const resolvedName = gfwlResolveTeam(season, teamName);
       if (!resolvedName) continue;
       const team = teams[resolvedName];
       if (!team) continue;
-
-      // Add player to roster if not already there — alias-aware (see
-      // gfwlCanonicalPlayerKey's own comment), so a player with a
-      // registered alt-account alias is recognized as already on the
-      // roster under their OTHER name, instead of getting added again as
-      // a second, duplicate row.
-      if (!team.roster) team.roster = [];
-      const newCanon = gfwlCanonicalPlayerKey(player.name);
-      const existing = team.roster.find(r => gfwlCanonicalPlayerKey(r.player) === newCanon);
-      if (!existing) {
-        team.roster.push({
-          player: player.name,
-          status: 'Active',
-          addedWeek: null,
-          droppedWeek: null,
-          mainDeck: null,
-          secondaryDeck: null
-        });
-        synced++;
-      }
+      if (addIfMissing(team, player.name)) syncedFromProfiles++;
     }
   }
 
+  // Signal 2: every regular-season/playoff lineup on record for every team
+  // this season — a player named in a saved lineup slot unambiguously
+  // belongs on that roster, profile tag or not.
+  for (const [tName, tData] of Object.entries(teams)) {
+    (tData.lineups||[]).forEach(lu => {
+      const SLOTS = gfwlLineupSlotsFor(lu.stage || gfwlGuessLineupStage(lu.week));
+      SLOTS.forEach(s => {
+        const name = (lu.slots||{})[s];
+        if (name && addIfMissing(tData, name)) syncedFromLineups++;
+      });
+    });
+  }
+
+  const synced = syncedFromProfiles + syncedFromLineups;
   if (synced > 0) {
     // Save all updated teams
     for (const [tName, tData] of Object.entries(teams)) {
@@ -8056,10 +8204,13 @@ async function gfwlSyncRosters(season) {
         });
       }
     }
-    st('Synced '+synced+' player'+( synced!==1?'s':'')+' to '+season+' rosters', 'var(--green)');
+    const parts = [];
+    if (syncedFromProfiles) parts.push(syncedFromProfiles+' from profile'+(syncedFromProfiles!==1?'s':''));
+    if (syncedFromLineups) parts.push(syncedFromLineups+' from lineup'+(syncedFromLineups!==1?'s':''));
+    st('Synced '+synced+' player'+(synced!==1?'s':'')+' to '+season+' rosters ('+parts.join(', ')+')', 'var(--green)');
     gfwlLoadSeason(season);
   } else {
-    st('No new players found to sync for '+season, 'var(--muted)');
+    st('No new players found to sync for '+season+' — every profile-tagged and lineup-named player is already referenced to their team.', 'var(--muted)');
   }
   return synced;
 }
@@ -12175,6 +12326,50 @@ function gfwlTPRenderLineup(container) {
     row.appendChild(delBtn);
     listSec.appendChild(row);
   });
+
+  // 2026-12-30, explicit request ("week 1-3 lineups are uploaded reference
+  // them and add errors, tags in gfwl" / "it should also FLAG WHOSE is
+  // missing... for completed weeks... current weeks... Still has to
+  // play"): a full per-slot audit, not just the exceptions the
+  // season-overview card badges show — every filled slot for every week
+  // on record, found (✓) / missing (⚠, a completed week with no matching
+  // replay ever recorded) / pending (⏳, the current week — hasn't played
+  // yet, not an error). See gfwlLineupCoverageDetail's own comment.
+  const maxPlayedWeek = gfwlComputeSeasonMaxPlayedWeek(_gfwlTP.season);
+  const coverageWeeks = gfwlLineupCoverageDetail(_gfwlTP.season, team, maxPlayedWeek);
+  if (coverageWeeks.length) {
+    const covSec = gfwlMakeSection('REPLAY COVERAGE');
+    container.appendChild(covSec);
+    const covNote = document.createElement('div');
+    covNote.style.cssText = 'font-size:10px;color:var(--dim);margin-bottom:10px;line-height:1.5';
+    covNote.textContent = 'Cross-checks every slot of every lineup on record against this team\u2019s actual recorded matches. ⚠ Replay MISSING = that week is already complete and no matching replay was ever found. ⏳ Still has to play = the current week — not played yet, not an error.';
+    covSec.appendChild(covNote);
+    [...coverageWeeks].sort((a,b)=>b.wk-a.wk).forEach(wkInfo => {
+      const wkBlock = document.createElement('div');
+      wkBlock.style.cssText = 'margin-bottom:10px;border:1px solid var(--border2);border-radius:6px;padding:8px 10px';
+      const hdr = document.createElement('div');
+      hdr.style.cssText = 'font-size:11px;font-weight:bold;color:var(--text);margin-bottom:6px';
+      hdr.textContent = 'Week ' + wkInfo.wk + (wkInfo.opponentTeam ? (' vs ' + wkInfo.opponentTeam) : '') + (wkInfo.state === 'current' ? '  (current week)' : '');
+      wkBlock.appendChild(hdr);
+      const rows = document.createElement('div');
+      rows.style.cssText = 'display:flex;flex-direction:column;gap:3px';
+      wkInfo.slots.forEach(s => {
+        if (s.status === 'empty') return; // no one assigned to this slot at all — nothing to check
+        const rowEl = document.createElement('div');
+        rowEl.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;font-family:monospace';
+        const icon = s.status === 'found' ? '✓' : (s.status === 'pending' ? '⏳' : '⚠');
+        const color = s.status === 'found' ? 'var(--green)' : (s.status === 'pending' ? 'var(--amber,#fbbf24)' : 'var(--red)');
+        const statusText = s.status === 'found' ? 'found' : (s.status === 'pending' ? 'still has to play' : 'Replay MISSING');
+        rowEl.innerHTML = '<span style="color:'+color+';width:14px">'+icon+'</span>' +
+          '<span style="width:16px;color:var(--muted);font-weight:bold">'+s.slot+'</span>' +
+          '<span style="color:var(--text);flex:1">'+_escapeHtml(s.player)+'</span>' +
+          '<span style="color:'+color+'">'+statusText+'</span>';
+        rows.appendChild(rowEl);
+      });
+      wkBlock.appendChild(rows);
+      covSec.appendChild(wkBlock);
+    });
+  }
 }
 
 // A lineup has 5 slots (A-E) during the regular season, or 6 (A-F) during
