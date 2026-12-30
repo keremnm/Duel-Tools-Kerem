@@ -12375,7 +12375,14 @@ function gfwlParseLineupOcrText(rawText, currentTeamName, roster, allTeamNames) 
       const score = fuzzyMatchScore(l, t);
       if (score > bestScore) { bestScore = score; best = t; }
     });
-    if (best && bestScore >= 0.7) headerHits.push({ lineIdx: i, teamName: best, score: bestScore });
+    // 2026-12-30: raised from 0.7 — fuzzyMatchScore's char-overlap metric
+    // has no positional awareness, so two unrelated longish strings (a
+    // username and a team name) can share enough individual letters to
+    // cross 0.7 by coincidence (discovered for real: "soldierpenguin21" vs
+    // "Warrior Solution" scores 0.75). 0.8 still comfortably passes an
+    // exact match (1.0) or a truncated/substring OCR read (0.85) while
+    // excluding that class of false header hit.
+    if (best && bestScore >= 0.8) headerHits.push({ lineIdx: i, teamName: best, score: bestScore });
   });
 
   let myHeaderIdx = -1, myBest = 0;
@@ -12656,7 +12663,10 @@ function gfwlParseMultiTeamLineupOcrText(rawText, teamNames) {
     // again (OCR sometimes repeats/echoes a header line) is skipped so it
     // doesn't get treated as its own zero-player segment.
     const prev = headerHits[headerHits.length-1];
-    if (best && bestScore >= 0.7 && !(prev && prev.lineIdx === i-1 && prev.teamName === best)) {
+    // 2026-12-30: raised from 0.7 — see gfwlParseLineupOcrText's matching
+    // comment above (the same false-positive class: "soldierpenguin21" vs
+    // "Warrior Solution" scored 0.75 on real data).
+    if (best && bestScore >= 0.8 && !(prev && prev.lineIdx === i-1 && prev.teamName === best)) {
       headerHits.push({ lineIdx: i, teamName: best, score: bestScore });
     }
   });
@@ -12674,6 +12684,90 @@ function gfwlParseMultiTeamLineupOcrText(rawText, teamNames) {
   const leftover = (segments.length % 2 === 1) ? segments[segments.length-1] : null;
 
   return { ok: !!segments.length, lines, headerHits, segments, matchups, leftover };
+}
+
+// 2026-12-30, real data the admin pasted straight into chat turned out to
+// use a different shape entirely from what gfwlParseMultiTeamLineupOcrText
+// above expects: not "team name, then its players listed below", but one
+// "TeamA vs. TeamB" header line per matchup, followed by one
+// "playerX vs. playerY" line per slot (in slot order — line 1 is Slot A for
+// BOTH sides, line 2 is Slot B, etc.) until the next team-vs-team header.
+// This is actually an easier shape to parse reliably than the other one —
+// the "vs" structure removes any guesswork about which block of lines
+// belongs to which team — so it gets its own parser rather than being
+// bent to fit the other one. Returns the exact same {ok, matchups,
+// leftover} shape gfwlParseMultiTeamLineupOcrText returns (home/away each
+// {teamName, candidateLines}), so it's a drop-in alternative wherever that
+// parser is used: same renderMatchupBlock review UI, same per-slot roster
+// fuzzy-matching (a clean, already-correct name just scores ~100%), same
+// Save pipeline — only the text-to-matchups step differs.
+function gfwlParseVsPairingsText(rawText, teamNames) {
+  // NOT stripping underscores/pipes/tildes here the way the OCR-text
+  // cleanup above does — that stripping exists to scrub noise Tesseract
+  // introduces from underlines/box-drawing artifacts, but this parser is
+  // fed clean typed/pasted text where "_" is frequently a REAL character
+  // in a DuelingBook/Discord username (e.g. "im_fbn_", "an_average_d00d")
+  // — stripping it would silently corrupt otherwise-correct names.
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map(l => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const names = (teamNames || []).filter(Boolean);
+  // Matches "A vs B", "A vs. B", "A Vs b" — the two sides being whatever's
+  // on either side of "vs" / "vs.", not caring yet whether this line names
+  // two teams or two players (that's decided per-line just below).
+  const vsLineRe = /^(.+?)\s+vs\.?\s+(.+?)\.?$/i;
+
+  const matchups = [];
+  let current = null;
+  lines.forEach(line => {
+    const m = vsLineRe.exec(line);
+    if (!m) return; // neither a team header nor a player pairing — ignore
+    const left = m[1].trim(), right = m[2].trim();
+    let bestLeftScore = 0, bestRightScore = 0;
+    names.forEach(t => {
+      bestLeftScore = Math.max(bestLeftScore, fuzzyMatchScore(left, t));
+      bestRightScore = Math.max(bestRightScore, fuzzyMatchScore(right, t));
+    });
+    // A team-vs-team header: BOTH sides resolve strongly to a known team
+    // name this season. Starts a new matchup, flushing whatever matchup
+    // was being built before it. Threshold matches the other two header
+    // checks in this file (see their comments) — 0.7 lets unrelated
+    // longish strings (a username and a team name) cross by coincidence.
+    if (bestLeftScore >= 0.8 && bestRightScore >= 0.8) {
+      if (current) matchups.push(current);
+      current = { home: { teamName: left, candidateLines: [] }, away: { teamName: right, candidateLines: [] } };
+      return;
+    }
+    // Otherwise it's a player-vs-player slot line for whichever matchup
+    // header came before it — positionally assigned (1st line after a
+    // header is Slot A, 2nd is Slot B, ...), same convention
+    // gfwlGuessLineupSlots already applies to candidateLines everywhere
+    // else. A pairing line seen before any header (malformed input) is
+    // dropped rather than guessed at.
+    if (current) {
+      current.home.candidateLines.push(left);
+      current.away.candidateLines.push(right);
+    }
+  });
+  if (current) matchups.push(current);
+
+  return { ok: !!matchups.length, lines, matchups, leftover: null };
+}
+
+// Tries both lineup-text shapes this page understands and uses whichever
+// one actually found matchups — the "TeamA vs TeamB" / "playerX vs
+// playerY" shape (gfwlParseVsPairingsText, what a hand-compiled or
+// LLM-transcribed pairings list looks like) first since it's the
+// unambiguous one when it applies, falling back to the "team name header,
+// players listed below" shape (gfwlParseMultiTeamLineupOcrText, what the
+// in-browser OCR scan or a raw pairings-bot post tends to produce) when
+// the first finds nothing. Used by both the image-OCR path and the
+// paste-text path so neither has to know or care which shape it's fed.
+function gfwlParseLineupText(rawText, teamNames) {
+  const vsResult = gfwlParseVsPairingsText(rawText, teamNames);
+  if (vsResult.matchups.length) return vsResult;
+  return gfwlParseMultiTeamLineupOcrText(rawText, teamNames);
 }
 
 // Fuzzy-matches one team's OCR'd candidate lines against that team's actual
@@ -12731,7 +12825,7 @@ function gfwlShowBulkLineupImportForm(season) {
 
   const intro = document.createElement('div');
   intro.style.cssText = 'font-size:11px;color:var(--muted);line-height:1.6';
-  intro.textContent = 'Upload one or more pairings-report screenshots (one per conference is typical), say which conference each one is, and what week this is for. Every matchup block in every image gets read and matched against each team\'s roster — nothing is saved until you check it over below and hit Save.';
+  intro.textContent = 'Upload one or more pairings-report screenshots (one per conference is typical), OR paste plain text below (from ChatGPT, typed by hand, whatever — see "Paste Text Instead" further down) — say which conference each one is, and what week this is for. Every matchup block gets read and matched against each team\'s roster — nothing is saved until you check it over below and hit Save.';
   box.appendChild(intro);
 
   const weekRow = document.createElement('div');
@@ -12779,6 +12873,57 @@ function gfwlShowBulkLineupImportForm(season) {
   scanBtn.textContent = '🔍 Scan All Images';
   scanBtn.style.cssText = 'background:var(--purple,#a78bfa);color:#111;border:none;border-radius:6px;font-weight:bold;font-size:12px;padding:10px;cursor:pointer';
   box.appendChild(scanBtn);
+
+  // 2026-12-30, explicit complaint ("the lineup image importer sucks ass" —
+  // Tesseract OCR on small, colorful, dark-background Discord pairings
+  // screenshots frequently reads usernames as garbage like
+  // "[00 [nec [0 [ 0 dumbass 00") and the user's own follow-up idea ("what
+  // if I have chatgpt take the image, write it up and paste it in text
+  // form and you enter it that way?"): gfwlParseMultiTeamLineupOcrText
+  // already operates on a plain text string and has no idea (or care)
+  // whether that string came out of Tesseract or was typed/pasted by a
+  // person — so this just gives it a second, OCR-free way to get that
+  // string. Same team-header detection, same roster fuzzy-matching, same
+  // review grid, same Save button as the image path below; only the
+  // "where did rawText come from" step differs. Expected format is exactly
+  // what the image path already expects: each team's name on its own
+  // line, then its players one per line in slot order (A-E, or A-F for a
+  // playoff week) — the same shape a pairings-bot post already has, so
+  // "paste it in text form" (from ChatGPT reading the screenshot, or typed
+  // by hand) just works with no new format to learn.
+  const pasteDetails = document.createElement('details');
+  pasteDetails.style.cssText = 'border:1px solid var(--border2);border-radius:6px;padding:8px 10px';
+  const pasteSummary = document.createElement('summary');
+  pasteSummary.textContent = '📋 Paste Text Instead (OCR having trouble with an image? Paste a transcription here — from ChatGPT, or typed by hand)';
+  pasteSummary.style.cssText = 'font-size:11px;color:var(--muted);cursor:pointer';
+  pasteDetails.appendChild(pasteSummary);
+  const pasteBody = document.createElement('div');
+  pasteBody.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:10px';
+  pasteDetails.appendChild(pasteBody);
+  const pasteHint = document.createElement('div');
+  pasteHint.style.cssText = 'font-size:10px;color:var(--dim);line-height:1.5';
+  pasteHint.innerHTML = 'Either layout works, auto-detected:<br>' +
+    '<b>Team vs. Team pairings</b> — a "TeamA vs. TeamB" line, then one "playerX vs. playerY" line per slot (A, B, C, D, E...), then the next matchup:<br><span style="font-family:monospace;color:var(--muted)">Iron Bucks vs. Virtue<br>xcloud vs. gyomberman<br>rebouncer vs. kauvv<br>im_fbn_ vs. svenko7920<br>charlycoke vs. soldierpenguin21<br>returnwinner vs. giarosi09<br>Warrior Solution vs. Bastardos sin Gloria<br>...</span><br>' +
+    '<b>Team roster list</b> — a team\'s name on its own line, then its players one per line in slot order, then the next team\'s name:<br><span style="font-family:monospace;color:var(--muted)">Virtue<br>Kauvv<br>gyomberman<br>svenko7920<br>soldierpenguin21<br>giarosi09<br>D-Generation X<br>...</span>';
+  pasteBody.appendChild(pasteHint);
+  const pasteConfRow = document.createElement('div');
+  pasteConfRow.style.cssText = 'display:flex;align-items:center;gap:8px';
+  pasteConfRow.innerHTML = `<span style="font-size:10px;color:var(--muted)">Conference:</span>`;
+  const pasteConfSel = document.createElement('select');
+  pasteConfSel.style.cssText = 'font-size:12px';
+  pasteConfSel.innerHTML = confOptions;
+  pasteConfRow.appendChild(pasteConfSel);
+  pasteBody.appendChild(pasteConfRow);
+  const pasteTextarea = document.createElement('textarea');
+  pasteTextarea.placeholder = 'Paste the transcribed pairings text here...';
+  pasteTextarea.rows = 8;
+  pasteTextarea.style.cssText = 'font-size:12px;padding:8px;width:100%;box-sizing:border-box;font-family:monospace;resize:vertical';
+  pasteBody.appendChild(pasteTextarea);
+  const parseTextBtn = document.createElement('button');
+  parseTextBtn.textContent = '📋 Parse Pasted Text';
+  parseTextBtn.style.cssText = 'align-self:flex-start;background:var(--purple,#a78bfa);color:#111;border:none;border-radius:6px;font-weight:bold;font-size:12px;padding:8px 14px;cursor:pointer';
+  pasteBody.appendChild(parseTextBtn);
+  box.appendChild(pasteDetails);
 
   const statusEl = document.createElement('div');
   statusEl.style.cssText = 'font-size:12px;color:var(--muted)';
@@ -12917,9 +13062,71 @@ function gfwlShowBulkLineupImportForm(season) {
     resultsCol.appendChild(block);
   }
 
+  // Shared tail for both input modes (image OCR and pasted text): renders
+  // one parsed-text result's matchup blocks (or a "nothing found" notice)
+  // into resultsCol. labelText identifies the source in the review list
+  // (e.g. "Image 2" or "Pasted text") so it's clear which input produced
+  // which block when more than one scan/paste happens in the same session.
+  function renderParsedTextResult(parsed, labelText, scopeDesc, defaultWeek) {
+    if (!parsed.matchups.length) {
+      const none = document.createElement('div');
+      none.style.cssText = 'font-size:11px;color:var(--amber,#fbbf24);border:1px solid var(--amber,#fbbf24);border-radius:6px;padding:8px';
+      none.textContent = `${labelText}: couldn\u2019t find any team names from ${scopeDesc} in the text.`;
+      resultsCol.appendChild(none);
+      return false;
+    }
+    const lbl = document.createElement('div');
+    lbl.style.cssText = 'font-size:11px;color:var(--purple,#a78bfa);font-weight:bold;margin-top:4px';
+    lbl.textContent = `${labelText} — ${scopeDesc} — ${parsed.matchups.length} matchup(s) detected`;
+    resultsCol.appendChild(lbl);
+    parsed.matchups.forEach(m => renderMatchupBlock(m, defaultWeek));
+    if (parsed.leftover) {
+      const warn = document.createElement('div');
+      warn.style.cssText = 'font-size:10px;color:var(--dim)';
+      warn.textContent = `(One extra team header — "${parsed.leftover.teamName}" — was left over with no pair; check the raw text if it\u2019s missing a matchup.)`;
+      resultsCol.appendChild(warn);
+    }
+    return true;
+  }
+
+  // Shared tail: status message + (idempotent) Save button, once scanning/
+  // parsing is done — identical regardless of which input mode produced
+  // the reviewBlocks, since saving only ever reads reviewBlocks itself.
+  let saveBtnEl = null;
+  function finishReview(anyMatchups, noneFoundMsg, reviewNote) {
+    statusEl.style.color = anyMatchups ? 'var(--green)' : 'var(--amber,#fbbf24)';
+    statusEl.textContent = anyMatchups ? reviewNote : noneFoundMsg;
+    if (anyMatchups && !saveBtnEl) {
+      saveBtnEl = document.createElement('button');
+      saveBtnEl.textContent = '💾 Save All Reviewed Matchups';
+      saveBtnEl.style.cssText = 'background:var(--green);color:#052;border:none;border-radius:6px;font-weight:bold;font-size:13px;padding:11px;cursor:pointer;margin-top:6px';
+      saveBtnEl.onclick = async () => {
+        saveBtnEl.disabled = true; saveBtnEl.textContent = 'Saving...';
+        let saved = 0, failed = 0;
+        for (const { homeSide, awaySide } of reviewBlocks) {
+          const sides = [homeSide, awaySide].filter(Boolean);
+          for (const side of sides) {
+            const res = side.getEntry();
+            if (!res) continue;
+            const resolved = gfwlResolveTeam(season, res.teamName) || res.teamName;
+            if (!teams[resolved]) { failed++; continue; }
+            try { await gfwlSaveLineupForTeam(season, resolved, res.entry); saved++; }
+            catch(e) { failed++; }
+          }
+        }
+        statusEl.style.color = failed ? 'var(--amber,#fbbf24)' : 'var(--green)';
+        statusEl.textContent = `Saved ${saved} team lineup(s)` + (failed ? `, ${failed} failed (unresolved team name \u2014 edit the name field above and retry).` : '.');
+        if (!failed) { overlay.remove(); gfwlGoBackToSeason(season); }
+        else { saveBtnEl.disabled = false; saveBtnEl.textContent = '💾 Save All Reviewed Matchups'; }
+      };
+      resultsCol.appendChild(saveBtnEl);
+    }
+  }
+
   scanBtn.onclick = async () => {
     resultsCol.innerHTML = '';
     reviewBlocks.length = 0;
+    saveBtnEl = null;
     const defaultWeek = weekInput.value.trim();
     if (!defaultWeek) { window.alert('Enter a week first.'); return; }
     const rows = [...imagesCol.querySelectorAll('[id^="gfwl-bli-row-"]')]
@@ -12941,62 +13148,35 @@ function gfwlShowBulkLineupImportForm(season) {
         });
         const rawText = (result && result.data && result.data.text) || '';
         const teamNamesInScope = conf ? Object.keys(teams).filter(t => teams[t].conference === conf) : Object.keys(teams);
-        const parsed = gfwlParseMultiTeamLineupOcrText(rawText, teamNamesInScope);
-        if (!parsed.matchups.length) {
-          const none = document.createElement('div');
-          none.style.cssText = 'font-size:11px;color:var(--amber,#fbbf24);border:1px solid var(--amber,#fbbf24);border-radius:6px;padding:8px';
-          none.textContent = `Image ${i+1}: couldn\u2019t find any team names from ${conf||'this season'} in the scanned text.`;
-          resultsCol.appendChild(none);
-          continue;
-        }
-        anyMatchups = true;
-        const imgLabel = document.createElement('div');
-        imgLabel.style.cssText = 'font-size:11px;color:var(--purple,#a78bfa);font-weight:bold;margin-top:4px';
-        imgLabel.textContent = `Image ${i+1} — ${conf||'all conferences'} — ${parsed.matchups.length} matchup(s) detected`;
-        resultsCol.appendChild(imgLabel);
-        parsed.matchups.forEach(m => renderMatchupBlock(m, defaultWeek));
-        if (parsed.leftover) {
-          const warn = document.createElement('div');
-          warn.style.cssText = 'font-size:10px;color:var(--dim)';
-          warn.textContent = `(One extra team header — "${parsed.leftover.teamName}" — was left over with no pair; check the raw text if it\u2019s missing a matchup.)`;
-          resultsCol.appendChild(warn);
-        }
+        const parsed = gfwlParseLineupText(rawText, teamNamesInScope);
+        if (renderParsedTextResult(parsed, `Image ${i+1}`, conf||'all conferences', defaultWeek)) anyMatchups = true;
       }
-      statusEl.style.color = anyMatchups ? 'var(--green)' : 'var(--amber,#fbbf24)';
-      statusEl.textContent = anyMatchups
-        ? 'Review every matchup below \u2014 OCR isn\u2019t perfect, especially on player names \u2014 then Save.'
-        : 'No matchups found in any image.';
-      if (anyMatchups) {
-        const saveBtn = document.createElement('button');
-        saveBtn.textContent = '💾 Save All Reviewed Matchups';
-        saveBtn.style.cssText = 'background:var(--green);color:#052;border:none;border-radius:6px;font-weight:bold;font-size:13px;padding:11px;cursor:pointer;margin-top:6px';
-        saveBtn.onclick = async () => {
-          saveBtn.disabled = true; saveBtn.textContent = 'Saving...';
-          let saved = 0, failed = 0;
-          for (const { homeSide, awaySide } of reviewBlocks) {
-            const sides = [homeSide, awaySide].filter(Boolean);
-            for (const side of sides) {
-              const res = side.getEntry();
-              if (!res) continue;
-              const resolved = gfwlResolveTeam(season, res.teamName) || res.teamName;
-              if (!teams[resolved]) { failed++; continue; }
-              try { await gfwlSaveLineupForTeam(season, resolved, res.entry); saved++; }
-              catch(e) { failed++; }
-            }
-          }
-          statusEl.style.color = failed ? 'var(--amber,#fbbf24)' : 'var(--green)';
-          statusEl.textContent = `Saved ${saved} team lineup(s)` + (failed ? `, ${failed} failed (unresolved team name \u2014 edit the name field above and retry).` : '.');
-          if (!failed) { overlay.remove(); gfwlGoBackToSeason(season); }
-          else { saveBtn.disabled = false; saveBtn.textContent = '💾 Save All Reviewed Matchups'; }
-        };
-        resultsCol.appendChild(saveBtn);
-      }
+      finishReview(anyMatchups, 'No matchups found in any image.', 'Review every matchup below \u2014 OCR isn\u2019t perfect, especially on player names \u2014 then Save.');
     } catch (e) {
       statusEl.style.color = 'var(--red)';
       statusEl.textContent = 'Scan failed: ' + e.message;
     } finally {
       scanBtn.disabled = false;
     }
+  };
+
+  // Paste-text path — no Tesseract, no image, just whatever text the admin
+  // (or an LLM they fed the screenshot to) typed/pasted in. Runs through
+  // the exact same parser + roster fuzzy-matching + review grid as the
+  // image path above.
+  parseTextBtn.onclick = () => {
+    resultsCol.innerHTML = '';
+    reviewBlocks.length = 0;
+    saveBtnEl = null;
+    const defaultWeek = weekInput.value.trim();
+    if (!defaultWeek) { window.alert('Enter a week first.'); return; }
+    const rawText = pasteTextarea.value;
+    if (!rawText.trim()) { window.alert('Paste some text first.'); return; }
+    const conf = pasteConfSel.value;
+    const teamNamesInScope = conf ? Object.keys(teams).filter(t => teams[t].conference === conf) : Object.keys(teams);
+    const parsed = gfwlParseLineupText(rawText, teamNamesInScope);
+    const anyMatchups = renderParsedTextResult(parsed, 'Pasted text', conf||'all conferences', defaultWeek);
+    finishReview(anyMatchups, 'No team names recognized in that text — check spelling against the roster, or try a different conference.', 'Review every matchup below, then Save.');
   };
 
   document.body.appendChild(overlay);
