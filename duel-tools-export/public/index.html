@@ -4783,25 +4783,6 @@ function goBackToPreviousPage() {
 }
 
 function switchTab(name, btn, skipPushState) {
-  // 2026-12-30, explicit request ("the replays associated with FL-LADDER or
-  // DBLADDER should be hidden everywhere on the site for Free Users"): the
-  // Deck Viewer (pg-deck) is the Replay Scraper tool's own match-browsing
-  // page, reachable not just from the (already-hidden-for-Free) Scraper nav
-  // tab but also from many programmatic switchTab('deck', ...) call sites
-  // elsewhere (a profile's "view batch"/"load into analyzer" actions, Study
-  // page, GFWL history, etc. — see the full switchTab('deck'... call list).
-  // Rather than auditing and gating every one of those call sites
-  // individually (fragile — a new one added later could reopen this hole),
-  // this single choke point blocks the whole page for Free here, since
-  // every path into it funnels through switchTab. Free was never meant to
-  // see batch/replay data at all (view-only, no Replay Scraper), so this
-  // isn't DB-Ladder/FL-Ladder-specific — it's the same page Free was always
-  // supposed to be locked out of.
-  if (name === 'deck' && isFreeRole(_userRole)) {
-    st('Not available on the Free plan', 'var(--red)');
-    name = _activeProfile ? 'profiles' : 'home';
-    btn = _navBtnForTab(name);
-  }
   // Record where we're coming FROM (not the destination) so the button
   // above always offers "back to the tab you were just on" — capped so an
   // all-day session doesn't grow this forever.
@@ -18601,7 +18582,14 @@ function buildDeck() {
   if (!_activeBatch) return;
   _matches = [];
   let player  = _activeBatch.player;
-  const replays = _activeBatch.replays || [];
+  // 2026-12-30, explicit request ("just replays that are tagged DBladder and
+  // FL-ladder in free mode" — Deck Viewer itself stays fully available to
+  // Free, only these specific tagged replays are filtered out of it, same
+  // isFlLadderRecord/isDbLadderRecord classifiers used everywhere else in
+  // the app, which key off eventLabel — a field every replay here already
+  // carries (manual, dualParse, and normal alike), so this one filter
+  // upfront covers every branch of the loop below).
+  const replays = (_activeBatch.replays || []).filter(r => !(isFreeRole(_userRole) && (isFlLadderRecord(r) || isDbLadderRecord(r))));
 
   // For dualParse temp batches with no player explicitly set: auto-detect
   // the player common to (most of) the replays in this batch, and use
@@ -44227,21 +44215,16 @@ function applyRoleUI() {
     if (profLadderRow) profLadderRow.style.display = 'none';
     const profFlLadderRow = document.getElementById('profile-quick-fl-ladder-row');
     if (profFlLadderRow) profFlLadderRow.style.display = 'none';
-    // 2026-12-30: the Deck Viewer (pg-deck) is the Replay Scraper tool's own
-    // match-browsing page — switchTab() itself now refuses to land Free
-    // there at all (see its own comment), but these two quick-nav buttons
-    // (Profile page's big nav row, and the Study page's header) are the
-    // normal way someone would trigger it, so hide them too rather than
-    // leaving a button that just shows an error toast when clicked.
-    const profDeckBtn = document.getElementById('profile-deckviewer-btn');
-    if (profDeckBtn) profDeckBtn.style.display = 'none';
-    const studyDeckBtn = document.getElementById('study-deckviewer-btn');
-    if (studyDeckBtn) studyDeckBtn.style.display = 'none';
-    // Land somewhere useful if Replay Scraper/Deck Viewer (which reads the
-    // now-hidden sidebar's active batch) happens to be the default active
-    // page for this session.
+    // 2026-12-30, explicit correction ("no you hid Deck Viewer tab in Free
+    // mode, i only wanted to hide replays tagged DBladder and FL-Ladder") —
+    // Deck Viewer itself stays fully available to Free; only the specific
+    // FL-Ladder/DB-Ladder-tagged replays inside it are filtered out (see
+    // buildDeck()). The switchTab('deck',...) block and the two quick-nav
+    // button hides that used to be here were reverted.
+    // Land somewhere useful if Replay Scraper happens to be the default
+    // active page for this session.
     const activePage = document.querySelector('.page.on');
-    if (!activePage || activePage.id === 'pg-scraper' || activePage.id === 'pg-deck') {
+    if (!activePage || activePage.id === 'pg-scraper') {
       const homeBtn = document.getElementById('ntab-home');
       switchTab('home', homeBtn);
     }
