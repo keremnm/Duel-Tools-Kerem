@@ -3437,6 +3437,13 @@ const DECK_CATEGORY = {
   'Rescue Cat OTK':         'OTK',
   'Library FTK':            'OTK',
   'Empty Jar':              'OTK',
+  // 2026-12-30, explicit request: same jar engine (Cyber Jar/Morphing Jar/
+  // Book of Taiyou/The Shallow Grave/Mystic Tomato) as Empty Jar, but built
+  // as a slower Goat Control-style shell (Thunder Dragon, Scapegoat,
+  // Metamorphosis, Dark Magician of Chaos, Creature Swap, more flip
+  // monsters like Magician of Faith) rather than a pure jar-loop OTK — see
+  // classifyFromCards for the discriminator between the two.
+  'Ron Control':            'Control',
   'Panda Burn':             'Burn',
   'Drain Burn':             'Burn',
   'Speed Burn':             'Burn',
@@ -3486,6 +3493,7 @@ const DECK_ABBREV = {
   'Rescue Cat OTK':         'RCat',
   'Library FTK':            'LFTK',
   'Empty Jar':              'EJ',
+  'Ron Control':            'RC',
   'Panda Burn':             'PBrn',
   'Drain Burn':             'DBrn',
   'Speed Burn':             'SBrn',
@@ -3527,7 +3535,7 @@ const TFIDF_WEIGHTS = {
   'blast with chain': { 'Gearfried Warriors': 0.99 },
   'blowback dragon': { 'Reasoning Gate Machine': 0.82 },
   'book of life': { 'Zombie': 0.9 },
-  'book of taiyou': { 'Empty Jar': 0.92 },
+  'book of taiyou': { 'Empty Jar': 0.92, 'Ron Control': 0.5 },
   'brain control': { 'Earth Aggro': 0.2 },
   // Weight lowered per direct user correction: "Breaker the Magical Warrior
   // ... can be played in Chaos Turbo" too — it's a generic, flexible
@@ -3546,8 +3554,8 @@ const TFIDF_WEIGHTS = {
   'chaos sorcerer': { 'Chaos Relinquished': 0.3, 'Chaos Return': 0.22, 'Chaos Warrior': 0.22, 'Chaos Control': 0.2, 'Chaos Turbo': 0.2, 'Reasoning Gate Turbo': 0.2, 'Chaos Recruiter': 0.18 },
   'cold wave': { 'Monarch': 0.44 },
   'convulsion of nature': { 'Library FTK': 0.78, 'Empty Jar': 0.45 },
-  'creature swap': { 'Chaos Control': 0.66, 'Chaos Recruiter': 0.4, 'Goat Control': 0.4, 'Chaos Fairy': 0.2 },
-  'cyber jar': { 'Empty Jar': 0.8, 'Panda Burn': 0.55, 'Stein OTK': 0.25 },
+  'creature swap': { 'Chaos Control': 0.66, 'Chaos Recruiter': 0.4, 'Goat Control': 0.4, 'Chaos Fairy': 0.2, 'Ron Control': 0.35 },
+  'cyber jar': { 'Empty Jar': 0.8, 'Panda Burn': 0.55, 'Stein OTK': 0.25, 'Ron Control': 0.6 },
   'cyber-stein': { 'Stein OTK': 0.5 },
   // Added a modest 'Chaos Warrior' weight — per direct user correction,
   // D.D. Assailant (not D.D. Warrior Lady, which is the ambiguous one — see
@@ -3569,7 +3577,7 @@ const TFIDF_WEIGHTS = {
   // Kept out of the toolbox-count co-occurrence rule below for the same
   // reason.
   'd.d. warrior lady': { 'Chaos Return': 0.55, 'Warrior': 0.45, 'Chaos Warrior': 0.18 },
-  'dark magician of chaos': { 'Reasoning Gate Turbo': 0.5, 'Reasoning Gate Machine': 0.48 },
+  'dark magician of chaos': { 'Reasoning Gate Turbo': 0.5, 'Reasoning Gate Machine': 0.48, 'Ron Control': 0.4 },
   'dekoichi the battlechanted locomotive': { 'Chaos Turbo': 0.65, 'Chaos Control': 0.6, 'Goat Control': 0.4 },
   'des koala': { 'Panda Burn': 0.75, 'Drain Burn': 0.58 },
   'des lacooda': { 'Pacman': 0.9, 'Zombie': 0.15 },
@@ -3603,6 +3611,15 @@ const TFIDF_WEIGHTS = {
   'gravekeeper\'s spy': { 'Chaos Turbo': 0.38, 'Chaos Control': 0.36, 'Goat Control': 0.33, 'Gravekeeper': 0.25, 'Strike Ninja Return': 0.25, 'Monarch': 0.2 },
   'gravity bind': { 'Panda Burn': 0.44, 'Rescue Cat Burn': 0.3 },
   'gyaku-gire panda': { 'Panda Burn': 0.82, 'Rescue Cat Burn': 0.75, 'Rescue Cat Earth Aggro': 0.55, 'Rescue Cat OTK': 0.55 },
+  // 2026-12-30, explicit user request: "almost exclusively run in Ron
+  // Control, but can be in other decks just isnt. I wouldnt say its a dead
+  // to rights indicator, but a GREAT tell if its ron control" — weighted
+  // high (on par with Cyber Jar) but deliberately short of the "auto-
+  // qualify" tier (necrovalley/last turn/final countdown/royal magical
+  // library above, which get a flat +1.5 and ~90% suppression of every
+  // other score) — see the heavy slump co-occurrence rule in
+  // classifyFromCards for the "GREAT tell, not certain" treatment.
+  'heavy slump': { 'Ron Control': 0.85 },
   'injection fairy lily': { 'Chaos Warrior': 0.5, 'Rescue Cat OTK': 0.45, 'Stein OTK': 0.45, 'Rescue Cat Burn': 0.33 },
   'iron blacksmith kotetsu': { 'Rescue Cat OTK': 0.35 },
   // Added 'Chaos Warrior' — a generic card-advantage/control-ish piece that
@@ -3623,21 +3640,21 @@ const TFIDF_WEIGHTS = {
   'magic cylinder': { 'Panda Burn': 0.65, 'Speed Burn': 0.45 },
   'magical cylinder': { 'Rescue Cat Burn': 0.3 },
   'magical merchant': { 'Goat Control': 0.8 },
-  'magician of faith': { 'Chaos Control': 0.3, 'Chaos Turbo': 0.3, 'Chaos Warrior': 0.28, 'Goat Control': 0.28 },
+  'magician of faith': { 'Chaos Control': 0.3, 'Chaos Turbo': 0.3, 'Chaos Warrior': 0.28, 'Goat Control': 0.28, 'Ron Control': 0.3 },
   'manju of the ten thousand hands': { 'Chaos Relinquished': 0.72 },
   'mataza the zapper': { 'Ben Kai OTK': 0.45 },
   'megamorph': { 'Reasoning Gate Machine': 0.62, 'Reasoning Gate Turbo': 0.6, 'Stein OTK': 0.55 },
-  'metamorphosis': { 'Chaos Control': 0.66, 'Goat Control': 0.55, 'Stein OTK': 0.55, 'Reasoning Gate Turbo': 0.4 },
+  'metamorphosis': { 'Chaos Control': 0.66, 'Goat Control': 0.55, 'Stein OTK': 0.55, 'Reasoning Gate Turbo': 0.4, 'Ron Control': 0.35 },
   'meteor of destruction': { 'Speed Burn': 0.95 },
   'milus radiant': { 'Rescue Cat OTK': 0.75, 'Rescue Cat Earth Aggro': 0.65 },
   'mind control': {},
   'mobius the frost monarch': { 'Monarch': 1.05, 'Warrior': 0.2 },
   'monster gate': { 'Reasoning Gate Turbo': 0.83, 'Reasoning Gate Machine': 0.81 },
-  'morphing jar': { 'Empty Jar': 0.78, 'Panda Burn': 0.42, 'Stein OTK': 0.25, 'Warrior': 0.25 },
+  'morphing jar': { 'Empty Jar': 0.78, 'Panda Burn': 0.42, 'Stein OTK': 0.25, 'Warrior': 0.25, 'Ron Control': 0.55 },
   'mother grizzly': { 'Chaos Recruiter': 0.2 }, // recruiter family, see flying kamakiri #1 comment above
   'mystic shine ball': { 'Chaos Fairy': 0.9 },
   'mystic swordsman lv2': { 'Warrior': 0.52, 'Chaos Warrior': 0.32, 'Earth Aggro': 0.3 },
-  'mystic tomato': { 'Chaos Recruiter': 0.48, 'Monarch': 0.45 },
+  'mystic tomato': { 'Chaos Recruiter': 0.48, 'Monarch': 0.45, 'Empty Jar': 0.35, 'Ron Control': 0.3 },
   'necrovalley': { 'Gravekeeper': 0.99 },
   'newdoria': { 'Chaos Recruiter': 0.8 },
   'night assailant': { 'Chaos Turbo': 0.9 },
@@ -3671,7 +3688,7 @@ const TFIDF_WEIGHTS = {
   // _cwWarriorToolbox rule in classifyFromCards) carrying zero weight
   // toward the one archetype it was being used to help detect.
   'sasuke samurai': { 'Warrior': 0.7, 'Chaos Warrior': 0.45 },
-  'scapegoat': { 'Chaos Control': 0.66, 'Goat Control': 0.55, 'Stein OTK': 0.4, 'Rescue Cat OTK': 0.38, 'Reasoning Gate Turbo': 0.3, 'Chaos Fairy': 0.2 },
+  'scapegoat': { 'Chaos Control': 0.66, 'Goat Control': 0.55, 'Stein OTK': 0.4, 'Rescue Cat OTK': 0.38, 'Reasoning Gate Turbo': 0.3, 'Chaos Fairy': 0.2, 'Ron Control': 0.35 },
   'secret barrel': { 'Drain Burn': 0.6, 'Speed Burn': 0.52, 'Stein OTK': 0.5, 'Panda Burn': 0.45, 'Rescue Cat Burn': 0.44 },
   'senju of the thousand hands': { 'Chaos Relinquished': 0.7 },
   'shining angel': { 'Chaos Return': 0.79, 'Chaos Recruiter': 0.4 },
@@ -3700,11 +3717,11 @@ const TFIDF_WEIGHTS = {
   'the agent of creation - venus': { 'Chaos Fairy': 0.85 },
   'the big march of animals': { 'Rescue Cat OTK': 0.99 },
   'the rock spirit': { 'Earth Aggro': 0.95 },
-  'the shallow grave': { 'Empty Jar': 0.88 },
+  'the shallow grave': { 'Empty Jar': 0.88, 'Ron Control': 0.45 },
   'thestalos the firestorm monarch': { 'Monarch': 1.1 },
   'thousand-eyes restrict': { 'Goat Control': 0.55 },
   'threatening roar': { 'Rescue Cat Burn': 0.3, 'Stein OTK': 0.3 },
-  'thunder dragon': { 'Chaos Turbo': 0.8, 'Chaos Warrior': 0.72, 'Chaos Control': 0.7 },
+  'thunder dragon': { 'Chaos Turbo': 0.8, 'Chaos Warrior': 0.72, 'Chaos Control': 0.7, 'Ron Control': 0.4 },
   'time seal': { 'Aggro Lockdown': 0.85 },
   'toon cannon soldier': { 'Reasoning Gate Machine': 0.65, 'Reasoning Gate Turbo': 0.65, 'Library FTK': 0.6 },
   'toon goblin attack force': { 'Drain Burn': 0.9 },
@@ -20461,6 +20478,34 @@ function classifyFromCards(cards) {
     scores['Goat Control'] = Math.max(0, scores['Goat Control'] * 0.10);
   }
 
+  // ── Empty Jar vs. Ron Control disambiguation (2026-12-30, explicit user
+  // domain knowledge) — both run the same jar engine (Cyber Jar, Morphing
+  // Jar, Book of Taiyou, The Shallow Grave, Mystic Tomato); Ron Control is
+  // that same shell built as a slower Goat Control-style grind deck instead
+  // of a pure jar-loop OTK, adding Thunder Dragon, Scapegoat, Metamorphosis,
+  // Dark Magician of Chaos, Creature Swap, and more flip monsters (Magician
+  // of Faith). Two-plus jar cards together with two-plus of the control
+  // package is a decisive tell either way. ─────────────────────────────────
+  const jarEngineCount = ['cyber jar', 'morphing jar', 'book of taiyou', 'the shallow grave'].filter(has).length;
+  const ronControlPackageCount = ['thunder dragon', 'scapegoat', 'metamorphosis', 'dark magician of chaos', 'creature swap'].filter(has).length;
+  if (jarEngineCount >= 2 && ronControlPackageCount >= 2) {
+    scores['Ron Control'] += 0.70;
+    scores['Empty Jar'] = Math.max(0, scores['Empty Jar'] * 0.35);
+  } else if (jarEngineCount >= 2 && ronControlPackageCount === 0) {
+    // Pure jar engine with none of the control package — lean Empty Jar
+    scores['Empty Jar'] += 0.30;
+  }
+  // Heavy Slump: "almost exclusively run in Ron Control, but can be in other
+  // decks, just isnt... a GREAT tell, not a dead to rights indicator" — a
+  // strong boost with meaningful (not near-total) suppression elsewhere,
+  // deliberately short of the auto-qualify treatment the truly singular
+  // cards above (Necrovalley, Last Turn, Final Countdown, Royal Magical
+  // Library) get.
+  if (has('heavy slump')) {
+    scores['Ron Control'] += 1.20;
+    Object.keys(scores).filter(k => k !== 'Ron Control').forEach(k => scores[k] *= 0.3);
+  }
+
   // ── Goat Control vs. Chaos Control disambiguation, and "Control staples
   // rule out Warrior" — per explicit user domain knowledge. ──────────────
   // Goat Control is a sibling of Chaos Control: same "Control" core
@@ -32590,6 +32635,7 @@ const DECK_COLORS = {
   'Final Countdown':      '#66ccff',
   'Library FTK':          '#44ffcc',
   'Empty Jar':            '#888888',
+  'Ron Control':          '#7a9e3f',
   'Zombie':               '#66ff66',
   'Earth Aggro':          '#cc8844',
   'Aggro Lockdown':       '#ff5533',
