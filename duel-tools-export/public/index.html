@@ -12404,15 +12404,11 @@ function gfwlParseLineupOcrText(rawText, currentTeamName, roster, allTeamNames) 
   const candidateLines = lines.slice(startLine, endLine).filter(Boolean);
   const otherHeader = headerHits.find((h, idx) => idx !== myHeaderIdx);
 
-  const rosterList = (roster || []).map(p => p.player).filter(Boolean);
-  const slotGuesses = candidateLines.map(line => {
-    let best = null, bestScore = 0;
-    rosterList.forEach(name => {
-      const score = fuzzyMatchScore(line, name);
-      if (score > bestScore) { bestScore = score; best = name; }
-    });
-    return { raw: line, matched: (best && bestScore >= 0.55) ? best : null, score: bestScore };
-  });
+  // 2026-12-30: was its own separate, alias-blind copy of this same
+  // fuzzy-matching loop — now shares gfwlGuessLineupSlots so a single-image
+  // scan here gets the same alias-aware matching as the bulk importer (see
+  // that function's own comment).
+  const slotGuesses = gfwlGuessLineupSlots(candidateLines, roster);
 
   return { ok: true, lines, headerHits, candidateLines, slotGuesses, opponentTeam: otherHeader ? otherHeader.teamName : '' };
 }
@@ -12770,12 +12766,42 @@ function gfwlParseLineupText(rawText, teamNames) {
   return gfwlParseMultiTeamLineupOcrText(rawText, teamNames);
 }
 
-// Fuzzy-matches one team's OCR'd candidate lines against that team's actual
-// roster — identical scoring/threshold to gfwlParseLineupOcrText's slot
-// guessing, factored out so both callers share one implementation.
+// Fuzzy-matches one team's OCR'd/pasted candidate lines against that
+// team's actual roster — identical scoring/threshold to
+// gfwlParseLineupOcrText's slot guessing, factored out so both callers
+// share one implementation.
+//
+// 2026-12-30, explicit complaint ("it seems it did the best but aliases
+// are being ignored. aliases should help find players easily"): a pasted
+// or OCR'd slot name is very often a player's ALT ACCOUNT (registered as
+// an alias in the Profiles tab), not the exact name their roster row
+// happens to be typed under — a real Week 1 paste had "drdumbass1738",
+// "dgzrampage" and "tangowhacko" come back completely unmatched even
+// though those players are genuinely on that roster, and separately had
+// "dregerinho" land on an unrelated roster name ("Raindrop") at a shaky
+// ~60% purely by letter-overlap coincidence. This function used to only
+// ever fuzzy-score against each roster entry's own literal `.player`
+// string — it never consulted aliases at all. Now it checks the roster's
+// full alias map (gfwlRosterAliasMap — every roster player's canonical
+// name AND every alias registered for them, each mapped to that same
+// roster entry) for an exact hit FIRST; only when that comes up empty
+// does it fall back to the generic fuzzy character-overlap scoring below.
+// An exact alias hit always wins outright over a same-roster fuzzy guess,
+// however high that guess scores — this is what makes
+// "drdumbass1738"/"dgzrampage"/"tangowhacko" resolve correctly (once
+// registered as aliases in Profiles — this only CONSULTS the alias
+// registry, it can't invent an alias link that was never set up) and
+// stops a merely-letter-similar wrong name from ever outranking a real
+// alias match.
 function gfwlGuessLineupSlots(candidateLines, roster) {
   const rosterList = (roster || []).map(p => p.player).filter(Boolean);
+  const aliasMap = gfwlRosterAliasMap(roster);
+  const cleanForAlias = s => (s||'').toLowerCase().trim().replace(/^[._]+/, '').replace(/[._]+$/, '');
   return candidateLines.map(line => {
+    const aliasHit = aliasMap[line.toLowerCase().trim()] || aliasMap[cleanForAlias(line)];
+    if (aliasHit && aliasHit.player) {
+      return { raw: line, matched: aliasHit.player, score: 1.0 };
+    }
     let best = null, bestScore = 0;
     rosterList.forEach(name => {
       const score = fuzzyMatchScore(line, name);
