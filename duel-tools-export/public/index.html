@@ -1941,7 +1941,7 @@ select{cursor:pointer}
           <div style="font-size:16px;font-weight:bold;color:var(--text)">📖 Study: <span id="study-page-player" style="color:var(--green)"></span></div>
           <div style="display:flex;gap:8px;margin-left:auto">
             <button onclick="openScoutingReportPopup()" style="background:none;border:1px solid var(--green);color:var(--green);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">📋 Scouting Report</button>
-            <button onclick="profileGotoDeckViewer()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">📼 Deck Viewer</button>
+            <button id="study-deckviewer-btn" onclick="profileGotoDeckViewer()" style="background:none;border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">📼 Deck Viewer</button>
             <button onclick="profileGotoRPS()" style="background:none;border:1px solid var(--amber);color:var(--amber);font-family:monospace;font-weight:bold;font-size:11px;padding:5px 12px;border-radius:5px;cursor:pointer">✊ RPS Analysis</button>
           </div>
         </div>
@@ -2130,7 +2130,7 @@ select{cursor:pointer}
                    screenshot circling that empty space. Still wraps onto
                    its own line(s) on narrow viewports via flex-wrap. -->
               <div id="profile-quick-nav" style="display:flex;gap:10px;flex-wrap:wrap">
-                <button onclick="profileGotoDeckViewer()" style="flex:1 1 140px;background:var(--card);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px">
+                <button id="profile-deckviewer-btn" onclick="profileGotoDeckViewer()" style="flex:1 1 140px;background:var(--card);border:1px solid var(--blue);color:var(--blue);font-family:monospace;font-weight:bold;font-size:13px;padding:10px 20px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px">
                   <span>📼 Deck Viewer</span>
                   <span style="font-size:10px;font-weight:normal;color:var(--muted)">Deck Replay Scrapes for this player</span>
                 </button>
@@ -4783,6 +4783,25 @@ function goBackToPreviousPage() {
 }
 
 function switchTab(name, btn, skipPushState) {
+  // 2026-12-30, explicit request ("the replays associated with FL-LADDER or
+  // DBLADDER should be hidden everywhere on the site for Free Users"): the
+  // Deck Viewer (pg-deck) is the Replay Scraper tool's own match-browsing
+  // page, reachable not just from the (already-hidden-for-Free) Scraper nav
+  // tab but also from many programmatic switchTab('deck', ...) call sites
+  // elsewhere (a profile's "view batch"/"load into analyzer" actions, Study
+  // page, GFWL history, etc. — see the full switchTab('deck'... call list).
+  // Rather than auditing and gating every one of those call sites
+  // individually (fragile — a new one added later could reopen this hole),
+  // this single choke point blocks the whole page for Free here, since
+  // every path into it funnels through switchTab. Free was never meant to
+  // see batch/replay data at all (view-only, no Replay Scraper), so this
+  // isn't DB-Ladder/FL-Ladder-specific — it's the same page Free was always
+  // supposed to be locked out of.
+  if (name === 'deck' && isFreeRole(_userRole)) {
+    st('Not available on the Free plan', 'var(--red)');
+    name = _activeProfile ? 'profiles' : 'home';
+    btn = _navBtnForTab(name);
+  }
   // Record where we're coming FROM (not the destination) so the button
   // above always offers "back to the tab you were just on" — capped so an
   // all-day session doesn't grow this forever.
@@ -25759,6 +25778,19 @@ const SOURCE_TOGGLE_SCOPES = ['fd','tc','pr','mt'];
 // consumer gets identical behavior instead of each page hand-rolling its own
 // DB-Ladder-only check (which is exactly how Top Cards' gap above happened).
 function applySourceToggles(records) {
+  // 2026-12-30, explicit request ("the replays associated with FL-LADDER or
+  // DBLADDER should be hidden everywhere on the site for Free Users"): a
+  // hard, unconditional exclusion for Free that wins over every other state
+  // below -- the per-scope include toggles (which Free can't even see/flip
+  // anymore, but a leftover true state from before a downgrade shouldn't
+  // matter either way) AND isolate mode (so a stale
+  // _sourceIsolateMode==='fl-ladder'/'db-ladder' from before a role
+  // downgrade can't leak those records back in). This is the single choke
+  // point every one of Format Data/Top Cards/Power Rankings/Matchup Table
+  // already routes through, so fixing it here covers all four at once.
+  if (isFreeRole(_userRole)) {
+    records = records.filter(r => !isFlLadderRecord(r) && !isDbLadderRecord(r));
+  }
   if (_sourceIsolateMode === 'academy')   return records.filter(isAcademyRecord);
   if (_sourceIsolateMode === 'fl-ladder') return records.filter(isFlLadderRecord);
   if (_sourceIsolateMode === 'db-ladder') return records.filter(isDbLadderRecord);
@@ -30232,7 +30264,15 @@ async function renderStudyPage() {
   if (!out || !_activeProfile) return;
   const player = _activeProfile.player;
   if (playerLbl) playerLbl.textContent = player;
-  const records = _activeProfile.records || [];
+  // 2026-12-30, explicit request ("the replays associated with FL-LADDER or
+  // DBLADDER should be hidden everywhere on the site for Free Users"): hard
+  // exclusion applied once here, at the top, before any of this page's many
+  // downstream consumers (deck usage window, RPS breakdown, the Data Filter
+  // modal's own key lists, the filter predicate at the bottom of this
+  // function) ever see these records -- rather than trying to patch each
+  // one individually.
+  let records = _activeProfile.records || [];
+  if (isFreeRole(_userRole)) records = records.filter(r => !isFlLadderRecord(r) && !isDbLadderRecord(r));
   if (_studyState.player !== player) {
     const _allEventKeysForDefault = studyAllEventKeysForPlayer(records);
     _studyState = { player, windowCount: STUDY_DEFAULT_WINDOW, filterKeys: new Set(studyDefaultFilterKeysForPlayer(_allEventKeysForDefault, records)), deckRank: 0, oppDeckFilter: '', g2g3Mode: false };
@@ -39570,8 +39610,14 @@ function rebuildProfileYearDropdown(records) {
     return lbl;
   };
   srcRow.appendChild(mkSourceToggle('Academy data', 'var(--green)', () => _profileIncludeAcademy, v => _profileIncludeAcademy = v));
-  srcRow.appendChild(mkSourceToggle('DB-Ladder data', 'var(--blue)', () => _profileIncludeDbLadder, v => _profileIncludeDbLadder = v));
-  srcRow.appendChild(mkSourceToggle('FL-Ladder data', 'var(--amber)', () => _profileIncludeFlLadder, v => _profileIncludeFlLadder = v));
+  // 2026-12-30: hidden for Free -- the underlying data is now hard-excluded
+  // for Free in getProfileFilterPredicate() regardless of these toggles, so
+  // showing a checkbox that can't actually turn the data on would just be
+  // confusing/misleading.
+  if (!isFreeRole(_userRole)) {
+    srcRow.appendChild(mkSourceToggle('DB-Ladder data', 'var(--blue)', () => _profileIncludeDbLadder, v => _profileIncludeDbLadder = v));
+    srcRow.appendChild(mkSourceToggle('FL-Ladder data', 'var(--amber)', () => _profileIncludeFlLadder, v => _profileIncludeFlLadder = v));
+  }
   panel.appendChild(srcRow);
 
   // ── Select All / Clear All — replaces the old "Include All Historical
@@ -39700,8 +39746,17 @@ function getProfileFilterPredicate() {
     const yr = d ? d.slice(0,4) : null;
     return yr ? _profileFilterSelected.has(yr) : false;
   };
+  // 2026-12-30, explicit request ("the replays associated with FL-LADDER or
+  // DBLADDER should be hidden everywhere on the site for Free Users"): hard
+  // exclusion for Free, independent of the (now also hidden, but defensive
+  // either way) _profileIncludeDbLadder/_profileIncludeFlLadder toggle
+  // state. Every Profile-page consumer of this predicate (stat chips,
+  // matchup table, Top Cards via profile, and the profile's own matches
+  // list) picks this up automatically.
+  const freeRoleBlocksLadders = isFreeRole(_userRole);
   return r => {
     if (yearSeasonOk && !yearSeasonOk(r)) return false;
+    if (freeRoleBlocksLadders && (isDbLadderRecord(r) || isFlLadderRecord(r))) return false;
     if (!_profileIncludeDbLadder && isDbLadderRecord(r)) return false;
     if (!_profileIncludeAcademy && isAcademyRecord(r)) return false;
     if (!_profileIncludeFlLadder && isFlLadderRecord(r)) return false;
@@ -44172,11 +44227,21 @@ function applyRoleUI() {
     if (profLadderRow) profLadderRow.style.display = 'none';
     const profFlLadderRow = document.getElementById('profile-quick-fl-ladder-row');
     if (profFlLadderRow) profFlLadderRow.style.display = 'none';
+    // 2026-12-30: the Deck Viewer (pg-deck) is the Replay Scraper tool's own
+    // match-browsing page — switchTab() itself now refuses to land Free
+    // there at all (see its own comment), but these two quick-nav buttons
+    // (Profile page's big nav row, and the Study page's header) are the
+    // normal way someone would trigger it, so hide them too rather than
+    // leaving a button that just shows an error toast when clicked.
+    const profDeckBtn = document.getElementById('profile-deckviewer-btn');
+    if (profDeckBtn) profDeckBtn.style.display = 'none';
+    const studyDeckBtn = document.getElementById('study-deckviewer-btn');
+    if (studyDeckBtn) studyDeckBtn.style.display = 'none';
     // Land somewhere useful if Replay Scraper/Deck Viewer (which reads the
     // now-hidden sidebar's active batch) happens to be the default active
     // page for this session.
     const activePage = document.querySelector('.page.on');
-    if (!activePage || activePage.id === 'pg-scraper') {
+    if (!activePage || activePage.id === 'pg-scraper' || activePage.id === 'pg-deck') {
       const homeBtn = document.getElementById('ntab-home');
       switchTab('home', homeBtn);
     }
