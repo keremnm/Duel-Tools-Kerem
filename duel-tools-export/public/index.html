@@ -5760,19 +5760,32 @@ function _scraperSetDetailView(view, replayId) {
 }
 
 // buildGrid()'s shared `.card-grid` CSS always lays out exactly 10 equal-
-// width columns (by design, for the narrower fixed-width pages it was
-// built for — Deck Viewer, GFWL decklists, etc.). In the Replay Scraper's
-// much wider panel that stretches each of those 10 columns far past the
-// card's own capped size, leaving large gaps between cards — exactly the
-// "way too spread out" complaint. This overrides the grid LOCALLY, only
-// for the Replay Scraper's own grids (never touches the shared .card-grid
-// class other pages rely on), so cards pack tightly at their actual small
-// size instead of spanning the full column width.
-function _scraperTightenGrid(container, maxWidth) {
+// width columns (by design, for Deck Viewer, which has an explicit "always
+// rows of 10 max" requirement — see fitDeckViewerGrid above). Anywhere else
+// that's WIDER than the card's own capped size, that stretches each of
+// those 10 columns far past the card, centering a small image inside a
+// much wider column — which looks like a big gap between cards even though
+// .card-grid itself has gap:0. 2026-12-30, explicit rule ("decklists
+// should always be tight where the cards are touching"): this overrides
+// the grid LOCALLY on whatever container is passed in (never touches the
+// shared .card-grid class Deck Viewer and others rely on for their own
+// layout) so cards pack edge-to-edge at their actual capped size — zero
+// gap, not even the small 5px breathing-room gap this used to have before
+// that rule was stated explicitly. Originally built for (and named after)
+// the Replay Scraper's own wide panel, but already generic — keys off
+// nothing but .card-grid + whatever container it's given — so it's reused
+// anywhere else the exact same "too spread out" symptom shows up (GFWL
+// match-row decklists included).
+function _tightenCardGrid(container, maxWidth, cardWidthPx) {
   const grid = container.querySelector('.card-grid');
-  if (grid) grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,58px));gap:5px'
+  if (!grid) return;
+  const w = cardWidthPx || 58;
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,'+w+'px);gap:0'
     + (maxWidth ? ';max-width:' + maxWidth + 'px' : '');
 }
+// Old name kept as an alias — every existing call site still works
+// unchanged; new code should call _tightenCardGrid directly.
+function _scraperTightenGrid(container, maxWidth) { _tightenCardGrid(container, maxWidth); }
 
 // One compact, clickable header line per replay — deliberately NOT a full
 // card grid rendered for every row at once (that was the old design, and
@@ -7712,7 +7725,7 @@ function gfwlLineupCoverageDetail(season, team, maxPlayedWeek) {
       const found = have.has(canonName);
       return { slot: s, player: canonName, status: found ? 'found' : (state === 'current' ? 'pending' : 'missing') };
     });
-    weeks.push({ wk, state, opponentTeam: lu.opponentTeam || '', slots });
+    weeks.push({ wk, state, opponentTeam: lu.opponentTeam || '', slots, lu });
   });
   return weeks;
 }
@@ -10493,6 +10506,19 @@ function gfwlNormalizeMatchRecord(player, r, archiveOwner, aliases) {
 // two fields, not a full row element.
 function gfwlMatchRowResult(x) { return gfwlNormalizeMatchRecord(x.virtuePlayer, x.r, x.archiveOwner).result; }
 function gfwlMatchRowMyDeck(x) { return gfwlNormalizeMatchRecord(x.virtuePlayer, x.r, x.archiveOwner).myDeck; }
+// 2026-12-30, explicit request ("also the simple form of who won against
+// who and what and who lost against who and what should be under this
+// score") — one plain-English sentence per match, reusing the same
+// {virtuePlayer, archiveOwner, r} rows the Week/Round Report's detailed
+// match list already builds (see gfwlOpenWeekReport) rather than
+// recomputing anything.
+function gfwlMatchSummaryLine(x) {
+  const norm = gfwlNormalizeMatchRecord(x.virtuePlayer, x.r, x.archiveOwner);
+  const verb = norm.result === 'w' ? 'beat' : norm.result === 'l' ? 'lost to' : 'tied';
+  const myDeckTxt = norm.myDeck ? ' (' + norm.myDeck + ')' : '';
+  const oppDeckTxt = norm.oppDeck ? ' (' + norm.oppDeck + ')' : '';
+  return (x.virtuePlayer || '?') + myDeckTxt + ' ' + verb + ' ' + (norm.oppName || '?') + oppDeckTxt;
+}
 
 function gfwlMatchRowEl(player, r, archiveOwner, aliases) {
   archiveOwner = archiveOwner || player;
@@ -10548,6 +10574,14 @@ function gfwlMatchRowEl(player, r, archiveOwner, aliases) {
     await buildGrid(grid, cards, 'S', false, null);
     detail.innerHTML = '';
     detail.appendChild(grid);
+    // 2026-12-30, explicit complaint ("decklists should never look like
+    // this" / "should always be tight where the cards are touching") — a
+    // GFWL match row's expanded decklist spans this row's full width,
+    // which is normally much wider than 10 cards capped at ~60px each, so
+    // the shared .card-grid's 10-equal-column stretch was centering each
+    // small card inside a much wider column and leaving visible gaps. See
+    // _tightenCardGrid's own comment.
+    _tightenCardGrid(detail, null, 60);
   }
   if (expanded) buildDetail();
 
@@ -10782,6 +10816,28 @@ async function gfwlOpenWeekReport(season, teamName, wk, oppTeamName, seasonRepla
   } catch(e) {
     console.error('[WeekReport] deck chart failed to build:', e);
     chartSec.querySelector('#gfwl-week-legend').innerHTML = '<div style="color:var(--dim);font-size:11px">Chart unavailable</div>';
+  }
+
+  // 2026-12-30, explicit request ("also the simple form of who won against
+  // who and what and who lost against who and what should be under this
+  // score") — plain-English one-liner per match, directly under the
+  // scoreboard/chart row and above the detailed (expandable-decklist)
+  // match list below. Wrapped the same way the chart above is — one bad
+  // row shouldn't blank the whole summary, let alone the real match list
+  // underneath it.
+  if (matchRows.length) {
+    const summarySec = document.createElement('div');
+    summarySec.style.cssText = 'margin-bottom:20px;display:flex;flex-direction:column;gap:3px;font-family:monospace;font-size:12px';
+    matchRows.forEach(x => {
+      try {
+        const result = gfwlMatchRowResult(x);
+        const line = document.createElement('div');
+        line.style.color = result==='w' ? 'var(--green)' : result==='l' ? 'var(--red)' : 'var(--muted)';
+        line.textContent = gfwlMatchSummaryLine(x);
+        summarySec.appendChild(line);
+      } catch(e) { console.error('[WeekReport] summary line failed for', x.virtuePlayer, e); }
+    });
+    main.appendChild(summarySec);
   }
 
   // Single unified match list — "we only need 1 table of virtue for virtues
@@ -12348,8 +12404,27 @@ function gfwlTPRenderLineup(container) {
       const wkBlock = document.createElement('div');
       wkBlock.style.cssText = 'margin-bottom:10px;border:1px solid var(--border2);border-radius:6px;padding:8px 10px';
       const hdr = document.createElement('div');
-      hdr.style.cssText = 'font-size:11px;font-weight:bold;color:var(--text);margin-bottom:6px';
-      hdr.textContent = 'Week ' + wkInfo.wk + (wkInfo.opponentTeam ? (' vs ' + wkInfo.opponentTeam) : '') + (wkInfo.state === 'current' ? '  (current week)' : '');
+      hdr.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;font-weight:bold;color:var(--text);margin-bottom:6px';
+      const hdrLabel = document.createElement('span');
+      hdrLabel.style.flex = '1';
+      hdrLabel.textContent = 'Week ' + wkInfo.wk + (wkInfo.opponentTeam ? (' vs ' + wkInfo.opponentTeam) : '') + (wkInfo.state === 'current' ? '  (current week)' : '');
+      hdr.appendChild(hdrLabel);
+      // 2026-12-30, explicit request ("there should be an edit lineup tool
+      // in the teams profile if one of the players had to be subbed out,
+      // you can make that change and edit that teams lineup from a given
+      // week") — this coverage block already names exactly which week/
+      // lineup is wrong, so the edit entry point belongs right here rather
+      // than making the admin go find the matching row in the separate
+      // LINEUP LOG list below. Opens the exact same edit modal/save flow
+      // that list's own "Edit" button already uses (gfwlTPShowLineupForm),
+      // just pre-populated with this week's lineup (wkInfo.lu, threaded
+      // through from gfwlLineupCoverageDetail above) instead of null.
+      const editWkBtn = document.createElement('button');
+      editWkBtn.textContent = '✎ Edit Lineup';
+      editWkBtn.title = 'Fix this week\u2019s lineup (e.g. record a sub)';
+      editWkBtn.style.cssText = 'background:none;border:1px solid var(--border2);color:var(--muted);font-family:monospace;font-size:10px;padding:2px 8px;border-radius:5px;cursor:pointer;flex-shrink:0';
+      editWkBtn.onclick = () => gfwlTPShowLineupForm(wkInfo.lu);
+      hdr.appendChild(editWkBtn);
       wkBlock.appendChild(hdr);
       const rows = document.createElement('div');
       rows.style.cssText = 'display:flex;flex-direction:column;gap:3px';
@@ -14527,6 +14602,23 @@ function nextTempBatchName() {
   return 'Temp Batch #' + n;
 }
 
+// 2026-12-30, explicit complaint ("submit a ticket widget in the way")
+// with a screenshot showing it sitting directly on top of the batch
+// panel's own ▶ Analyze button: #dt-ticket-btn is `position:fixed;
+// bottom:16px;right:16px` so it stays put regardless of which page/tab is
+// active (see its own comment) — but #batch-panel is a separate 380px-wide
+// drawer ALSO docked to the right edge (top:0;right:0;height:100vh), so
+// its own bottom action bar lands in exactly the same bottom-right corner
+// the ticket button already claims, and the ticket button (z-index 9000)
+// sits on top of it. Shifts the ticket button left by the panel's width
+// while it's open, instead of leaving both fighting over the same spot;
+// closeBatchPanel puts it back.
+function _repositionTicketBtn(panelOpen) {
+  const btn = document.getElementById('dt-ticket-btn');
+  if (!btn) return;
+  btn.style.right = panelOpen ? '396px' : '16px'; // 380px panel width + 16px margin
+}
+
 function openBatchPanel(mode) {
   _batchPanelMode = mode;
   const panel     = document.getElementById('batch-panel');
@@ -14536,6 +14628,7 @@ function openBatchPanel(mode) {
   const tempBadge = document.getElementById('batch-panel-temp-badge');
   panel.style.display    = 'flex';
   backdrop.style.display = 'block';
+  _repositionTicketBtn(true);
 
   // Always hide dual-parse note when opening any panel mode
   const _dn = document.getElementById('temp-dual-note');
@@ -14698,6 +14791,7 @@ function openBatchPanel(mode) {
 function closeBatchPanel() {
   document.getElementById('batch-panel').style.display    = 'none';
   document.getElementById('batch-panel-backdrop').style.display = 'none';
+  _repositionTicketBtn(false);
   // Reset add-batch search
   const abSearch = document.getElementById('add-batch-search');
   if (abSearch) abSearch.value = '';
