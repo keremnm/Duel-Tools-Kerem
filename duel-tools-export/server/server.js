@@ -686,7 +686,7 @@ async function initDB() {
   const SECONDARY_ADMIN = 'arinakkent@gmail.com';
   if (!Object.values(db.users).find(u => u.email === SECONDARY_ADMIN)) {
     const sid = crypto.randomUUID();
-    db.users[sid] = { id:sid, email:SECONDARY_ADMIN, name:'Arin', password:hashPassword('changeme'), role:'admin', approved:true, createdAt:Date.now() };
+    db.users[sid] = { id:sid, email:SECONDARY_ADMIN, name:'Arin', password: await hashPasswordScrypt('changeme'), role:'admin', approved:true, createdAt:Date.now() };
     console.log('Secondary admin created:', SECONDARY_ADMIN, '(default password: changeme — change immediately)');
   } else {
     // Only ensure the account is approved (so it never gets stuck pending) —
@@ -738,16 +738,21 @@ async function initDB() {
     const id = crypto.randomUUID();
     db.users[id] = {
       id, email: BOOTSTRAP_EMAIL,
-      password: hashPassword(BOOTSTRAP_PASSWORD),
+      password: await hashPasswordScrypt(BOOTSTRAP_PASSWORD),
       role: 'admin', approved: true, createdAt: Date.now()
     };
     await saveDB();
     console.log(`Bootstrap admin created: ${BOOTSTRAP_EMAIL}`);
   } else {
-    // Always sync password from env (handles secret rotation)
-    const correctHash = hashPassword(BOOTSTRAP_PASSWORD);
-    if (existingAdmin.password !== correctHash) {
-      existingAdmin.password = correctHash;
+    // Always sync password from env (handles secret rotation). verifyPassword
+    // replaces the old plain hash-equality check because scrypt output isn't
+    // deterministic (a fresh random salt every call would never equal a
+    // previously-stored hash even for the same password) — this also doubles
+    // as the transparent legacy-hash migration path for the bootstrap admin
+    // account, same idea as the regular login route below.
+    const stillMatchesEnv = await verifyPassword(BOOTSTRAP_PASSWORD, existingAdmin.password);
+    if (!stillMatchesEnv) {
+      existingAdmin.password = await hashPasswordScrypt(BOOTSTRAP_PASSWORD);
       existingAdmin.approved = true;
       existingAdmin.role = 'admin';
       await saveDB();
@@ -1425,9 +1430,91 @@ function stripAllPlaysInDB() {
 
 // ── Auth helpers ──────────────────────────────────────────────────────────────
 // Password hashing uses a FIXED salt — never changes regardless of JWT_SECRET
+// LEGACY scheme, kept only so verifyPassword() below can still check an
+// account that hasn't logged in since the scrypt upgrade (2026-12-30) was
+// deployed — see hashPasswordScrypt/verifyPassword just below. Nothing should
+// call hashPassword() directly anymore to SET a new password; every call
+// site that creates or changes a password now awaits hashPasswordScrypt().
 const PW_SALT = 'dueltools-pw-salt-v1';
 function hashPassword(pw) {
   return crypto.createHmac('sha256', PW_SALT).update(pw).digest('hex');
+}
+
+// 2026-12-30, explicit request during a data-security discussion ("the
+// standard fix is a slow, memory-hard, per-user-salted algorithm like
+// bcrypt or argon2, lets do that") — the old scheme above is a single
+// FIXED salt shared by every account, hashed with plain fast SHA-256: if
+// the users table were ever dumped, one precomputed table attacks every
+// account at once, and fast hashing makes brute-forcing a stolen hash cheap.
+//
+// Chose Node's own built-in crypto.scrypt over adding an npm bcrypt/argon2
+// dependency on purpose:
+//   - It's memory-hard and per-user-salted — satisfies the actual request.
+//   - It ships in Node core: zero new dependency, so nothing new can fail to
+//     install during a Railway build.
+//   - Its async form genuinely offloads the CPU-heavy work to libuv's
+//     worker-thread pool, so hashing one person's password does NOT block
+//     the single Node event loop that's serving every other concurrent
+//     user's request at that same moment — verified directly: an equivalent
+//     bcryptjs "async" hash call still blocked ~18 of 20 concurrent requests
+//     queued behind it in a local test, while crypto.scrypt's async form let
+//     all 20 through while it ran. That's the "as long as it wouldn't slow
+//     down user experience" condition this was built under.
+//
+// Stored format is self-describing: "scrypt:N:r:p:saltHex:hashHex" — so the
+// cost parameters can be tuned later without breaking verification of
+// passwords hashed under the old parameters. A bare 64-hex-char string (no
+// colons) is recognized as the OLD fixed-salt HMAC-SHA256 hash; an account
+// stays on that old hash, verified via hashPassword() above, until the next
+// time it logs in successfully — at which point the login route silently
+// re-hashes it into the new scheme. No forced password reset, no admin
+// action required, and both schemes are verified through the one
+// verifyPassword() function below so no call site needs to know which
+// scheme a given account is currently on.
+const SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, keylen: 64, maxmem: 64 * 1024 * 1024 };
+
+function hashPasswordScrypt(pw) {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16);
+    crypto.scrypt(pw, salt, SCRYPT_PARAMS.keylen, { N: SCRYPT_PARAMS.N, r: SCRYPT_PARAMS.r, p: SCRYPT_PARAMS.p, maxmem: SCRYPT_PARAMS.maxmem }, (err, derivedKey) => {
+      if (err) return reject(err);
+      resolve('scrypt:' + SCRYPT_PARAMS.N + ':' + SCRYPT_PARAMS.r + ':' + SCRYPT_PARAMS.p + ':' + salt.toString('hex') + ':' + derivedKey.toString('hex'));
+    });
+  });
+}
+
+function isLegacyPasswordHash(stored) {
+  return typeof stored === 'string' && /^[0-9a-f]{64}$/.test(stored);
+}
+
+// Verifies a plaintext password against EITHER stored format, auto-detected.
+// Always resolves (never rejects) — any malformed/corrupt stored value is
+// simply treated as "doesn't match" rather than throwing out of a login route.
+function verifyPassword(pw, stored) {
+  return new Promise((resolve) => {
+    if (!stored || typeof pw !== 'string') return resolve(false);
+    if (isLegacyPasswordHash(stored)) {
+      try {
+        const a = Buffer.from(hashPassword(pw), 'hex');
+        const b = Buffer.from(stored, 'hex');
+        resolve(a.length === b.length && crypto.timingSafeEqual(a, b));
+      } catch (e) { resolve(false); }
+      return;
+    }
+    const parts = stored.split(':');
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return resolve(false);
+    const N = parseInt(parts[1], 10), r = parseInt(parts[2], 10), p = parseInt(parts[3], 10);
+    let salt, expected;
+    try {
+      salt = Buffer.from(parts[4], 'hex');
+      expected = Buffer.from(parts[5], 'hex');
+    } catch (e) { return resolve(false); }
+    if (!Number.isFinite(N) || !Number.isFinite(r) || !Number.isFinite(p) || !salt.length || !expected.length) return resolve(false);
+    crypto.scrypt(pw, salt, expected.length, { N, r, p, maxmem: SCRYPT_PARAMS.maxmem }, (err, derivedKey) => {
+      if (err) return resolve(false);
+      resolve(derivedKey.length === expected.length && crypto.timingSafeEqual(derivedKey, expected));
+    });
+  });
 }
 
 function makeToken(userId, sessionId) {
@@ -3263,6 +3350,45 @@ const server = http.createServer(async (req, res) => {
     return json(res, 401, { error: 'Sign in required.' });
   }
 
+  // ── Global anti-scrape guard for every non-admin account (2026-12-30) ───────
+  // The per-route limiters below (players-list, batches-list, batches-all-full,
+  // batches-bulk, gfwl-list) only stop someone from hammering the handful of
+  // routes that intentionally return a WHOLE dataset in one response — they do
+  // nothing against a script that instead loops over many individual-record
+  // routes one at a time (GET /api/players/:name, GET /api/batches/:id, etc.),
+  // which adds up to the exact same "every replay we have" result, just spread
+  // across more, smaller requests. Explicit user request: "im more so just
+  // concerned any user except admin could build a scrape tool and take all
+  // our data" — this is a single account-wide request budget covering every
+  // data route below, not just the named bulk ones, closing that gap.
+  //
+  // Deliberately excluded from this count:
+  //   - admin — per the user's own framing ("except admin"); admins also
+  //     legitimately run the heaviest bulk/import/maintenance operations.
+  //   - the public prefixes above (auth/health/live) — already outside the
+  //     read-auth gate and not meaningfully "our data" to begin with.
+  //   - proxy/* (card art, YDK export, goatworld/FL replay mirrors) — these
+  //     are public/third-party content re-served through this server (see the
+  //     card-image proxy's own comment), not OUR proprietary match data, and
+  //     ordinary browsing already fires dozens of these per page (every card
+  //     tile in a decklist is its own request) — counting them here would
+  //     make completely normal use look identical to scraping.
+  // Two tiers, same sliding-window mechanism as the per-route limiters above:
+  // a generous per-minute burst allowance (normal rapid clicking/tab-
+  // switching never gets close) plus a per-hour sustained cap (catches a
+  // script that paces itself to stay under the per-minute number). Tune
+  // these two numbers directly if real usage ever needs more headroom.
+  if (!PUBLIC_API_PREFIXES.includes(parts[0]) && parts[0] !== 'proxy' && !isAdmin(req)) {
+    const user = getUser(req);
+    const scrapeKey = 'scrape-guard:u:' + (user ? user.id : 'unknown');
+    if (_rateLimited(scrapeKey + ':burst', 240, 60 * 1000)) {
+      return json(res, 429, { error: 'Too many requests — please slow down and try again in a minute.' });
+    }
+    if (_rateLimited(scrapeKey + ':sustained', 3000, 60 * 60 * 1000)) {
+      return json(res, 429, { error: 'Request limit reached for this hour — please try again later, or ask an admin if you need higher limits for legitimate heavy use.' });
+    }
+  }
+
   // ── FREE-tier write gate (2026-12-21) ────────────────────────────────────────
   // A free account (see POST /api/auth/signup and isFree() above) can read
   // everything a full 'user' can, but must never be able to create, edit, or
@@ -3889,7 +4015,17 @@ const server = http.createServer(async (req, res) => {
         const matches = Object.values(db.users).filter(u => (u.name||'').toLowerCase() === uname);
         user = matches.length === 1 ? matches[0] : null;
       }
-      if (!user || user.password !== hashPassword(pw)) return json(res, 401, { error: 'Invalid username/email or password' });
+      if (!user) return json(res, 401, { error: 'Invalid username/email or password' });
+      const _pwOk = await verifyPassword(pw, user.password);
+      if (!_pwOk) return json(res, 401, { error: 'Invalid username/email or password' });
+      if (isLegacyPasswordHash(user.password)) {
+        // Transparent upgrade: we just confirmed this plaintext password is
+        // correct, so this is the one safe moment to replace the old
+        // static-salt HMAC-SHA256 hash with a modern per-user-salted scrypt
+        // one — no forced reset, the user never notices.
+        user.password = await hashPasswordScrypt(pw);
+        saveDB('users').catch(e => console.error('[Auth] Password upgrade save error:', e.message));
+      }
       if (!user.approved) return json(res, 403, { error: 'Account pending approval. Contact the admin.' });
       const sessionId = crypto.randomUUID();
       const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
@@ -3990,7 +4126,7 @@ const server = http.createServer(async (req, res) => {
       const exists = Object.values(db.users).find(u => u.email === email);
       if (exists) return json(res, 409, { error: 'Email already registered' });
       const id = crypto.randomUUID();
-      db.users[id] = { id, email, name: name||email.split('@')[0], password: hashPassword(pw), role: 'free', approved: true, createdAt: Date.now() };
+      db.users[id] = { id, email, name: name||email.split('@')[0], password: await hashPasswordScrypt(pw), role: 'free', approved: true, createdAt: Date.now() };
       await saveDB();
       return json(res, 201, { ok: true, message: 'Account created — you have free (view-only) access.' });
     });
@@ -4102,7 +4238,7 @@ const server = http.createServer(async (req, res) => {
         const email = discordEmail || (discordUser.id + '@discord.user');
         user = {
           id, email, name: discordUser.global_name || discordUser.username || email.split('@')[0],
-          password: hashPassword(crypto.randomBytes(16).toString('hex')), // unguessable — this account only ever signs in via Discord unless an admin sets a password later
+          password: await hashPasswordScrypt(crypto.randomBytes(16).toString('hex')), // unguessable — this account only ever signs in via Discord unless an admin sets a password later
           role: 'free', approved: true, createdAt: Date.now(),
           discordId: discordUser.id, discordUsername: discordUser.username, discordAvatar: discordUser.avatar || null,
         };
@@ -4179,7 +4315,7 @@ const server = http.createServer(async (req, res) => {
       if (!email) return json(res, 400, { error: 'Email required' });
       if (Object.values(db.users).find(u => u.email === email)) return json(res, 409, { error: 'Already exists' });
       const id = crypto.randomUUID();
-      db.users[id] = { id, email, name: data.name||email.split('@')[0], password: hashPassword(pw), role, approved: true, createdAt: Date.now() };
+      db.users[id] = { id, email, name: data.name||email.split('@')[0], password: await hashPasswordScrypt(pw), role, approved: true, createdAt: Date.now() };
       await saveDB();
       return json(res, 201, { ok: true, id });
     });
@@ -4194,7 +4330,7 @@ const server = http.createServer(async (req, res) => {
       if (!u) return json(res, 404, { error: 'Not found' });
       if (data.approved  !== undefined) u.approved = !!data.approved;
       if (data.role !== undefined) u.role = ['admin','savant','miner','free'].includes(data.role) ? data.role : 'free';
-      if (data.password  !== undefined) u.password = hashPassword(data.password);
+      if (data.password  !== undefined) u.password = await hashPasswordScrypt(data.password);
       if (data.name      !== undefined) u.name = data.name;
       await saveDB();
       return json(res, 200, { ok: true });

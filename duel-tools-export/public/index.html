@@ -2671,10 +2671,21 @@ select{cursor:pointer}
           </div>
         </div>
       </div>
-      <div style="width:260px;flex-shrink:0;border-left:1px solid var(--border);display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:12px 12px;background:var(--panel)">
+      <!-- 2026-12-31, explicit request: bigger Side Deck tiles, and the
+           dead space between this column and the SEARCH sidebar's right
+           edge removed. Both come from the same change — this was a fixed
+           260px column while Main (intentionally capped, see the comment
+           above Main's own column) and Search (fixed 300px) left whatever
+           was left over as a visible empty gap AFTER Search, since nothing
+           in the row grew to claim it. flex:1 here lets Side absorb that
+           leftover width instead, which also naturally gives its own
+           auto-fill tile grid room to lay out fewer, bigger tiles per row
+           (minmax raised to 76px) rather than a sparse row of small ones —
+           see prepRenderDeck's own Side tile size (bumped 40→72 to match). -->
+      <div style="flex:1 1 300px;min-width:300px;border-left:1px solid var(--border);display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:12px 12px;background:var(--panel)">
         <div class="slbl" style="margin-bottom:4px">SIDE DECK <span id="prep-side-count"></span></div>
         <div style="color:var(--dim);font-size:9px;margin-bottom:6px">— not counted in Main</div>
-        <div id="prep-side-tiles" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:4px;min-height:50px;background:var(--card);border:1px dashed var(--border);border-radius:6px;padding:8px;align-content:start"></div>
+        <div id="prep-side-tiles" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;min-height:50px;background:var(--card);border:1px dashed var(--border);border-radius:6px;padding:8px;align-content:start"></div>
       </div>
       <div style="width:300px;flex-shrink:0;border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;background:var(--panel)">
         <div style="padding:10px 12px;border-bottom:1px solid var(--border)">
@@ -49649,16 +49660,34 @@ function prepDeckTypeCounts(forMyDeck) {
 function prepSortDeckClassesByCount(counts) {
   return ALL_DECK_CLASSES.slice().sort((a, b) => (counts[b] || 0) - (counts[a] || 0) || a.localeCompare(b));
 }
-function prepPopulateDeckTypeSelect(sel, counts, keepValue) {
+// 2026-12-31, explicit request — a fixed, named group of the format's
+// generally-strongest/most-played decks, selectable as a single OPPONENT
+// DECK target (not a "deck type to build" option — nobody is literally
+// building a deck called "Top Deck Types"). Picking it pools all seven
+// together as one combined matchup for Side generation — "what beats any
+// of these decks" — same spirit as the VS THE FIELD panel's own custom
+// bucket, using the exact same matchup-aware scoring already built for a
+// single opponent deck (prepBuildMatchupAwareSideScores just sees a pool
+// narrowed to these seven instead of one). Reasoning Gate was explicitly
+// asked to be left out. Fixed list, not editable from the UI.
+const PREP_TOP_DECK_TYPES = ['Chaos Turbo', 'Warrior', 'Chaos Return', 'Chaos Warrior', 'Rescue Cat OTK', 'Rescue Cat Burn', 'Panda Burn'];
+const PREP_TOP_DECK_TYPES_VALUE = '__top_deck_types__';
+const PREP_TOP_DECK_TYPES_LABEL = 'Top Deck Types (' + PREP_TOP_DECK_TYPES.join(', ') + ')';
+
+function prepPopulateDeckTypeSelect(sel, counts, keepValue, includeTopDecks) {
   if (!sel) return;
   const cur = keepValue ? sel.value : null;
-  sel.innerHTML = prepSortDeckClassesByCount(counts).map(d => `<option>${_escapeHtml(d)}${counts[d] ? ' (' + counts[d] + ')' : ''}</option>`).join('');
-  // Options carry a " (N)" suffix for readability but the <option> itself
-  // still VALUES as the plain deck name (no `value=` attribute set, so the
-  // browser uses the option's text) — so appending the count would break
-  // every exact-match lookup elsewhere (ALL_DECK_CLASSES.includes(sel.value),
-  // etc.) unless the value is pinned separately from the label.
-  [...sel.options].forEach((o, i) => { o.value = prepSortDeckClassesByCount(counts)[i]; });
+  const sorted = prepSortDeckClassesByCount(counts);
+  // Every option gets an explicit value= (the plain deck name) separate
+  // from its label, which carries a " (N)" count suffix for readability —
+  // matches every exact-match lookup elsewhere (ALL_DECK_CLASSES.includes
+  // (sel.value), etc.) without needing a fragile text-based re-match.
+  let html = sorted.map(d => `<option value="${_escapeHtml(d)}">${_escapeHtml(d)}${counts[d] ? ' (' + counts[d] + ')' : ''}</option>`).join('');
+  if (includeTopDecks) {
+    const topCount = PREP_TOP_DECK_TYPES.reduce((s, d) => s + (counts[d] || 0), 0);
+    html = `<option value="${PREP_TOP_DECK_TYPES_VALUE}">★ Top Deck Types${topCount ? ' (' + topCount + ')' : ''}</option>` + html;
+  }
+  sel.innerHTML = html;
   if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
 }
 // Re-sorts the Opponent Deck picker by how often each archetype actually
@@ -49666,7 +49695,7 @@ function prepPopulateDeckTypeSelect(sel, counts, keepValue) {
 // useful for "Deck matchup" targeting than a global opponent frequency.
 function prepDeckTypeChanged() {
   const myDeck = document.getElementById('prep-decktype')?.value || '';
-  prepPopulateDeckTypeSelect(document.getElementById('prep-opp-decktype'), prepDeckTypeCounts(myDeck || null), true);
+  prepPopulateDeckTypeSelect(document.getElementById('prep-opp-decktype'), prepDeckTypeCounts(myDeck || null), true, true);
 }
 let _prepDeckTypeSortedWithData = false; // true once the deck-type picker has been sorted using REAL match counts (not just populated empty on a first visit before data was loaded)
 async function prepInit() {
@@ -49806,7 +49835,7 @@ async function prepPoolCardsHybrid(pool) {
     if (merged[key]) { merged[key].qtySum += c.qtySum; merged[key].matches += c.matches; merged[key].wins += c.wins; }
     else merged[key] = { ...c };
   });
-  return { pool: merged, decklistGroups: resolved.length, decklistMatches: coveredMatches.size, parsedMatches: parsedOnly.length };
+  return { pool: merged, decklistGroups: resolved.length, decklistMatches: coveredMatches.size, parsedMatches: parsedOnly.length, resolved };
 }
 
 // How many G2/3-only parsed sightings a card needs before it's trusted
@@ -49872,7 +49901,7 @@ async function prepBuildSideCardPool(pool) {
     };
   });
 
-  return { pool: sidePool, decklistGroups: resolved.length };
+  return { pool: sidePool, decklistGroups: resolved.length, resolved };
 }
 
 // System-wide (ALL of _globalRecords, independent of whatever Target/
@@ -49937,16 +49966,35 @@ function prepBleedInfo(cardKey, targetDeckType, profile) {
 // for a rare opponent can't outrank one that matters against the field's
 // most common matchup.
 const PREP_MATCHUP_MIN_SAMPLE = 5;
-function prepBuildMatchupAwareSideScores(pool) {
+// `teamWeights` (optional) — {deckType: weight}, see prepBuildTeamDeckWeights
+// — when given, each opponent-deck-type's contribution is weighted by how
+// likely THAT SPECIFIC roster is to actually bring it (derived from the
+// roster's own real deck history), instead of by how common that matchup is
+// in the overall field. This is the "War League team this week" fix:
+// weighting by field-wide frequency (the old default) or by direct past
+// head-to-head matches against that exact team (what Target: gfwlTeam used
+// to narrow the pool to) both produce an almost-flat, guessing-looking
+// result in practice, because most opponents haven't been played yet this
+// season and a specific team is a small slice of the field. A deck type
+// with ZERO weight (e.g. Burn, when no one on the roster plays it) gets
+// skipped entirely below — its tech cards (Mystic Wok being the explicit
+// example) can't contribute any score at all, matching "unless that team
+// has a Burn player it will not be considered."
+function prepBuildMatchupAwareSideScores(pool, teamWeights) {
   const byOpp = {};
   pool.forEach(r => {
     const opp = r.oppDeck || 'Unknown';
     if (!byOpp[opp]) byOpp[opp] = [];
     byOpp[opp].push(r);
   });
+  const useTeamWeights = teamWeights && Object.keys(teamWeights).length > 0;
   const scores = {};
-  Object.values(byOpp).forEach(recs => {
+  Object.entries(byOpp).forEach(([opp, recs]) => {
     if (recs.length < PREP_MATCHUP_MIN_SAMPLE) return;
+    // This opponent deck type isn't actually a realistic threat from this
+    // specific roster — don't let it contribute any Side score at all,
+    // regardless of how often it shows up in the broader field.
+    if (useTeamWeights && !(teamWeights[opp] > 0)) return;
     const preTally = _tcBuildPhaseTally(recs, 'preside', 'winrate');
     const postTally = _tcBuildPhaseTally(recs, 'postside', 'winrate');
     let totalG1 = 0, totalG23 = 0;
@@ -49956,6 +50004,7 @@ function prepBuildMatchupAwareSideScores(pool) {
       else if (g.gameNum === 2 || g.gameNum === 3) totalG23++;
     }));
     if (!totalG1 || !totalG23) return;
+    const weight = useTeamWeights ? teamWeights[opp] : (recs.length / pool.length);
     const names = new Set([...Object.keys(preTally), ...Object.keys(postTally)]);
     names.forEach(key => {
       const preN = preTally[key] ? preTally[key].w + preTally[key].l : 0;
@@ -49968,12 +50017,155 @@ function prepBuildMatchupAwareSideScores(pool) {
       const delta = (postN / totalG23) - (preN / totalG1);
       if (delta > PREP_SIDEBOARD_DELTA_THRESHOLD) {
         if (!scores[key]) scores[key] = { score: 0, matchups: 0 };
-        scores[key].score += delta * (recs.length / pool.length);
+        scores[key].score += delta * weight;
         scores[key].matchups += 1;
       }
     });
   });
   return scores;
+}
+
+// Builds "War League team this week"'s own composite deck-type distribution
+// — what the roster's PLAYERS themselves tend to pilot, from each one's own
+// match history, entirely independent of who they happened to play against.
+// This is what prepBuildMatchupAwareSideScores above uses to weight Side
+// generation for Target: gfwlTeam, instead of (a) field-wide frequency,
+// which has nothing to do with this specific team, or (b) direct past
+// matches against this exact roster, which is almost always too thin a
+// sample — "this week"'s opponent usually hasn't been played yet at all.
+// Each roster member's own distribution is normalized to sum to 1 BEFORE
+// being averaged across the roster, so one prolific player with a bigger
+// tracked match count can't dominate the team profile over a teammate who
+// plays just as often but has fewer replays archived. Returns {} (not an
+// error) when nobody on the roster has any tracked match history yet — the
+// caller falls back to field-wide weighting in that case.
+function prepBuildTeamDeckWeights(teamName, season, recencyStart, recencyEnd) {
+  const teamData = (_gfwlData[season] && _gfwlData[season].teams && _gfwlData[season].teams[teamName]) || null;
+  const roster = teamData ? (teamData.roster || []) : [];
+  if (!roster.length) return {};
+  const perPlayerDists = [];
+  roster.forEach(re => {
+    const rawName = (re.player || '').trim();
+    if (!rawName) return;
+    const reg = resolveRegisteredPlayer(rawName);
+    const name = reg ? reg.name : rawName;
+    const aliases = reg ? (reg.aliases || []) : [];
+    const own = {};
+    let total = 0;
+    _globalRecords.forEach(rec => {
+      if (rec.omitted || rec.incomplete || isDbLadderRecord(rec)) return;
+      if (!matchesPlayerName(rec.player, name, aliases)) return;
+      const dateStr = getRecordSortDate(rec);
+      const year = dateStr ? dateStr.slice(0, 4) : null;
+      if (recencyStart || recencyEnd) {
+        if (!year) return;
+        if (recencyStart && year < recencyStart) return;
+        if (recencyEnd && year > recencyEnd) return;
+      }
+      const dt = rec.myDeck || 'Unknown';
+      own[dt] = (own[dt] || 0) + 1;
+      total++;
+    });
+    if (total > 0) {
+      const dist = {};
+      Object.entries(own).forEach(([dt, n]) => { dist[dt] = n / total; });
+      perPlayerDists.push(dist);
+    }
+  });
+  if (!perPlayerDists.length) return {};
+  const combined = {};
+  perPlayerDists.forEach(dist => {
+    Object.entries(dist).forEach(([dt, w]) => { combined[dt] = (combined[dt] || 0) + w / perPlayerDists.length; });
+  });
+  return combined;
+}
+
+// Known card "packages" whose real copy counts are conventionally chosen
+// TOGETHER as a set, not independently per card — explicit example:
+// Scapegoat/Metamorphosis, which in practice shows up as 2+2 or 3+2 across
+// real decklists, never 1+1 ("1 and 1 just doesn't make any sense"). The
+// normal ranking path computes each card's qty from its OWN average copy
+// count across every match it appears in — fine for a card that stands
+// alone, but wrong for a pair like this, where Metamorphosis also turns up
+// in unrelated contexts/decks at lower counts, pulling its OWN average down
+// independent of whatever Scapegoat's average lands on. Add more pairs (or
+// larger groups) here as they're identified — the mechanism is generic.
+const PREP_CARD_PACKAGES = [
+  ['scapegoat', 'metamorphosis'],
+];
+// Minimum combined matches behind the WINNING combo before it's trusted
+// enough to override the independently-ranked qty — same small-sample
+// caution used everywhere else in this file, not a precisely derived number.
+const PREP_PACKAGE_MIN_SAMPLE = 3;
+
+// `resolved` is the exact per-decklist-group array _resolveDecklistGroups /
+// _resolveSideDecklistGroups already produce (see prepPoolCardsHybrid /
+// prepBuildSideCardPool) — one entry per real, distinct submitted decklist,
+// each with its OWN exact copy counts. Walking real per-decklist groups
+// (instead of the flattened/summed card pool) is what makes the actual
+// JOINT combination recoverable at all — a flat pool only has each card's
+// own marginal total, which can't tell you whether the matches running 3
+// Scapegoat are the SAME matches running 2 Metamorphosis.
+function prepComputePackageRatios(resolved) {
+  const ratios = {};
+  PREP_CARD_PACKAGES.forEach(pkg => {
+    const comboWeights = {}; // "qtyA,qtyB,..." -> matches behind that exact combo
+    (resolved || []).forEach(g => {
+      const lowerCounts = {};
+      Object.entries(g.counts || {}).forEach(([n, q]) => { lowerCounts[n.toLowerCase()] = q; });
+      const counts = pkg.map(name => lowerCounts[name]);
+      if (counts.some(q => !q)) return; // this decklist doesn't run ALL of the package together — not a usable sample for the joint ratio
+      const comboKey = counts.join(',');
+      comboWeights[comboKey] = (comboWeights[comboKey] || 0) + g.matches.length;
+    });
+    const entries = Object.entries(comboWeights);
+    if (!entries.length) return;
+    entries.sort((a, b) => b[1] - a[1]);
+    const [bestCombo, bestWeight] = entries[0];
+    if (bestWeight < PREP_PACKAGE_MIN_SAMPLE) return;
+    ratios[pkg.join('+')] = { cards: pkg, qtys: bestCombo.split(',').map(n => parseInt(n, 10)), sample: bestWeight };
+  });
+  return ratios;
+}
+
+// Overrides a generated section's qty for any package whose cards are
+// ALREADY present (2+ members made the cut on their own merits) with the
+// real joint combo from prepComputePackageRatios — never adds a card that
+// didn't already qualify on its own, only corrects the COUNT once both are
+// in. banLimit-respected; if applying the package ratio as-is would push
+// the section over `hardCap` (the section's own 40/15-card budget), the
+// correction is skipped for that package — leaving the independently-
+// ranked qty alone rather than bumping some other unrelated card out to
+// make room, since a cascading re-balance isn't worth the complexity for
+// what should be a rare edge case with a 2-3-copy package. Returns the
+// (mutated in place) cards array plus which packages were actually
+// corrected, for the data-transparency note.
+function prepApplyPackageRatios(cards, packageRatios, hardCap) {
+  const applied = [];
+  if (!packageRatios || !Object.keys(packageRatios).length) return { cards, applied };
+  const byName = {};
+  cards.forEach(c => { byName[c.name.toLowerCase()] = c; });
+  const currentTotal = cards.reduce((s, c) => s + c.qty, 0);
+  Object.values(packageRatios).forEach(info => {
+    const present = info.cards.map(name => byName[name]).filter(Boolean);
+    if (present.length < 2) return; // only one (or none) of the package made the cut on its own — nothing to correct
+    let delta = 0;
+    const targets = info.cards.map((name, i) => {
+      const card = byName[name];
+      if (!card) return null;
+      const target = Math.max(0, Math.min(info.qtys[i], banLimit(card.name)));
+      delta += (target - card.qty);
+      return target;
+    });
+    if (currentTotal + delta > hardCap) return; // would overflow the section's budget — leave this package's qty as independently ranked
+    info.cards.forEach((name, i) => {
+      const card = byName[name];
+      if (!card || targets[i] == null) return;
+      card.qty = targets[i];
+    });
+    applied.push(info.cards.join(' + ') + ' → ' + info.cards.map((n, i) => targets[i] + 'x').join('/'));
+  });
+  return { cards, applied };
 }
 
 // deckType/profile are optional — when given, a card system-wide-identified
@@ -50682,8 +50874,22 @@ async function prepGenerateDeck() {
     recencyEnd = e ? String(parseInt(e, 10)) : null;
   }
 
-  const gfwlTeamMap = oppMode === 'gfwlTeam' ? gfwlSeasonPlayerTeamMap(oppTeamSeason) : null;
+  // "Top Deck Types" is a fixed combined-matchup target (see
+  // PREP_TOP_DECK_TYPES) — not one real archetype, so the pool filter below
+  // checks membership in that list instead of exact equality for it.
+  const oppDeckTypeList = oppDeckTypeFilter === PREP_TOP_DECK_TYPES_VALUE ? PREP_TOP_DECK_TYPES : (oppDeckTypeFilter ? [oppDeckTypeFilter] : null);
 
+  // 2026-12-31, fixed per direct report ("it appears to just be guessing" +
+  // the Mystic Wok example): Target: gfwlTeam used to narrow the pool down
+  // to real PAST matches against that exact team's roster — almost always a
+  // tiny-to-empty sample, since "this week"'s opponent usually hasn't been
+  // played yet at all, which is exactly why Side generation read as
+  // guessing regardless of which team was picked. The pool now stays the
+  // same full "my own history with this deck type" set used by "Any
+  // opponent" — what actually makes gfwlTeam mode distinct is
+  // prepBuildTeamDeckWeights below, which reweights the matchup-aware Side
+  // scoring toward what THIS roster's players themselves actually pilot
+  // (from their own match history), not who I've personally played before.
   const pool = _globalRecords.filter(rec => {
     if (rec.omitted || rec.incomplete) return false;
     if (isDbLadderRecord(rec)) return false; // casual DB Ladder games — not real tournament data, excluded from Prepare entirely (no opt-in, unlike Format Data/Power Rankings)
@@ -50698,10 +50904,7 @@ async function prepGenerateDeck() {
     if (oppMode === 'player') {
       if (!matchesPlayerName(rec.oppName, oppPlayerEntry.name, oppPlayerEntry.aliases || [])) return false;
     } else if (oppMode === 'deckType') {
-      if (!oppDeckTypeFilter || rec.oppDeck !== oppDeckTypeFilter) return false;
-    } else if (oppMode === 'gfwlTeam') {
-      const oKey = (rec.oppName || '').toLowerCase().trim();
-      if ((gfwlTeamMap[oKey] || null) !== oppTeamFilter) return false;
+      if (!oppDeckTypeList || !oppDeckTypeList.includes(rec.oppDeck)) return false;
     }
     return true;
   });
@@ -50712,9 +50915,15 @@ async function prepGenerateDeck() {
     return;
   }
 
+  // gfwlTeam mode's own reweighting signal — see prepBuildTeamDeckWeights'
+  // own comment. {} (not an error) when nobody on the roster has tracked
+  // match history yet; prepBuildMatchupAwareSideScores falls back to plain
+  // field-wide weighting in that case.
+  const teamWeights = oppMode === 'gfwlTeam' ? prepBuildTeamDeckWeights(oppTeamFilter, oppTeamSeason, recencyStart, recencyEnd) : null;
+
   const wins = pool.filter(r => r.matchWon).length;
   statusEl.textContent = 'Resolving decklists + parsed replay data...';
-  const { pool: cardPool, decklistMatches, parsedMatches } = await prepPoolCardsHybrid(pool);
+  const { pool: cardPool, decklistMatches, parsedMatches, resolved: mainResolved } = await prepPoolCardsHybrid(pool);
   // Cards the player explicitly doesn't want (Omit list) are removed from the
   // CANDIDATE pool entirely before ranking — not filtered out of the result
   // afterward — so the generator naturally fills that slot with the next-best
@@ -50725,6 +50934,10 @@ async function prepGenerateDeck() {
   const g1Tally = _tcBuildPhaseTally(pool, 'preside', 'winrate');
   const mainResult = prepFillMain(cardPool, pool.length, {}, deckType, profile, g1Tally);
   const main = mainResult.cards;
+  // Package-ratio correction (e.g. Scapegoat/Metamorphosis) — see
+  // prepComputePackageRatios' own comment. Only corrects a COUNT for cards
+  // that already made Main on their own; never adds one.
+  const mainPackages = prepApplyPackageRatios(main, prepComputePackageRatios(mainResolved), PREP_MAIN_HARD_CAP);
   const usedNames = {}; main.forEach(c => { usedNames[c.name.toLowerCase()] = true; });
 
   // Side: its own candidate pool — confirmed decklists' real Side section
@@ -50732,10 +50945,13 @@ async function prepGenerateDeck() {
   // prepBuildSideCardPool) — ranked by matchup-aware brought-in scores (what's
   // actually sided in against each specific opponent type this deck faces,
   // not just "played a lot overall") — see prepBuildMatchupAwareSideScores.
-  const { pool: sideCardPool, decklistGroups: sideDecklistGroups } = await prepBuildSideCardPool(pool);
+  // teamWeights (gfwlTeam mode only) reweights which opponent matchups
+  // actually count — see prepBuildTeamDeckWeights/prepBuildMatchupAwareSideScores.
+  const { pool: sideCardPool, decklistGroups: sideDecklistGroups, resolved: sideResolved } = await prepBuildSideCardPool(pool);
   _prepOmitCards.forEach(name => { delete sideCardPool[name.toLowerCase().trim()]; });
-  const matchupScores = prepBuildMatchupAwareSideScores(pool);
+  const matchupScores = prepBuildMatchupAwareSideScores(pool, teamWeights);
   let side = prepFillSide(sideCardPool, pool.length, usedNames, deckType, profile, matchupScores);
+  const sidePackages = prepApplyPackageRatios(side, prepComputePackageRatios(sideResolved), PREP_SIDE_HARD_CAP);
   let mainFinal = main;
 
   // _prepLastPool/_prepCardDeckProfile/_prepPhaseStats/_prepLastMatchupScores
@@ -50810,6 +51026,22 @@ async function prepGenerateDeck() {
     const sideFromDecklist = side.filter(c => sideCardPool[c.name.toLowerCase()] && sideCardPool[c.name.toLowerCase()].source === 'decklist').length;
     const sideFromG23 = side.filter(c => sideCardPool[c.name.toLowerCase()] && sideCardPool[c.name.toLowerCase()].source === 'g23-observed').length;
     note += `  Side: ${sideDecklistGroups} confirmed side decklist(s) used — ${sideFromDecklist} card(s) from those, ${sideFromG23} from emerging G2/3-only tech.`;
+    if (oppMode === 'deckType' && oppDeckTypeFilter === PREP_TOP_DECK_TYPES_VALUE) {
+      note += `  Target: ${PREP_TOP_DECK_TYPES_LABEL} — pooled as one combined matchup.`;
+    }
+    if (oppMode === 'gfwlTeam') {
+      if (teamWeights && Object.keys(teamWeights).length) {
+        const top = Object.entries(teamWeights).sort((a, b) => b[1] - a[1]).slice(0, 3)
+          .map(([dt, w]) => dt + ' ' + Math.round(w * 100) + '%').join(', ');
+        note += `  Side weighted for "${_escapeHtml(oppTeamFilter)}"'s own roster history (top: ${_escapeHtml(top)}) — a matchup this team's players don't actually play contributes nothing, regardless of how common it is field-wide.`;
+      } else {
+        note += `  No tracked match history yet for "${_escapeHtml(oppTeamFilter)}"'s roster — Side fell back to field-wide matchup weighting.`;
+      }
+    }
+    const allPackagesApplied = [...mainPackages.applied, ...sidePackages.applied];
+    if (allPackagesApplied.length) {
+      note += `  Package ratio corrected from real paired decklist data: ${_escapeHtml(allPackagesApplied.join('; '))}.`;
+    }
     noteEl.textContent = note;
   }
 
@@ -51121,7 +51353,7 @@ function prepRenderDeck() {
       for (let q = 0; q < card.qty; q++) {
         const isIn = plan && q < inQty;
         const tile = igtCardTile(card, {
-          size: 40,
+          size: 72,
           label: isIn ? 'IN' : null,
           labelColor: isIn ? 'var(--green)' : null,
           borderColor: isIn ? 'var(--green)' : 'transparent',
