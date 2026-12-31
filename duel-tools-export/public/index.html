@@ -23439,11 +23439,23 @@ function extractCardTimingData(plays, player1Username, player2Username) {
       const e = entries[0] || {};
       const uname = e.username || play.username;
       const text = e.public_log || e.private_log || ''; // these are logged publicly — no private_log
+      const name = firstQuoted(text);
+      const c = play.card;
+      // Trinity Data (2026-12-31) — "placed in spell/trap zone" sighting,
+      // tracked UNCONDITIONALLY (including straight from hand, the common
+      // real case for a Normal Spell like the Trinity cards), independent
+      // of the "new appearance" `added`/field event below (which
+      // intentionally skips a from-hand source — see that event's own
+      // comment). Only 'Set ST' (Spell/Trap) qualifies — SS ATK/SS DEF/Set
+      // monster are monster-zone actions, not the Spell/Trap Zone this
+      // condition means. Purely additive: every existing event this
+      // function produces is unchanged by this addition.
+      if (pt === 'Set ST' && name) {
+        cur.events.push({ turn: turnNum, username: uname, type: 'setST', zone: 'field', cardId: c ? c.id : null, cardName: c ? c.name : name });
+      }
       const m = /from (Deck|GY|Banished|Extra Deck)\b/i.exec(text);
       if (!m) continue; // "from hand" (or no source phrase logged at all) -> not a new appearance
       if (/Extra Deck/i.test(m[1])) continue; // out of scope — see header comment
-      const name = firstQuoted(text);
-      const c = play.card;
       if (name) {
         cur.events.push({ turn: turnNum, username: uname, type: 'added', zone: 'field', cardId: c ? c.id : null, cardName: c ? c.name : name, fromZone: m[1] });
       }
@@ -23488,7 +23500,13 @@ function buildCardTimingForMatch(plays, player, aliases, player1, player2, parse
     });
   });
   if (!games.length) return null;
-  return { version: 1, games };
+  // version 2 (2026-12-31): added the unconditional 'setST' event (Trinity
+  // Data's "placed in spell/trap zone" sighting) — see extractCardTimingData's
+  // own comment on that addition. Bumped specifically so the Admin Tools
+  // backfill (which otherwise skips anything already computed) knows to
+  // RE-compute every v1 record once, picking up the new event type on
+  // already-backfilled replays instead of silently missing it forever.
+  return { version: 2, games };
 }
 
 // Diagnostic-only mirror of buildCardTimingForMatch's own checks, used
@@ -26349,48 +26367,87 @@ function renderFormatDataTable(deckType) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// TRINITY DATA (2026-12-29, explicit request) — "Trinity" is the user's own
-// term for this specific 3-card group: Pot of Greed, Graceful Charity,
-// Delinquent Duo. An off-by-default checkbox on the Matchups (Format Data)
-// page and on each player's Profile → Deck Matchups tab re-scopes the same
-// kind of Match/Pre-Side/Post-Side-vs-opponent-deck breakdown those pages
-// already show, down to only the matches/games where 2 or more of the
-// three were SEEN by the player whose perspective the record is from.
-// "Seen" = opening hand OR drawn/played later in that game — the same bar
-// Top Cards already uses for every other card (see
-// _cardObservationsForPhase's own comment on this) — not just the opening
-// 6-card hand, so this agrees with how every other per-card stat on this
-// site already defines "seen" instead of inventing a second standard.
+// TRINITY DATA (2026-12-29, explicit request; expanded 2026-12-31; recut to
+// an OCCURRENCE COUNT same day) — "Trinity" is the user's own term for this
+// specific 3-card group: Pot of Greed, Graceful Charity, Delinquent Duo. An
+// off-by-default checkbox on the Matchups (Format Data) page and on each
+// player's Profile → Deck Matchups tab re-scopes the same kind of
+// Match/Pre-Side/Post-Side-vs-opponent-deck breakdown those pages already
+// show, down to only the matches where the OPPONENT saw the Trinity 2 or
+// more TIMES total — a running count of sightings across the whole match
+// (not "2 distinct cards" — the SAME card can supply 2+ sightings on its
+// own, e.g. drawn once, milled, then drawn again), built this way per
+// explicit, detailed instruction on exactly what should and shouldn't add
+// a count:
+//   • drawn straight off the deck — +1 per occurrence (the opening-hand
+//     deal counts here too: DuelingBook's own log records it as a draw,
+//     same as any other), or
+//   • added to hand from the Graveyard — +1 per occurrence (recurred for a
+//     second use), or
+//   • placed (Set) in the Spell/Trap Zone — +1 per occurrence, or
+//   • activated — explicitly does NOT add its own count. Activating a
+//     card is virtually always the very next thing that happens to a copy
+//     already counted by one of the three arrivals above (it has to be in
+//     hand or set on the field first), so counting it again would double-
+//     count the same physical copy's single appearance.
 // ══════════════════════════════════════════════════════════════════════
 const TRINITY_CARDS = ['pot of greed', 'graceful charity', 'delinquent duo'];
 
-function _trinitySeenCount(cardList) {
-  if (!cardList || !cardList.length) return 0;
-  const set = cardList instanceof Set ? cardList : new Set(cardList);
-  let n = 0;
-  TRINITY_CARDS.forEach(c => { if (set.has(c)) n++; });
-  return n;
-}
-// Match-level gate (feeds the "Match" column): 2+ of the Trinity seen by
-// the OPPONENT, ANYWHERE across the whole match — this answers "which decks
-// overcome the opponent having the Trinity", not whether *we* drew it. Reads
-// r.allOpp (the match-level opponent card list every deck-classification
-// check on this site already reads — see buildMatchRecord/classifyFromCards)
-// the same way allMyCards is read for a "my side" check, just lowercased
-// here since allOpp is raw {name,...} card objects, not pre-lowercased
-// strings. A manual/forfeit entry has allOpp:[] (no real play-by-play to
-// read), so it can never qualify — same as every other card-presence check
-// on this site treats those entries.
-function _trinityOppCardNames(r) {
-  return (r.allOpp || []).map(c => (c && c.name || '').toLowerCase());
+// Returns the total number of qualifying sightings of ANY Trinity card by
+// the OPPONENT anywhere in this match, per the rules above. The precise,
+// per-occurrence count needs the Card Timing backfill's discrete event
+// data (r.cardTiming) — a plain presence Set (what this used to be) can't
+// express "drawn twice" at all, so there's no way to recover an accurate
+// count from the broader, boolean-only signals (r.allOpp/oppUsageCards)
+// used before this cut. Those stay in play ONLY as a coverage fallback for
+// a match Card Timing hasn't reached yet (never backfilled, or not yet
+// re-run since the version-2 bump below) — each DISTINCT Trinity card
+// found that way contributes 1 sighting (the best this app can say without
+// the precise data), so a not-yet-backfilled match still shows something
+// instead of silently zeroing out; once the backfill reaches it, this
+// switches over to the real per-occurrence count automatically. Per
+// explicit instruction, pre-2025 coverage isn't a concern either way — the
+// Card Timing backfill itself only covers 2025+.
+//
+// r.cardTiming[].games[].oppEvents' 'draw'/'added' events come from
+// extractCardTimingData/buildCardTimingForMatch above; the 'setST' event
+// (version 2, 2026-12-31) is new — see extractCardTimingData's own comment
+// on it. A manual/forfeit entry has allOpp:[], games:[] and cardTiming:null
+// (no real play-by-play to read), so it can never contribute any count —
+// same as every other card-presence check on this site treats those
+// entries.
+function _trinityOppSightingCount(r) {
+  let count = 0;
+  if (r.cardTiming && r.cardTiming.games && r.cardTiming.games.length) {
+    r.cardTiming.games.forEach(g => {
+      (g.oppOpeningHand || []).forEach(c => {
+        const name = (c && c.cardName || '').toLowerCase();
+        if (TRINITY_CARDS.includes(name)) count++; // opening-hand deal = a draw
+      });
+      (g.oppEvents || []).forEach(e => {
+        const name = (e.cardName || '').toLowerCase();
+        if (!TRINITY_CARDS.includes(name)) return;
+        if (e.type === 'draw') count++; // drawn from deck
+        else if (e.type === 'added' && e.zone === 'hand' && (e.fromZone === 'GY' || e.fromZone === 'Deck')) count++; // added to hand (GY recursion, or a search effect — same "left deck/GY into hand" idea as a draw)
+        else if (e.type === 'setST') count++; // placed in the Spell/Trap Zone
+        // 'activated' has no event type of its own here at all — by design, it never adds anything.
+      });
+    });
+    return count;
+  }
+  // Fallback — see header comment.
+  const seen = new Set();
+  (r.allOpp || []).forEach(c => { const n = (c && c.name || '').toLowerCase(); if (TRINITY_CARDS.includes(n)) seen.add(n); });
+  (r.games || []).forEach(g => { (g.oppUsageCards || []).forEach(name => { if (TRINITY_CARDS.includes(name)) seen.add(name); }); });
+  return seen.size;
 }
 function _trinityMatchQualifies(r) {
-  return _trinitySeenCount(_trinityOppCardNames(r)) >= 2;
+  return _trinityOppSightingCount(r) >= 2;
 }
 // Per-game tally for Pre-Side (Game 1 only) / Post-Side (Games 2+3) —
 // identical to renderFormatDataTable's own gameOutcomeTally: once a match
-// has already qualified (opponent saw 2+ Trinity somewhere in the match),
-// every game in it counts toward these buckets, win or loss, with no extra
+// has already qualified (opponent had 2+ Trinity sightings somewhere in
+// the match), every game in it counts toward these buckets, win or loss, with no extra
 // per-game re-check — "did this deck win in any part of the game" against a
 // Trinity-holding opponent, not "was the Trinity specifically visible in
 // this exact game". A game whose winner never got parsed (g.winner falsy)
@@ -26443,13 +26500,13 @@ function renderTrinityData(records, container) {
 
   const hdr = document.createElement('div');
   hdr.style.cssText = 'font-size:10px;color:var(--muted);letter-spacing:.15em;text-transform:uppercase;margin:4px 0 8px';
-  hdr.textContent = 'TRINITY Data — Pot of Greed / Graceful Charity / Delinquent Duo (opponent saw 2+)';
+  hdr.textContent = 'TRINITY Data — Pot of Greed / Graceful Charity / Delinquent Duo (opponent saw 2+ times)';
   container.appendChild(hdr);
 
   if (!qualifying.length) {
     const empty = document.createElement('div');
     empty.className = 'dd-empty';
-    empty.textContent = 'No matches found where the opponent saw 2 or more of the Trinity.';
+    empty.textContent = 'No matches found where the opponent saw the Trinity 2 or more times.';
     container.appendChild(empty);
     return;
   }
@@ -26470,7 +26527,7 @@ function renderTrinityData(records, container) {
 
   const note = document.createElement('div');
   note.style.cssText = 'font-size:11px;color:var(--muted);margin-bottom:10px';
-  note.textContent = `${qualifying.length} match${qualifying.length !== 1 ? 'es' : ''} where the opponent saw 2+ of the Trinity (opening hand or drawn/played later). Pre-Side = Game 1 only; Post-Side = Games 2+3 — win rate for every game of a qualifying match, not just the game(s) the Trinity was seen in.`;
+  note.textContent = `${qualifying.length} match${qualifying.length !== 1 ? 'es' : ''} where the opponent saw the Trinity 2+ times total — each draw, Graveyard-to-hand recursion, or Spell/Trap Zone placement counts as 1 sighting (activating a card doesn't add a separate count on top of whichever of those brought it into play). Pre-Side = Game 1 only; Post-Side = Games 2+3 — win rate for every game of a qualifying match, not just the game(s) the Trinity was seen in.`;
   container.appendChild(note);
 
   const table = document.createElement('table');
@@ -45198,8 +45255,11 @@ function loadAdminToolsSection(el) {
         '<b>never re-fetches from DuelingBook, so this never costs a CapSolver charge.</b> A replay ' +
         'whose raw plays genuinely aren\'t in that cache (never fetched through this app, or fetched ' +
         'before caching existed) is skipped and reported, not re-fetched live. Covers every event now, ' +
-        'regardless of date. Safe to re-run any time — a replay that already has this data is ' +
-        'skipped instantly, so running it again after new replays come in only computes the new ones.' +
+        'regardless of date. Safe to re-run any time — a replay already on the current version is ' +
+        'skipped instantly, so running it again after new replays come in only computes the new ones. ' +
+        '<b>One-time exception:</b> every replay computed before 2026-12-31 (Trinity Data\'s new ' +
+        '"placed in spell/trap zone" sighting) is on an older version and will be recomputed the next ' +
+        'time this runs — expect this one run to take noticeably longer than usual, then it\'s back to instant re-runs.' +
       '</div>' +
     '</div>' +
     '<button id="admin-backfill-cardtiming-btn" class="btn-go" onclick="adminBackfillCardTiming()" style="font-size:14px;padding:10px 18px">▶ Run Backfill</button>' +
@@ -46518,7 +46578,14 @@ async function adminBackfillCardTiming() {
 
     for (const r of replays) {
       totalReplays++;
-      if (r.cardTiming) { alreadyDone++; continue; } // idempotent re-run — leaves anything already computed alone
+      // version-gated, not presence-gated (2026-12-31): a record still on
+      // v1 (or with no version at all, from before versioning existed) is
+      // treated as NOT done yet, so this backfill will recompute it once to
+      // pick up the new 'setST' event Trinity Data needs — see
+      // buildCardTimingForMatch's own comment on the v2 bump. Still fully
+      // idempotent for anything already on v2: those are skipped exactly
+      // like before.
+      if (r.cardTiming && r.cardTiming.version >= 2) { alreadyDone++; continue; }
       if (r.isManual || !r.parsed || !r.parsed.games || !r.parsed.games.length) continue; // nothing to correlate raw plays against
       // No date scoping — Card Timing now covers every event, not just 2025+
       // (isEventConfirmedPre2025/isEventDateUnknown are no longer consulted
